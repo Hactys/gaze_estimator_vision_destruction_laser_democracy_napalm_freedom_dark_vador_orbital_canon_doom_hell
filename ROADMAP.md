@@ -28,6 +28,7 @@ qu'un `print` : les boutons `touches` et `ecrire` n'ont aucun effet.
 - [ ] Gérer accents et caractères non ASCII dans `ecrire` (disposition AZERTY)
 - [ ] Message clair à l'écran si aucun backend n'est disponible (au lieu d'un échec silencieux)
 - [ ] Éventuellement : actions souris (`clic`, `deplacer`) pour piloter des applis existantes
+- [ ] README.md + installation
 
 ## Priorité 2 — Fiabilité et confort d'usage
 

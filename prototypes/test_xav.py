@@ -32,7 +32,8 @@ MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
     "face_landmarker/face_landmarker/float16/1/face_landmarker.task"
 )
-MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "face_landmarker.task")
+MODEL_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models",
+                          "face_landmarker.task")
 
 # Points de repère par œil (indices du modèle 478 points). Les coins sont triés par x dans le code,
 # donc peu importe quel œil du sujet c'est : A = œil à gauche de l'image affichée, B = à droite.

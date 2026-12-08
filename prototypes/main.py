@@ -26,7 +26,8 @@ MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
     "face_landmarker/face_landmarker/float16/1/face_landmarker.task"
 )
-MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "face_landmarker.task")
+MODEL_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models",
+                          "face_landmarker.task")
 
 # TODO : use outerer ones to achieve more precise tracking
 LEFT_EYE = {"outer": 33, "inner": 133, "top": 27, "bottom": 23, "iris": 468}

@@ -9,6 +9,7 @@ import difflib
 import json
 import os
 import re
+import time
 import tomllib
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -52,6 +53,16 @@ DEFAUTS = {
         "recalibration_points_max": 20,
         "recalibration_fenetre": 0.5,
     },
+    "voix": {
+        "piper": "piper",
+        "modele": "",
+        "vitesse": 1.0,
+        "lecteur": "",
+    },
+    "telegram": {
+        "jeton": "",
+        # "destinataires" (nom -> identifiant) est lu à part : ses clés sont libres
+    },
 }
 
 # (min, max) pour les valeurs numériques
@@ -73,6 +84,7 @@ BORNES = {
     "avance.recalibration_oubli": (0, 1),
     "avance.recalibration_points_max": (1, 200),
     "avance.recalibration_fenetre": (0.05, 5),
+    "voix.vitesse": (0.25, 4),
 }
 CHOIX = {"ecran.theme": ("sombre", "clair")}
 
@@ -250,6 +262,28 @@ def _lire_menus(brut, dossier, reglages, erreurs):
     return menus
 
 
+def _lire_destinataires(brut, erreurs):
+    """{'Famille': 123456789, 'Groupe': -100123, 'Canal': '@mon_canal'} -> même dict validé."""
+    if brut is None:
+        return {}
+    if not isinstance(brut, dict):
+        erreurs.append("telegram.destinataires : attendu une liste « Nom: identifiant »")
+        return {}
+    out = {}
+    for nom, ident in brut.items():
+        c = f"telegram.destinataires.{nom}"
+        if isinstance(ident, int) and not isinstance(ident, bool):
+            out[str(nom)] = ident
+        elif isinstance(ident, str) and re.fullmatch(r"-?\d+", ident.strip()):
+            out[str(nom)] = int(ident)
+        elif isinstance(ident, str) and re.fullmatch(r"@\w{4,}", ident.strip()):
+            out[str(nom)] = ident.strip()
+        else:
+            erreurs.append(f"{c} : identifiant « {ident} » invalide (nombre, ex : 123456789 ou -1001234567890, "
+                           f"ou @nom_du_canal)")
+    return out
+
+
 def _en_objet(d):
     return SimpleNamespace(**{k: _en_objet(v) if isinstance(v, dict) else v for k, v in d.items()})
 
@@ -311,7 +345,12 @@ def charger(chemin):
 
     erreurs = []
     sections = {k: v for k, v in brut.items() if k != "menus"}
+    destinataires = None
+    if isinstance(sections.get("telegram"), dict):
+        sections["telegram"] = dict(sections["telegram"])
+        destinataires = sections["telegram"].pop("destinataires", None)
     cfg = _fusionner(DEFAUTS, sections, "", erreurs)
+    cfg["telegram"]["destinataires"] = _lire_destinataires(destinataires, erreurs)
     try:
         cfg["ecran"]["grille"] = _lire_grille(cfg["ecran"]["grille"])
     except ValueError as e:
@@ -323,10 +362,50 @@ def charger(chemin):
         erreurs.append(f"ecran.couleur_accent : {e}")
         cfg["ecran"]["couleur_accent"] = lire_couleur(DEFAUTS["ecran"]["couleur_accent"])
     dossier = os.path.dirname(os.path.abspath(chemin))
+    if cfg["voix"]["modele"]:
+        cfg["voix"]["modele"] = os.path.join(dossier, os.path.expanduser(cfg["voix"]["modele"]))
+        if not os.path.isfile(cfg["voix"]["modele"]):
+            erreurs.append(f'voix.modele : fichier introuvable « {cfg["voix"]["modele"]} »')
+    # avant les menus : les vérificateurs des actions parler / telegram s'en servent
+    precedent = actions.etat()
+    actions.configurer(voix=cfg["voix"], telegram=cfg["telegram"])
     menus = _lire_menus(brut.get("menus"), dossier, cfg["reglages"], erreurs)
 
     if erreurs:
+        actions.configurer(**precedent)  # rechargement à chaud : l'ancienne configuration reste active
         raise ErreurConfig(f"{len(erreurs)} erreur(s) dans {chemin} :\n  - " + "\n  - ".join(erreurs))
     obj = _en_objet(cfg)
     obj.menus = menus
     return obj
+
+
+class Surveillant:
+    """Rechargement à chaud : surveille le fichier de configuration (date de modification et taille,
+    relues au plus toutes les `periode` secondes) et le recharge quand il change.
+
+    verifier(now) renvoie la nouvelle configuration, ou None si rien n'a changé ; lève ErreurConfig
+    si le fichier modifié est invalide (l'appelant garde alors l'ancienne configuration). Une
+    nouvelle tentative a lieu à la prochaine modification."""
+
+    def __init__(self, chemin, periode=0.5):
+        self.chemin, self.periode = chemin, periode
+        self._signature = self._lire_signature()
+        self._prochaine = 0.0
+
+    def _lire_signature(self):
+        try:
+            st = os.stat(self.chemin)
+        except OSError:  # absent (ou en cours de remplacement par l'éditeur)
+            return None
+        return st.st_mtime_ns, st.st_size
+
+    def verifier(self, now=None):
+        now = time.monotonic() if now is None else now
+        if now < self._prochaine:
+            return None
+        self._prochaine = now + self.periode
+        signature = self._lire_signature()
+        if signature == self._signature or signature is None:
+            return None
+        self._signature = signature
+        return charger(self.chemin)

@@ -586,8 +586,17 @@ Il est redessiné entièrement à chaque image : fond uni, cercle-cible dont le 
    - une valeur fausse produit une erreur et reprend la valeur par défaut, pour que la suite de la vérification continue.
 3. **Convertit** `grille` (`"2x3"`, `"2×3"`… lignes et colonnes de 1 à 4) en tuple et `couleur_accent` en `(r, g, b)`. Noms de couleurs acceptés : rouge, vert, bleu, orange, jaune, violet, rose, gris, turquoise, marron, ou `#RRGGBB`.
 4. **Lit les menus** (`_lire_menus`, détaillé ci-dessous).
+   Avant les menus, les sections `voix` et `telegram` sont transmises à `actions.configurer` : les vérificateurs de `parler` et `telegram` s'en servent (destinataire inconnu, jeton absent…). `telegram.destinataires` est lu à part (`_lire_destinataires`) car ses clés sont libres.
 5. S'il y a des erreurs, lève **une seule** `ErreurConfig` qui les liste **toutes**, avec le chemin exact de chaque clé fautive (`menus.Raccourcis, bouton 2 « Navigateur » : …`).
 6. Sinon, renvoie un objet `SimpleNamespace` : on écrit `cfg.ecran.grille`, `cfg.avance.camera`, `cfg.menus["principal"]`…
+
+### 10.1 bis Rechargement à chaud
+
+`config.Surveillant(chemin)` relit la date de modification et la taille du fichier (au plus toutes les 0,5 s, un simple `os.stat`, sans dépendance). La boucle principale appelle `surveillant.verifier(now)` à chaque image ; dès que le fichier change, il est rechargé avec `charger` :
+
+- **Fichier valide :** la nouvelle configuration remplace l'ancienne. `Rendu` est reconstruit (thème, couleurs, grille, zone morte, police…), `Navigation.remplacer` garde le menu ouvert et sa page s'ils existent encore (sinon on remonte au parent le plus proche encore présent), la fenêtre est recréée si `plein_ecran` ou `taille_fenetre` change, et les réglages du tracker modifiables en cours de route (clignement, filtre One Euro, recalibration) sont appliqués par `appliquer_au_tracker`. Le bouton sous le regard est bloqué jusqu'à ce qu'on le quitte, et la bulle « Configuration rechargée » s'affiche.
+- **Fichier invalide** (y compris un enregistrement à moitié écrit) : les erreurs s'affichent dans la console, la bulle « Configuration invalide » s'affiche à l'écran, et **l'ancienne configuration reste active**. Les réglages de `parler` / `telegram`, que `charger` transmet aux actions avant de lire les menus, sont alors restaurés (`actions.etat`). Une nouvelle tentative a lieu au prochain enregistrement.
+- **Non rechargés :** `avance.camera` et `avance.resolution_camera` (la webcam est déjà ouverte). Un message dans la console demande de relancer le programme.
 
 ### 10.2 Menus et boutons
 
@@ -633,6 +642,12 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `avance.recalibration_oubli` | 0,8 | 0,85 | Facteur d'oubli par clic |
 | `avance.recalibration_points_max` | 20 | | Taille de la fenêtre glissante |
 | `avance.recalibration_fenetre` | 0,5 s | 0,4 s | Images avant le clic utilisées |
+| `voix.piper` | piper | | Commande qui lance Piper |
+| `voix.modele` | (vide) | | Fichier `.onnx` de la voix, relatif au fichier de config (existence vérifiée) |
+| `voix.vitesse` | 1,0 | | 0,25 à 4 ; passé à Piper en `--length_scale 1/vitesse` |
+| `voix.lecteur` | (auto) | | Lecteur audio ; vide = `pw-play`, `paplay` ou `aplay` |
+| `telegram.jeton` | (vide) | | Jeton du bot ; vide = variable d'environnement `TELEGRAM_BOT_TOKEN` |
+| `telegram.destinataires` | (aucun) | | `Nom: identifiant` (nombre, ou `@canal`) ; le premier est le destinataire par défaut |
 
 ---
 
@@ -690,6 +705,8 @@ Les actions qui concernent l'interface ne la touchent jamais directement : elles
 | `knx_ecrire` | `knx_ecrire 6/0/8 1` | Envoie une valeur entière de 0 à 63 sur le groupe. |
 | `can_envoyer` | `can_envoyer 123 01 FF 00` ou `can_envoyer 123#01FF00` | Envoie une trame CAN (identifiant hexa, 0 à 8 octets) sur `can0`. |
 | `can_lire` | `can_lire 123 "Capteur"` | Attend une trame de cet identifiant (2 s au plus) et affiche « Capteur : 01 FF 00 ». |
+| `parler` | `parler "J'ai soif"` | Synthèse vocale hors ligne avec Piper (§ 11.9). La séquence attend la fin de la phrase. |
+| `telegram` | `telegram "message"`, `telegram "message" Famille` ou `telegram "message" tous` | Envoie le message par le bot Telegram au premier destinataire, à un destinataire nommé, ou à tous (§ 11.10). |
 
 ### 11.5 Clavier : un emplacement vide
 
@@ -727,6 +744,34 @@ sudo modprobe vcan && sudo ip link add dev can0 type vcan && sudo ip link set ca
 - **Envois :** un seul socket sert à tous les envois. En cas d'erreur (interface tombée, bus-off, aucun nœud n'acquitte la trame), il est fermé puis rouvert à l'envoi suivant.
 - **`can_lire` :** ouvre son propre socket, avec un filtre noyau sur l'identifiant. Il ne voit donc que les trames reçues après le déclenchement du bouton.
 - **Erreurs :** si l'interface est absente, « Interface can0 absente (passerelle CAN branchée ?) » s'affiche et la séquence s'interrompt. Il n'y a pas de mode simulé dans ce cas, pour ne pas masquer une passerelle débranchée. Seule une machine sans SocketCAN (Windows, macOS) passe en mode simulé.
+
+### 11.9 Synthèse vocale (Piper)
+
+[Piper](https://github.com/OHF-Voice/piper1-gpl) fonctionne hors ligne, y compris sur Raspberry Pi :
+
+```bash
+pip install piper-tts
+python -m piper.download_voices fr_FR-siwis-medium   # crée fr_FR-siwis-medium.onnx + .onnx.json
+```
+
+puis `voix.modele: fr_FR-siwis-medium.onnx` dans la configuration (le `.onnx.json` doit être à côté).
+
+- `parler` lance `piper -m MODELE -f fichier.wav --length_scale 1/vitesse` avec le texte sur l'entrée standard, puis joue le `.wav` (dossier temporaire supprimé ensuite). Un verrou empêche deux phrases de se chevaucher.
+- Piper recharge le modèle à chaque phrase : compter environ une seconde de latence sur Raspberry Pi 4.
+- Si la commande `piper` est introuvable, l'action est **simulée** dans la console. Un modèle absent, un échec de synthèse ou de lecture lèvent `ErreurAction` (« Voix : … »).
+
+### 11.10 Telegram
+
+Envoi par l'API Bot (`sendMessage`), avec `urllib` : aucune dépendance.
+
+1. Créer un bot avec **@BotFather** : il fournit le jeton.
+2. Chaque destinataire écrit d'abord au bot (un bot ne peut pas ouvrir une conversation). Son identifiant se lit dans `https://api.telegram.org/bot<JETON>/getUpdates` (`"chat": {"id": …}`). Pour un groupe, ajouter le bot au groupe : l'identifiant est négatif.
+3. Renseigner `telegram.destinataires`, et le jeton dans `telegram.jeton` ou, de préférence, dans la variable d'environnement `TELEGRAM_BOT_TOKEN`.
+
+- Vérifié au chargement : au moins un destinataire, nom de destinataire connu (avec suggestion), jeton présent.
+- Délai maximum de 5 s. Le proxy système est utilisé (contrairement à `http_*`, c'est un service Internet).
+- Erreurs : jeton refusé, destinataire injoignable (n'a jamais écrit au bot) ou Internet coupé lèvent `ErreurAction`. L'URL, qui contient le jeton, n'est jamais affichée.
+- En cas de succès, la bulle « Message envoyé » s'affiche.
 
 ---
 

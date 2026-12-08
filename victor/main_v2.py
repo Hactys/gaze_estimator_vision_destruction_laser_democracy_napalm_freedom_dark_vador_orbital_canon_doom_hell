@@ -48,7 +48,16 @@ class Navigation:
         self.pile[-1][1] = (self.page + sens) % self.npages
 
     def ouvrir(self, menu):
-        self.pile.append([menu, 0])
+        if menu in self.menus:  # un « ouvrir » en attente peut viser un menu supprimé au rechargement
+            self.pile.append([menu, 0])
+
+    def remplacer(self, menus, taille_page):
+        """Rechargement de la configuration : on reste dans le même menu s'il existe encore (sinon dans
+        le plus proche parent encore présent), à la même page si elle existe encore."""
+        self.menus, self.taille_page = menus, taille_page
+        self.pile = [p for p in self.pile if p[0] in menus] or [["principal", 0]]
+        for p in self.pile:
+            p[1] = min(p[1], max(1, math.ceil(len(menus[p[0]]) / taille_page)) - 1)
 
     def retour(self):
         if len(self.pile) > 1:
@@ -135,6 +144,20 @@ def creer_fenetre(cfg, plein_ecran):
     return pygame.display.set_mode(tuple(int(v) for v in cfg.ecran.taille_fenetre), pygame.RESIZABLE)
 
 
+def appliquer_au_tracker(tracker, av):
+    """Réglages du tracker modifiables à chaud (camera et resolution_camera demandent un redémarrage)."""
+    if hasattr(tracker, "blink_threshold"):
+        tracker.blink_threshold = av.seuil_clignement
+    for f in getattr(tracker, "filters", ()):
+        f.min_cutoff, f.beta = av.filtre_stabilite, av.filtre_reactivite
+    if hasattr(tracker, "recal_weight"):
+        tracker.recal_weight, tracker.recal_decay = av.recalibration_poids, av.recalibration_oubli
+        tracker.recal_window_s = av.recalibration_fenetre
+        if tracker.recal_points.maxlen != int(av.recalibration_points_max):
+            tracker.recal_points = type(tracker.recal_points)(tracker.recal_points,
+                                                              maxlen=int(av.recalibration_points_max))
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     souris = "--souris" in sys.argv
@@ -169,6 +192,7 @@ def main():
     nav = Navigation(cfg.menus, lignes * colonnes)
     selecteur = Selecteur()
     executeur = actions.Executeur()
+    surveillant = config.Surveillant(chemin)
     horloge = pygame.time.Clock()
     afficher_camera = cfg.avance.afficher_camera
     curseur, pop, etait_en_calibration = None, None, False
@@ -209,6 +233,34 @@ def main():
                         rendu.construire(ecran)
             if quitter:
                 break
+
+            # --- rechargement à chaud : le fichier de configuration a été modifié ---
+            try:
+                nouvelle = surveillant.verifier(now)
+            except config.ErreurConfig as e:
+                print(f"[CONFIG] modification ignorée, l'ancienne configuration reste active.\n{e}")
+                rendu.message("Configuration invalide : voir la console")
+                nouvelle = None
+            if nouvelle is not None:
+                ancienne, cfg = cfg, nouvelle
+                if (cfg.ecran.plein_ecran != ancienne.ecran.plein_ecran
+                        or (not plein_ecran and cfg.ecran.taille_fenetre != ancienne.ecran.taille_fenetre)):
+                    plein_ecran = cfg.ecran.plein_ecran
+                    ecran = creer_fenetre(cfg, plein_ecran)
+                if cfg.avance.afficher_camera != ancienne.avance.afficher_camera:
+                    afficher_camera = cfg.avance.afficher_camera
+                    tracker.annotate = afficher_camera
+                if (cfg.avance.camera != ancienne.avance.camera
+                        or cfg.avance.resolution_camera != ancienne.avance.resolution_camera):
+                    print("[CONFIG] camera / resolution_camera : relancer le programme pour les appliquer.")
+                appliquer_au_tracker(tracker, cfg.avance)
+                rendu = Rendu(cfg)
+                rendu.construire(ecran)
+                lignes, colonnes = cfg.ecran.grille
+                nav.remplacer(cfg.menus, lignes * colonnes)
+                selecteur.bloquer()  # le bouton sous le regard a pu changer : il faut d'abord le quitter
+                rendu.message("Configuration rechargée")
+                print(f"[CONFIG] {chemin} rechargé.")
 
             # --- commandes venant des actions (navigation, messages) ---
             while not executeur.vers_interface.empty():

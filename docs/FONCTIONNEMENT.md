@@ -1,6 +1,6 @@
 # Fonctionnement détaillé du code
 
-Ce document explique comment le projet transforme une webcam en « souris oculaire » : de l'image caméra jusqu'à l'action déclenchée. Il suit le code réel du dossier [victor/](victor/). Chaque section renvoie aux fichiers et fonctions concernés.
+Ce document explique comment le projet transforme une webcam en « souris oculaire » : de l'image caméra jusqu'à l'action déclenchée. Il suit le code réel du package [src/eyetracker/](../src/eyetracker/). Chaque section renvoie aux fichiers et fonctions concernés.
 
 ## Sommaire
 
@@ -15,7 +15,7 @@ Ce document explique comment le projet transforme une webcam en « souris oculai
 9. [Interface graphique (`interface.py`)](#9-interface-graphique-interfacepy)
 10. [Configuration (`config.py`, `config.yaml`)](#10-configuration-configpy-configyaml)
 11. [Actions (`actions.py`)](#11-actions-actionspy)
-12. [Prototypes à la racine](#12-prototypes-à-la-racine)
+12. [Prototypes (`prototypes/`)](#12-prototypes-prototypes)
 13. [Points d'attention et limites connues](#13-points-dattention-et-limites-connues)
 
 ---
@@ -28,15 +28,15 @@ L'utilisateur fixe un bouton à l'écran ; au bout de `duree_clic` secondes (2 s
 
 | Fichier | Rôle | Dépend de |
 | --- | --- | --- |
-| [victor/main.py](victor/main.py) | Point d'entrée : boucle principale, navigation, sélection par fixation ; tracker v1 par défaut, v2 avec `--v2` | tout le reste |
-| [victor/utils_v2.py](victor/utils_v2.py) | Tracker v2 : modèle 3D tête + yeux, calibration, recalibration continue | `utils.py`, MediaPipe, OpenCV, NumPy |
-| [victor/utils.py](victor/utils.py) | Tracker v1 (régression ridge 2D) et briques partagées : indices des landmarks, filtre One Euro, extraction des features, téléchargement du modèle | MediaPipe, OpenCV, NumPy |
-| [victor/interface.py](victor/interface.py) | Découpage de l'écran en zones et rendu pygame | pygame, OpenCV |
-| [victor/config.py](victor/config.py) | Lecture, fusion avec les valeurs par défaut et validation de la configuration | `actions.py`, PyYAML, `tomllib` |
-| [victor/actions.py](victor/actions.py) | Registre des actions, analyse de leur syntaxe, exécution dans un thread | gpiozero (optionnel) |
-| [victor/config.yaml](victor/config.yaml) | Configuration utilisée par défaut (menus, réglages), avec sa documentation en commentaires | — |
-| [victor/exemples/](victor/exemples/) | La même configuration en TOML et en JSON | — |
-| [models/face_landmarker.task](models/face_landmarker.task) | Réseau de neurones MediaPipe de détection du visage (téléchargé automatiquement s'il manque) | — |
+| [src/eyetracker/main.py](../src/eyetracker/main.py) | Point d'entrée : boucle principale, navigation, sélection par fixation ; tracker v1 par défaut, v2 avec `--v2` | tout le reste |
+| [src/eyetracker/utils_v2.py](../src/eyetracker/utils_v2.py) | Tracker v2 : modèle 3D tête + yeux, calibration, recalibration continue | `utils.py`, MediaPipe, OpenCV, NumPy |
+| [src/eyetracker/utils.py](../src/eyetracker/utils.py) | Tracker v1 (régression ridge 2D) et briques partagées : indices des landmarks, filtre One Euro, extraction des features, téléchargement du modèle | MediaPipe, OpenCV, NumPy |
+| [src/eyetracker/interface.py](../src/eyetracker/interface.py) | Découpage de l'écran en zones et rendu pygame | pygame, OpenCV |
+| [src/eyetracker/config.py](../src/eyetracker/config.py) | Lecture, fusion avec les valeurs par défaut et validation de la configuration | `actions.py`, PyYAML, `tomllib` |
+| [src/eyetracker/actions.py](../src/eyetracker/actions.py) | Registre des actions, analyse de leur syntaxe, exécution dans un thread | gpiozero (optionnel) |
+| [config/config.yaml](../config/config.yaml) | Configuration utilisée par défaut (menus, réglages), avec sa documentation en commentaires | — |
+| [config/exemples/](../config/exemples/) | La même configuration en TOML et en JSON | — |
+| [models/face_landmarker.task](../models/face_landmarker.task) | Réseau de neurones MediaPipe de détection du visage (téléchargé automatiquement s'il manque) | — |
 
 ### Les trois threads
 
@@ -74,18 +74,18 @@ Résultat : un `attendre 2` dans un bouton ne fige pas l'interface, et une calib
 ## 2. Lancer le programme
 
 ```bash
-cd victor
-python main.py                  # config.yaml (ou .yml/.toml/.json) à côté du script, tracker v1
-python main.py --v2             # tracker v2 (modèle 3D, robuste aux mouvements de tête)
-python main.py mon_layout.toml  # autre fichier de configuration
-python main.py --souris         # la souris remplace le regard (tester un layout sans caméra)
+pip install -e ".[dev]"         # une fois, depuis la racine du dépôt (dans le venv)
+eyetracker                      # config/config.yaml (ou .yml/.toml/.json), tracker v1
+eyetracker --v2                 # tracker v2 (modèle 3D, robuste aux mouvements de tête)
+eyetracker mon_layout.toml      # autre fichier de configuration
+eyetracker --souris             # la souris remplace le regard (tester un layout sans caméra)
 ```
 
-Dépendances : `mediapipe`, `opencv-python`, `numpy`, `pygame`, `pyyaml`, et `gpiozero` en option sur Raspberry Pi. `tomllib` impose Python ≥ 3.11.
+`python -m eyetracker` est équivalent. Dépendances (déclarées dans `pyproject.toml`) : `mediapipe`, `opencv-contrib-python`, `numpy`, `pygame-ce`, `PyYAML` ; en option `piper-tts` (extra `voix`) et `gpiozero` (extra `raspberry`). `tomllib` impose Python ≥ 3.11.
 
 Au démarrage, `main()` :
 
-1. sépare les arguments : le premier argument qui ne commence pas par `--` est le chemin de la configuration ; sinon `config.chercher()` prend le premier `config.yaml`, `config.yml`, `config.toml` ou `config.json` trouvé à côté du script ;
+1. sépare les arguments : le premier argument qui ne commence pas par `--` est le chemin de la configuration ; sinon `config.chercher()` prend le premier `config.yaml`, `config.yml`, `config.toml` ou `config.json` trouvé dans le dossier `config/` du dépôt (`chemins.DOSSIER_CONFIG`) ;
 2. charge la configuration (`config.charger`). En cas d'erreur, affiche **toutes** les erreurs d'un coup puis quitte avec le code 1 ;
 3. initialise pygame et la fenêtre (plein écran ou fenêtre redimensionnable) et construit le rendu ;
 4. crée le tracker : `TrackerSouris` avec `--souris`, sinon `creer_tracker()` instancie `utils.GazeTracker` (v1) ou, avec `--v2`, `utils_v2.GazeTracker` avec ses paramètres de recalibration. MediaPipe est importé seulement à ce moment-là parce qu'il est long à charger ; le mode souris démarre donc instantanément ;
@@ -141,13 +141,13 @@ Les deux trackers utilisent **MediaPipe Face Landmarker** en mode `VIDEO` :
 - `output_facial_transformation_matrixes=True` : matrice de pose de la tête (utilisée par la v1) ;
 - seuils de confiance de détection, de présence et de suivi à 0,5.
 
-`ensure_model()` ([victor/utils.py](victor/utils.py)) télécharge le fichier `.task` vers `models/face_landmarker.task` s'il est absent. Le téléchargement passe par un fichier `.part` puis par `os.replace`, pour ne jamais laisser de fichier à moitié écrit.
+`ensure_model()` ([src/eyetracker/utils.py](../src/eyetracker/utils.py)) télécharge le fichier `.task` vers `models/face_landmarker.task` s'il est absent. Le téléchargement passe par un fichier `.part` puis par `os.replace`, pour ne jamais laisser de fichier à moitié écrit.
 
 Chaque image est d'abord retournée en miroir (`cv2.flip(image, 1)`), puis convertie de BGR en RGB. Le mode `VIDEO` impose des horodatages strictement croissants : `step()` calcule `ts = millisecondes depuis le démarrage` et force `ts = last_ts + 1` si deux images tombent sur la même milliseconde.
 
 ### Points du visage utilisés
 
-MediaPipe renvoie 478 points `(x, y, z)` : x et y sont normalisés par la taille de l'image, z est une profondeur relative à la même échelle que x. Les indices utilisés sont définis dans [victor/utils.py](victor/utils.py) :
+MediaPipe renvoie 478 points `(x, y, z)` : x et y sont normalisés par la taille de l'image, z est une profondeur relative à la même échelle que x. Les indices utilisés sont définis dans [src/eyetracker/utils.py](../src/eyetracker/utils.py) :
 
 | Point | Œil A (gauche de l'image) | Œil B (droite de l'image) |
 | --- | --- | --- |
@@ -405,7 +405,7 @@ La phase « tête en mouvement » est essentielle. Tête immobile, plusieurs par
 
 Chaque clic sur une case est l'occasion d'apprendre : on sait à peu près ce que l'utilisateur regardait pendant les instants qui précèdent le clic. Le mécanisme a deux parties.
 
-**Côté boucle principale** ([victor/main.py](victor/main.py), trackers v1 et v2) : quand un bouton est déclenché (et que `recalibration_clic` est actif, que le tracker est calibré et qu'il propose `add_calibration_point`, c.-à-d. hors mode souris), la cible donnée au tracker est un mélange du centre de la case et de la position du regard au moment du clic :
+**Côté boucle principale** ([src/eyetracker/main.py](../src/eyetracker/main.py), trackers v1 et v2) : quand un bouton est déclenché (et que `recalibration_clic` est actif, que le tracker est calibré et qu'il propose `add_calibration_point`, c.-à-d. hors mode souris), la cible donnée au tracker est un mélange du centre de la case et de la position du regard au moment du clic :
 
 $$
 \text{cible} = a \cdot \text{centre de la case} + (1 - a) \cdot \text{regard}, \qquad a = \texttt{recalibration\_part\_centre}
@@ -788,15 +788,16 @@ Envoi par l'API Bot (`sendMessage`), avec `urllib` : aucune dépendance.
 
 ---
 
-## 12. Prototypes à la racine
+## 12. Prototypes (`prototypes/`)
 
-Ces fichiers sont les étapes qui ont mené à `victor/`. Ils ne sont plus utilisés par l'interface.
+Ces fichiers sont les étapes qui ont mené à `src/eyetracker/`. Ils ne sont plus utilisés par l'interface.
 
 | Fichier | Ce qu'il fait |
 | --- | --- |
-| [main.py](main.py) | Premier prototype **sans calibration** : grille 3×3. La position de l'iris dans l'orbite (ratio entre les coins et les paupières) est seuillée directement en zones (`H_SPLITS`, `V_SPLITS`), avec une moyenne exponentielle (0,35) et une fixation de 0,8 s. Suppose une tête immobile. |
-| [test_xav.py](test_xav.py) | Tracker « précision » autonome : repère de l'œil, blendshapes, compensation de la tête, calibration 16 points + ridge + LOPO, One Euro, gel au clignement. `victor/utils.py` en est la version découpée en briques réutilisables. |
-| [landmarks_visu.py](landmarks_visu.py) | Affiche en direct les landmarks MediaPipe sur l'image de la webcam (outil de visualisation). |
+| [prototypes/main.py](../prototypes/main.py) | Premier prototype **sans calibration** : grille 3×3. La position de l'iris dans l'orbite (ratio entre les coins et les paupières) est seuillée directement en zones (`H_SPLITS`, `V_SPLITS`), avec une moyenne exponentielle (0,35) et une fixation de 0,8 s. Suppose une tête immobile. |
+| [prototypes/test_xav.py](../prototypes/test_xav.py) | Tracker « précision » autonome : repère de l'œil, blendshapes, compensation de la tête, calibration 16 points + ridge + LOPO, One Euro, gel au clignement. `src/eyetracker/utils.py` en est la version découpée en briques réutilisables. |
+| [prototypes/landmarks_visu.py](../prototypes/landmarks_visu.py) |
+| [prototypes/Commandes.py](../prototypes/Commandes.py) | Premières commandes KNX (`knxtool groupswrite`) codées en dur, remplacées par les actions `knx_*`. | Affiche en direct les landmarks MediaPipe sur l'image de la webcam (outil de visualisation). |
 
 ---
 
@@ -808,4 +809,4 @@ Ces fichiers sont les étapes qui ont mené à `victor/`. Ils ne sont plus utili
 - **En-tête comptée comme première ligne** : pour `zone_at`, regarder la bande d'en-tête au-dessus d'une case de la première ligne vise cette case.
 - **Erreur inattendue dans une séquence** : une `ErreurAction` interrompt la séquence, mais une autre exception (bug, programme introuvable pour `lancer`…) affiche « Erreur : … » et **laisse continuer** les étapes suivantes.
 - **Géométrie supposée** : champ de la caméra de 60°, IPD de 6,3 cm, rayon du globe de 1,15 cm, écran dans le plan de la caméra. La calibration en corrige une partie (focale, inclinaison de l'écran, gains), mais une webcam très grand-angle ou un écran très éloigné de la caméra dégradent le résultat.
-- **Pas de fichier de dépendances ni de tests** : voir la [ROADMAP](ROADMAP.md).
+- **Tests limités** : `tests/` couvre la configuration, l'analyse des actions et le filtre One Euro, pas encore les trackers ni l'interface.

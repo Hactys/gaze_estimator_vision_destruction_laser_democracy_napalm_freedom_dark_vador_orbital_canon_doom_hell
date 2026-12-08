@@ -5,6 +5,7 @@ dans les trois formats. Tous les réglages sont optionnels : ce qui manque prend
 DEFAUTS. Les erreurs sont toutes collectées puis affichées d'un coup, avec le chemin de la clé
 fautive et une suggestion.
 """
+import copy
 import difflib
 import json
 import os
@@ -350,7 +351,8 @@ def charger(chemin):
     if isinstance(sections.get("telegram"), dict):
         sections["telegram"] = dict(sections["telegram"])
         destinataires = sections["telegram"].pop("destinataires", None)
-    cfg = _fusionner(DEFAUTS, sections, "", erreurs)
+    # copie : _fusionner réutilise les sous-dictionnaires absents du fichier, modifiés juste après
+    cfg = _fusionner(copy.deepcopy(DEFAUTS), sections, "", erreurs)
     cfg["telegram"]["destinataires"] = _lire_destinataires(destinataires, erreurs)
     try:
         cfg["ecran"]["grille"] = _lire_grille(cfg["ecran"]["grille"])

@@ -209,15 +209,29 @@ class GazeModel:
         self.lam = lam  # par échantillon
 
     def fit(self, feats, targets, weights=None):
+        """Apprend les coefficients à partir de feats (n, n_features) et targets (n, 2).
+
+        weights : poids par échantillon (ex. group_weights), uniformes si None."""
         n = len(feats)
+        # Poids renormalisés pour sommer à n : leur échelle ne change donc pas la force
+        # effective de la régularisation (lam reste "par échantillon").
         sw = np.ones(n) if weights is None else np.asarray(weights, dtype=float)
         sw = sw / sw.sum() * n
+        # Features enrichies des termes quadratiques du regard (fx², fy², fx*fy).
         x = design_matrix(feats)
+        # Standardisation pondérée de chaque colonne. L'écart-type est borné par SD_FLOORS
+        # pour qu'une feature quasi constante pendant la calibration (tête immobile, par
+        # ex.) ne soit pas amplifiée démesurément puis n'explose en suivi.
         self.mu = np.average(x, axis=0, weights=sw)
         sd = np.sqrt(np.average((x - self.mu) ** 2, axis=0, weights=sw))
         self.sd = np.maximum(sd, SD_FLOORS)
         xs = (x - self.mu) / self.sd
+        # Cible centrée : l'ordonnée à l'origine vaut ym et n'est pas pénalisée.
         self.ym = np.average(targets, axis=0, weights=sw)
+        # Équations normales de la ridge pondérée :
+        #   (Xs^T W Xs + lam*n*diag(PENALTY)) w = Xs^T W (y - ym)
+        # PENALTY pénalise davantage (*4) les termes quadratiques que les termes linéaires.
+        # Les deux colonnes de cibles (x, y) sont résolues d'un coup.
         a = xs.T @ (xs * sw[:, None]) + self.lam * n * np.diag(PENALTY)
         self.w = np.linalg.solve(a, (xs * sw[:, None]).T @ (targets - self.ym))
         return self
@@ -375,6 +389,10 @@ def ensure_model():
 
 
 def draw_camera_overlay(image, lm, w, h, lines):
+    # Tous les landmarks du visage (478 avec les iris), en petits points discrets.
+    for p in lm:
+        cv2.circle(image, (int(p.x * w), int(p.y * h)), 1, (200, 200, 200), -1)
+    # Points utilisés par le modèle de regard, par-dessus.
     for eye in (EYE_A, EYE_B):
         for i in eye["contour"]:
             cv2.circle(image, (int(lm[i].x * w), int(lm[i].y * h)), 2, (0, 255, 0), -1)

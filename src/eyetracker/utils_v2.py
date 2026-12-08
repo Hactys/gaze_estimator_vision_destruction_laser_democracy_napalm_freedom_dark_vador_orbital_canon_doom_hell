@@ -50,7 +50,7 @@ import numpy as np
 from mediapipe.tasks.python import BaseOptions
 from mediapipe.tasks.python.vision import FaceLandmarker, FaceLandmarkerOptions, RunningMode
 
-from utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_FPS, CAM_HEIGHT, CAM_WIDTH, CAL_COLLECT_S,
+from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_FPS, CAM_HEIGHT, CAM_WIDTH, CAL_COLLECT_S,
                    CAL_COLS, CAL_MARGIN, CAL_MIN_POINTS, CAL_MIN_SAMPLES, CAL_ROWS, CAL_SETTLE_S,
                    EYE_A, EYE_B, MODEL_PATH, ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF,
                    OneEuroFilter, draw_camera_overlay, ensure_model, extract_features, fallback_gaze)

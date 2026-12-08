@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import yaml
 
-import actions
+from . import actions
 
 DEFAUTS = {
     "ecran": {

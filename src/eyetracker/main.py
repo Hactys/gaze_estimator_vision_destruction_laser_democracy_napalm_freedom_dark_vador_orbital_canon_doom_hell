@@ -1,25 +1,26 @@
 """Interface de sélection par le regard, décrite par un fichier YAML, TOML ou JSON.
 
 Lancement :
-    python main.py                  # utilise config.yaml (ou .yml / .toml / .json) à côté de ce fichier
-    python main.py mon_layout.toml  # autre fichier de configuration (format déduit de l'extension)
-    python main.py --v2             # eye tracker 3D de utils_v2 (robuste aux mouvements de tête)
+    eyetracker                      # utilise config/config.yaml (ou .yml / .toml / .json) du dépôt
+    eyetracker mon_layout.toml      # autre fichier de configuration (format déduit de l'extension)
+    eyetracker --v2                 # eye tracker 3D de utils_v2 (robuste aux mouvements de tête)
                                     # au lieu du tracker v1 de utils
-    python main.py --souris         # le regard est remplacé par la souris (tester un layout sans caméra)
+    eyetracker --souris             # le regard est remplacé par la souris (tester un layout sans caméra)
+    (équivalent : python -m eyetracker ...)
 
 Touches : C = calibrer | Espace = recentrer (regarde le centre) | R = reset calibration |
           F = plein écran | D = image caméra (debug) | Échap = quitter (ou annuler la calibration)
 """
 import math
-import os
 import sys
 import time
 
 import pygame
 
-import actions
-import config
-from interface import DROITE, GAUCHE, MORTE, Rendu
+from . import actions
+from . import config
+from .chemins import DOSSIER_CONFIG
+from .interface import DROITE, GAUCHE, MORTE, Rendu
 
 
 class Navigation:
@@ -143,9 +144,9 @@ def creer_tracker(av, v2):
     """Tracker v1 (utils) par défaut, tracker 3D (utils_v2) avec --v2.
     Import tardif : MediaPipe est long à charger."""
     if v2:
-        from utils_v2 import GazeTracker
+        from .utils_v2 import GazeTracker
     else:
-        from utils import GazeTracker
+        from .utils import GazeTracker
     return GazeTracker(cam_index=av.camera, resolution=tuple(int(v) for v in av.resolution_camera),
                        blink_threshold=av.seuil_clignement, min_cutoff=av.filtre_stabilite,
                        beta=av.filtre_reactivite, annotate=av.afficher_camera,
@@ -186,7 +187,7 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     souris = "--souris" in sys.argv
     v2 = "--v2" in sys.argv
-    chemin = args[0] if args else config.chercher(os.path.dirname(os.path.abspath(__file__)))
+    chemin = args[0] if args else config.chercher(DOSSIER_CONFIG)
     try:
         cfg = config.charger(chemin)
     except config.ErreurConfig as e:

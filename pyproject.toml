@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eyetracker"
+version = "0.1.0"
+description = "Interface de sélection par le regard (webcam + MediaPipe) : grille de boutons configurable, clic par fixation, actions clavier, GPIO, HTTP, KNX, voix et Telegram."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mediapipe",
+    "numpy",
+    "opencv-contrib-python",
+    "pygame-ce",
+    "PyYAML",
+]
+
+[project.optional-dependencies]
+voix = ["piper-tts"]
+raspberry = ["gpiozero"]
+dev = ["pytest"]
+
+[project.scripts]
+eyetracker = "eyetracker.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]

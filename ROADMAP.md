@@ -32,7 +32,7 @@ qu'un `print` : les boutons `touches` et `ecrire` n'ont aucun effet.
 ## Priorité 2 — Fiabilité et confort d'usage
 
 - [ ] Sauvegarder / recharger automatiquement la calibration au lancement
-      (`save_calibration` / `load_calibration` existent dans `utils_v2` mais ne sont pas appelés par `main_v2.py`)
+      (`save_calibration` / `load_calibration` existent dans `utils_v2` mais ne sont pas appelés par `main.py --v2`)
 - [ ] Afficher l'erreur de calibration (validation leave-one-out) et proposer de recommencer si elle est mauvaise
 - [ ] Indicateur de qualité du suivi (visage perdu, tête trop tournée, mauvaise lumière)
 - [ ] Mesurer la précision réelle (erreur moyenne en px / degrés) sur un protocole fixe, v1 vs v2
@@ -42,7 +42,7 @@ qu'un `print` : les boutons `touches` et `ecrire` n'ont aucun effet.
 
 ## Priorité 3 — Nettoyage du code
 
-- [ ] Fusionner `main.py` et `main_v2.py` (quasi identiques) : un seul point d'entrée avec `--tracker v1|v2`
+- [x] Fusionner `main.py` et `main_v2.py` : un seul point d'entrée, tracker v1 par défaut, `--v2` pour le tracker v2
 - [ ] Sortir `Navigation`, `Selecteur`, `TrackerSouris` dans leur propre module
 - [ ] Décider du sort des prototypes à la racine (`main.py`, `test_xav.py`, `landmarks_visu.py`) : archiver dans `prototypes/` ou supprimer
 - [ ] Ajouter `requirements.txt` / `pyproject.toml` (mediapipe, opencv, pygame, numpy, pyyaml, gpiozero optionnel)

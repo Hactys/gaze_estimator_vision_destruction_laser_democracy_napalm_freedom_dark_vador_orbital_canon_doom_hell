@@ -11,7 +11,7 @@ Ce document explique comment le projet transforme une webcam en « souris oculai
 5. [Tracker v1 : régression 2D (`utils.py`)](#5-tracker-v1--régression-2d-utilspy)
 6. [Tracker v2 : modèle géométrique 3D (`utils_v2.py`)](#6-tracker-v2--modèle-géométrique-3d-utils_v2py)
 7. [Traitements communs : clignements, filtre, recentrage](#7-traitements-communs--clignements-filtre-recentrage)
-8. [Boucle principale (`main_v2.py`)](#8-boucle-principale-main_v2py)
+8. [Boucle principale (`main.py`)](#8-boucle-principale-mainpy)
 9. [Interface graphique (`interface.py`)](#9-interface-graphique-interfacepy)
 10. [Configuration (`config.py`, `config.yaml`)](#10-configuration-configpy-configyaml)
 11. [Actions (`actions.py`)](#11-actions-actionspy)
@@ -28,8 +28,7 @@ L'utilisateur fixe un bouton à l'écran ; au bout de `duree_clic` secondes (2 s
 
 | Fichier | Rôle | Dépend de |
 | --- | --- | --- |
-| [victor/main_v2.py](victor/main_v2.py) | Point d'entrée actuel : boucle principale, navigation, sélection par fixation | tout le reste |
-| [victor/main.py](victor/main.py) | Même boucle, branchée sur le tracker v1 (sans recalibration au clic) | idem |
+| [victor/main.py](victor/main.py) | Point d'entrée : boucle principale, navigation, sélection par fixation ; tracker v1 par défaut, v2 avec `--v2` | tout le reste |
 | [victor/utils_v2.py](victor/utils_v2.py) | Tracker v2 : modèle 3D tête + yeux, calibration, recalibration continue | `utils.py`, MediaPipe, OpenCV, NumPy |
 | [victor/utils.py](victor/utils.py) | Tracker v1 (régression ridge 2D) et briques partagées : indices des landmarks, filtre One Euro, extraction des features, téléchargement du modèle | MediaPipe, OpenCV, NumPy |
 | [victor/interface.py](victor/interface.py) | Découpage de l'écran en zones et rendu pygame | pygame, OpenCV |
@@ -49,7 +48,7 @@ flowchart LR
         MOD --> FIL[Filtre One Euro]
     end
     subgraph T2["Thread principal (images_par_seconde)"]
-        LOOP[Boucle main_v2] --> ZONE[Zone visée<br/>Disposition.zone_at]
+        LOOP[Boucle main] --> ZONE[Zone visée<br/>Disposition.zone_at]
         ZONE --> SEL[Selecteur<br/>chrono de fixation]
         SEL --> REN[Rendu pygame]
     end
@@ -76,9 +75,10 @@ Résultat : un `attendre 2` dans un bouton ne fige pas l'interface, et une calib
 
 ```bash
 cd victor
-python main_v2.py                  # config.yaml (ou .yml/.toml/.json) à côté du script
-python main_v2.py mon_layout.toml  # autre fichier de configuration
-python main_v2.py --souris         # la souris remplace le regard (tester un layout sans caméra)
+python main.py                  # config.yaml (ou .yml/.toml/.json) à côté du script, tracker v1
+python main.py --v2             # tracker v2 (modèle 3D, robuste aux mouvements de tête)
+python main.py mon_layout.toml  # autre fichier de configuration
+python main.py --souris         # la souris remplace le regard (tester un layout sans caméra)
 ```
 
 Dépendances : `mediapipe`, `opencv-python`, `numpy`, `pygame`, `pyyaml`, et `gpiozero` en option sur Raspberry Pi. `tomllib` impose Python ≥ 3.11.
@@ -88,7 +88,7 @@ Au démarrage, `main()` :
 1. sépare les arguments : le premier argument qui ne commence pas par `--` est le chemin de la configuration ; sinon `config.chercher()` prend le premier `config.yaml`, `config.yml`, `config.toml` ou `config.json` trouvé à côté du script ;
 2. charge la configuration (`config.charger`). En cas d'erreur, affiche **toutes** les erreurs d'un coup puis quitte avec le code 1 ;
 3. initialise pygame et la fenêtre (plein écran ou fenêtre redimensionnable) et construit le rendu ;
-4. crée le tracker : `TrackerSouris` avec `--souris`, sinon `utils_v2.GazeTracker`. MediaPipe est importé seulement à ce moment-là parce qu'il est long à charger ; le mode souris démarre donc instantanément ;
+4. crée le tracker : `TrackerSouris` avec `--souris`, sinon `creer_tracker()` instancie `utils.GazeTracker` (v1) ou, avec `--v2`, `utils_v2.GazeTracker` avec ses paramètres de recalibration. MediaPipe est importé seulement à ce moment-là parce qu'il est long à charger ; le mode souris démarre donc instantanément ;
 5. lance le thread du tracker (`tracker.start()`), crée `Navigation`, `Selecteur` et `Executeur`, puis entre dans la boucle.
 
 ### Touches clavier
@@ -234,13 +234,23 @@ Au-delà de 40° de yaw ou de 35° de pitch, la mesure est ignorée. Avant toute
 
 **Limite de la v1** : si la tête bouge peu pendant la calibration, les coefficients de tête sont mal appris (la ridge les écrase vers 0). Le curseur dérive alors dès que la tête bouge en utilisation. C'est ce qui a motivé la v2.
 
+### 5.4 Recalibration continue v1 (`add_calibration_point`)
+
+Même interface et même logique de fenêtre glissante que la v2 (voir [6.10](#610-recalibration-continue-au-clic)), mais la correction porte sur la **sortie** de la régression, faute de modèle géométrique. Le tracker garde dans `_recent` les 300 dernières prédictions brutes `(instant, regard prédit)`. Chaque clic ajoute `(prédictions des recalibration_fenetre dernières secondes, cible − offset)`. `_refit_recal` ajuste alors, pour chaque axe :
+
+$$
+\text{corrigé} = \text{brut} + b + g \cdot (\text{brut} - 0{,}5)
+$$
+
+par moindres carrés pondérés (bruit `RECAL_NOISE` = 0,03 par image, poids `recalibration_poids × recalibration_oubli^âge` répartis entre les images du point), avec un a priori gaussien qui ramène `b` (σ = 0,1 de fenêtre) et `g` (σ = 0,2) vers 0. La solution est analytique (système 2×2 par axe). Contrairement à la v2, cette correction ne s'adapte pas aux mouvements de tête : elle corrige un biais global. `R` et une nouvelle calibration l'effacent.
+
 ---
 
 ## 6. Tracker v2 : modèle géométrique 3D (`utils_v2.py`)
 
 La v2 ne cherche plus à *apprendre* comment la tête influence le point regardé : elle le *calcule* par géométrie. Elle reconstruit la tête en 3D, place les globes oculaires dedans, en déduit un rayon de regard en 3D et l'intersecte avec le plan de l'écran. Tourner ou déplacer la tête change la pose et l'origine du rayon, et la géométrie compense d'elle-même.
 
-L'API est la même que la v1 (`gaze`, `calibrating`, `calibrated`, `start_calibration`…). La v2 ajoute `head_pose`, `calibration_hint`, `add_calibration_point`, `save_calibration` et `load_calibration`.
+L'API est la même que la v1 (`gaze`, `calibrating`, `calibrated`, `start_calibration`…). La v2 ajoute `head_pose`, `calibration_hint`, `save_calibration` et `load_calibration`.
 
 ### 6.1 Repères et conventions
 
@@ -395,15 +405,17 @@ La phase « tête en mouvement » est essentielle. Tête immobile, plusieurs par
 
 Chaque clic sur une case est l'occasion d'apprendre : on sait à peu près ce que l'utilisateur regardait pendant les instants qui précèdent le clic. Le mécanisme a deux parties.
 
-**Côté boucle principale** ([victor/main_v2.py](victor/main_v2.py)) : quand un bouton est déclenché (et que `recalibration_clic` est actif, hors mode souris et après calibration), la cible donnée au tracker est un mélange du centre de la case et de la position du regard au moment du clic :
+**Côté boucle principale** ([victor/main.py](victor/main.py), trackers v1 et v2) : quand un bouton est déclenché (et que `recalibration_clic` est actif, que le tracker est calibré et qu'il propose `add_calibration_point`, c.-à-d. hors mode souris), la cible donnée au tracker est un mélange du centre de la case et de la position du regard au moment du clic :
 
 $$
 \text{cible} = a \cdot \text{centre de la case} + (1 - a) \cdot \text{regard}, \qquad a = \texttt{recalibration\_part\_centre}
 $$
 
-Avec `a = 1`, on suppose que l'utilisateur visait exactement le centre ; avec `a = 0`, on ne corrige rien. La valeur 0,65 du fichier de config est un compromis : on ne vise jamais exactement le centre d'un grand bouton.
+Avec `a = 1`, on suppose que l'utilisateur visait exactement le centre ; avec `a = 0`, on ne corrige rien. La valeur 0,65 du fichier de config est un compromis : on ne vise jamais exactement le centre d'un grand bouton. Le centre considéré est le centre géométrique de la case (`rect.center`, pas celui du texte, décalé en haut par l'en-tête et la zone morte) ; l'interface le montre par une croix discrète dessinée sous le contenu de chaque case (`Rendu._repere_centre`, option `afficher_centres`), seulement quand la recalibration au clic est active.
 
-**Côté tracker** (`add_calibration_point`) :
+**Côté tracker v1** : voir [5.4](#54-recalibration-continue-v1-add_calibration_point).
+
+**Côté tracker v2** (`add_calibration_point`) :
 
 1. Le tracker garde en permanence les 300 dernières mesures dans `_recent`, soit environ 10 s : `(instant, observation 3D, bv)`.
 2. Au clic, il prend les mesures des `recalibration_fenetre` secondes (0,4 s) qui précèdent l'instant du clic. Il en faut au moins 3. Comme la fixation dure `duree_clic` (2 s), ces images sont bien prises pendant que l'œil était posé sur le bouton.
@@ -457,7 +469,7 @@ Le tracker garde les 20 dernières prédictions brutes (`raw_hist`). Au recentra
 
 ---
 
-## 8. Boucle principale (`main_v2.py`)
+## 8. Boucle principale (`main.py`)
 
 ### 8.1 Classes de soutien
 
@@ -503,9 +515,9 @@ La boucle tourne tant que `tracker.alive` est vrai (la caméra répond), à `ima
 
 À la sortie (Échap, fermeture, caméra perdue), le bloc `finally` ferme le tracker (arrêt du thread, libération de la caméra et de MediaPipe) puis pygame.
 
-### 8.3 Différences avec `main.py`
+### 8.3 Tracker v1 / v2 (`--v2`)
 
-`main.py` est presque identique, mais utilise `utils.GazeTracker` (v1). Il n'a ni la consigne de calibration (`afficher_consigne`), ni les paramètres de recalibration, ni le point de recalibration au clic.
+Par défaut la boucle utilise `utils.GazeTracker` (v1) ; `--v2` sélectionne `utils_v2.GazeTracker`. La consigne de calibration propre à la v2 (`afficher_consigne`) n'est affichée que si le tracker a un `calibration_hint`. Les paramètres de recalibration sont passés aux deux trackers, et le point de recalibration au clic est envoyé dès que le tracker propose `add_calibration_point` (v1 comme v2, pas `TrackerSouris`).
 
 ---
 
@@ -569,7 +581,7 @@ L'objectif est de redessiner le moins possible :
 
 ### 9.4 Écran de calibration (`dessiner_calibration`)
 
-Il est redessiné entièrement à chaque image : fond uni, cercle-cible dont le disque intérieur rétrécit avec la progression (gris pendant la stabilisation, couleur d'accent pendant la collecte), un point central, et en haut « Calibration i/N — fixe le point (Échap = annuler) ». La v1 fournit une consigne sur deux lignes, affichée au centre de l'écran, où aucune cible n'est jamais placée. La v2 ne fournit pas de consigne dans `calibration_state()` : `main_v2.py` affiche à la place `tracker.calibration_hint` sous le titre (`afficher_consigne`).
+Il est redessiné entièrement à chaque image : fond uni, cercle-cible dont le disque intérieur rétrécit avec la progression (gris pendant la stabilisation, couleur d'accent pendant la collecte), un point central, et en haut « Calibration i/N — fixe le point (Échap = annuler) ». La v1 fournit une consigne sur deux lignes, affichée au centre de l'écran, où aucune cible n'est jamais placée. La v2 ne fournit pas de consigne dans `calibration_state()` : `main.py --v2` affiche à la place `tracker.calibration_hint` sous le titre (`afficher_consigne`).
 
 ---
 
@@ -642,6 +654,7 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `avance.recalibration_oubli` | 0,8 | 0,85 | Facteur d'oubli par clic |
 | `avance.recalibration_points_max` | 20 | | Taille de la fenêtre glissante |
 | `avance.recalibration_fenetre` | 0,5 s | 0,4 s | Images avant le clic utilisées |
+| `avance.afficher_centres` | oui | | Croix au centre des cases (point visé par la recalibration) |
 | `voix.piper` | piper | | Commande qui lance Piper |
 | `voix.modele` | (vide) | | Fichier `.onnx` de la voix, relatif au fichier de config (existence vérifiée) |
 | `voix.vitesse` | 1,0 | | 0,25 à 4 ; passé à Piper en `--length_scale 1/vitesse` |
@@ -795,5 +808,4 @@ Ces fichiers sont les étapes qui ont mené à `victor/`. Ils ne sont plus utili
 - **En-tête comptée comme première ligne** : pour `zone_at`, regarder la bande d'en-tête au-dessus d'une case de la première ligne vise cette case.
 - **Erreur inattendue dans une séquence** : une `ErreurAction` interrompt la séquence, mais une autre exception (bug, programme introuvable pour `lancer`…) affiche « Erreur : … » et **laisse continuer** les étapes suivantes.
 - **Géométrie supposée** : champ de la caméra de 60°, IPD de 6,3 cm, rayon du globe de 1,15 cm, écran dans le plan de la caméra. La calibration en corrige une partie (focale, inclinaison de l'écran, gains), mais une webcam très grand-angle ou un écran très éloigné de la caméra dégradent le résultat.
-- **Code dupliqué** : `main.py` et `main_v2.py` partagent `Navigation`, `Selecteur`, `TrackerSouris` et presque toute la boucle.
 - **Pas de fichier de dépendances ni de tests** : voir la [ROADMAP](ROADMAP.md).

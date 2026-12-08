@@ -3,6 +3,8 @@
 Lancement :
     python main.py                  # utilise config.yaml (ou .yml / .toml / .json) à côté de ce fichier
     python main.py mon_layout.toml  # autre fichier de configuration (format déduit de l'extension)
+    python main.py --v2             # eye tracker 3D de utils_v2 (robuste aux mouvements de tête)
+                                    # au lieu du tracker v1 de utils
     python main.py --souris         # le regard est remplacé par la souris (tester un layout sans caméra)
 
 Touches : C = calibrer | Espace = recentrer (regarde le centre) | R = reset calibration |
@@ -128,6 +130,38 @@ class TrackerSouris:
     start_calibration = cancel_calibration = recenter = reset = lambda self: None
 
 
+def afficher_consigne(rendu, consigne):
+    """Affiche la consigne de calibration (ex. « bouge doucement la tête ») sous le titre."""
+    if not consigne:
+        return
+    img = rendu.texte(consigne, rendu.petit, rendu.t["texte"])
+    zone = rendu.ecran.blit(img, img.get_rect(midtop=(rendu.d.w // 2, rendu.d.marge + 2 * rendu.petit)))
+    pygame.display.update(zone)
+
+
+def creer_tracker(av, v2):
+    """Tracker v1 (utils) par défaut, tracker 3D (utils_v2) avec --v2.
+    Import tardif : MediaPipe est long à charger."""
+    if v2:
+        from utils_v2 import GazeTracker
+    else:
+        from utils import GazeTracker
+    return GazeTracker(cam_index=av.camera, resolution=tuple(int(v) for v in av.resolution_camera),
+                       blink_threshold=av.seuil_clignement, min_cutoff=av.filtre_stabilite,
+                       beta=av.filtre_reactivite, annotate=av.afficher_camera,
+                       recal_weight=av.recalibration_poids, recal_decay=av.recalibration_oubli,
+                       recal_max_points=int(av.recalibration_points_max),
+                       recal_window_s=av.recalibration_fenetre)
+
+
+def creer_rendu(cfg, ecran, tracker):
+    """Les repères du centre des cases ne sont affichés que si la recalibration au clic est active."""
+    rendu = Rendu(cfg, centres=(cfg.avance.recalibration_clic and cfg.avance.afficher_centres
+                                and hasattr(tracker, "add_calibration_point")))
+    rendu.construire(ecran)
+    return rendu
+
+
 def creer_fenetre(cfg, plein_ecran):
     if plein_ecran:
         return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
@@ -151,6 +185,7 @@ def appliquer_au_tracker(tracker, av):
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     souris = "--souris" in sys.argv
+    v2 = "--v2" in sys.argv
     chemin = args[0] if args else config.chercher(os.path.dirname(os.path.abspath(__file__)))
     try:
         cfg = config.charger(chemin)
@@ -163,17 +198,14 @@ def main():
     plein_ecran = cfg.ecran.plein_ecran
     ecran = creer_fenetre(cfg, plein_ecran)
     rendu = Rendu(cfg)
-    rendu.construire(ecran)
+    rendu.construire(ecran)  # affiché pendant le chargement du tracker
 
     if souris:
         tracker = TrackerSouris()
     else:
-        from utils import GazeTracker  # import tardif : MediaPipe est long à charger
-        av = cfg.avance
-        tracker = GazeTracker(cam_index=av.camera, resolution=tuple(int(v) for v in av.resolution_camera),
-                              blink_threshold=av.seuil_clignement, min_cutoff=av.filtre_stabilite,
-                              beta=av.filtre_reactivite, annotate=av.afficher_camera)
+        tracker = creer_tracker(cfg.avance, v2)
     tracker.start()
+    rendu = creer_rendu(cfg, ecran, tracker)
 
     lignes, colonnes = cfg.ecran.grille
     nav = Navigation(cfg.menus, lignes * colonnes)
@@ -241,8 +273,7 @@ def main():
                         or cfg.avance.resolution_camera != ancienne.avance.resolution_camera):
                     print("[CONFIG] camera / resolution_camera : relancer le programme pour les appliquer.")
                 appliquer_au_tracker(tracker, cfg.avance)
-                rendu = Rendu(cfg)
-                rendu.construire(ecran)
+                rendu = creer_rendu(cfg, ecran, tracker)
                 lignes, colonnes = cfg.ecran.grille
                 nav.remplacer(cfg.menus, lignes * colonnes)
                 selecteur.bloquer()  # le bouton sous le regard a pu changer : il faut d'abord le quitter
@@ -269,6 +300,7 @@ def main():
             # --- calibration ---
             if tracker.calibrating:
                 rendu.dessiner_calibration(tracker.calibration_state())
+                afficher_consigne(rendu, getattr(tracker, "calibration_hint", None))  # v2 uniquement
                 selecteur.reset()
                 etait_en_calibration = True
                 continue
@@ -308,6 +340,13 @@ def main():
                     rendu.glisser(sens)
                 else:
                     bouton = boutons[cible]
+                    if (cfg.avance.recalibration_clic and tracker.calibrated
+                            and hasattr(tracker, "add_calibration_point")):  # pas en mode souris
+                        # point de calibration entre le centre de la case et le regard au moment du clic
+                        cx, cy = rendu.d.cartes[cible].center
+                        a = cfg.avance.recalibration_part_centre
+                        tracker.add_calibration_point(((a * cx + (1 - a) * gx) / (w - 1),
+                                                       (a * cy + (1 - a) * gy) / (h - 1)), now)
                     executeur.lancer(bouton.etapes)
                     if not bouton.navigue:
                         rendu.message(bouton.texte or "Action")

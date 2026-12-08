@@ -62,6 +62,15 @@ ONE_EURO_D_CUTOFF = 1.0
 BLINK_THRESHOLD = 0.6            # score moyen eyeBlinkLeft/Right au-dessus duquel on gèle
 BLINK_HOLD_S = 0.15              # gel supplémentaire après le clignement (paupière qui remonte)
 
+# Recalibration continue (add_calibration_point, ex. à chaque clic) : correction offset + gain par axe,
+# appliquée à la sortie de la régression et ramenée vers 0 par un a priori (la calibration C reste l'ancre).
+RECAL_WEIGHT = 1.0       # poids du point le plus récent (face à l'a priori)
+RECAL_DECAY = 0.8        # à chaque nouveau point, le poids des précédents est multiplié par ce facteur
+RECAL_MAX_POINTS = 20    # taille de la fenêtre glissante
+RECAL_WINDOW_S = 0.5     # images prises avant l'instant du point
+RECAL_NOISE = 0.03       # bruit typique par échantillon (fraction de fenêtre)
+RECAL_SIGMA = np.array([0.1, 0.2])  # a priori : offset (fraction de fenêtre), gain (sans unité)
+
 FALLBACK_GAIN_X = 3.0            # mapping approximatif utilisé tant qu'on n'est pas calibré
 FALLBACK_GAIN_Y = 6.0
 
@@ -397,7 +406,9 @@ class GazeTracker:
     """
 
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
-                 min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False):
+                 min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False,
+                 recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
+                 recal_window_s=RECAL_WINDOW_S):
         ensure_model()
         options = FaceLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=MODEL_PATH),
@@ -425,6 +436,12 @@ class GazeTracker:
         self.offset = np.zeros(2)
         self.gaze = np.array([0.5, 0.5])
         self.model, self.cal = None, None
+        # recalibration continue (points ajoutés après la calibration, ex. à chaque clic)
+        self.recal_weight, self.recal_decay = recal_weight, recal_decay
+        self.recal_window_s = recal_window_s
+        self.recal_corr = np.zeros((2, 2))                 # par axe : (offset, gain autour du centre)
+        self.recal_points = deque(maxlen=max(1, int(recal_max_points)))  # (prédictions brutes, cible)
+        self._recent = deque(maxlen=300)                   # (instant, prédiction brute) des dernières images
         self.status = "NON CALIBRE - appuie sur C"
         self.blink_until, self.last_ts, self.fps, self.last_frame = 0.0, -1, 0.0, None
         self.last_valid = None   # instant de la dernière mesure de regard exploitable
@@ -525,7 +542,12 @@ class GazeTracker:
             if self.cal.done:
                 self._finish_calibration()
         elif usable:
-            raw = self.model.predict(feats)[0] if self.model is not None else fallback_gaze(feats)
+            if self.model is not None:
+                raw = self.model.predict(feats)[0]
+                self._recent.append((now, raw))
+                raw = self._apply_recal(raw)
+            else:
+                raw = fallback_gaze(feats)
             self.raw_hist.append(raw)
             t = now - self.start_time
             self.gaze = np.array([self.filters[0](raw[0] + self.offset[0], t),
@@ -543,6 +565,7 @@ class GazeTracker:
             print(self.status)
         else:
             self.model, train, cv, head = fitted
+            self._clear_recal()
             self.offset = np.zeros(2)
             self.raw_hist.clear()
             self.status = (f"CALIBRE - erreur validee: x {cv[0] * 100:.1f}% y {cv[1] * 100:.1f}% "
@@ -561,6 +584,37 @@ class GazeTracker:
     def _reset_filters(self):
         for f in self.filters:
             f.reset()
+
+    # --- recalibration continue ---
+    def _apply_recal(self, raw):
+        b, g = self.recal_corr[:, 0], self.recal_corr[:, 1]
+        return raw + b + g * (raw - 0.5)
+
+    def _clear_recal(self):
+        self.recal_points.clear()
+        self._recent.clear()
+        self.recal_corr = np.zeros((2, 2))
+
+    def _refit_recal(self):
+        """Corrige la sortie de la régression à partir des points ajoutés (ex. clics).
+
+        Par axe, corrigé = brut + offset + gain × (brut − 0,5) ; moindres carrés pondérés avec un a priori
+        gaussien qui ramène offset et gain vers 0. Chaque point pèse recal_weight × recal_decay^âge
+        (âge 0 = le plus récent), réparti sur ses images ; la fenêtre glissante garde recal_max_points points.
+        """
+        points = list(self.recal_points)
+        if not points:
+            self.recal_corr = np.zeros((2, 2))
+            return
+        raws = np.vstack([r for r, _ in points])
+        targets = np.vstack([np.tile(t, (len(r), 1)) for r, t in points])
+        sw = np.concatenate([np.full(len(r), self.recal_weight * self.recal_decay ** (len(points) - 1 - i) / len(r))
+                             for i, (r, _) in enumerate(points)]) / RECAL_NOISE ** 2
+        prior = np.diag(1.0 / RECAL_SIGMA ** 2)
+        for ax in range(2):
+            x = np.column_stack([np.ones(len(raws)), raws[:, ax] - 0.5])
+            a = x.T @ (x * sw[:, None]) + prior
+            self.recal_corr[ax] = np.linalg.solve(a, (x * sw[:, None]).T @ (targets[:, ax] - raws[:, ax]))
 
     # --- commandes (thread-safe : exécutées par le thread du tracker) ---
     def start_calibration(self):
@@ -584,8 +638,27 @@ class GazeTracker:
                 print("Recentre sur le milieu de la fenetre.")
         self._cmds.put(cmd)
 
+    def add_calibration_point(self, target, t=None):
+        """Ajoute un point de recalibration : `target` (x, y normalisé, dans la fenêtre) est ce que
+        l'utilisateur regardait pendant les recal_window_s secondes avant l'instant t (défaut :
+        maintenant). Exécuté par le thread du tracker."""
+        t = time.monotonic() if t is None else t
+        target = np.asarray(target, dtype=float)
+
+        def cmd():
+            if self.model is None or self.cal is not None:
+                return
+            recent = [r for ts, r in self._recent if t - self.recal_window_s <= ts <= t]
+            if len(recent) < 3:
+                return
+            # le regard affiché inclut le décalage de recentrage : on le retire de la cible
+            self.recal_points.append((np.array(recent), target - self.offset))
+            self._refit_recal()
+        self._cmds.put(cmd)
+
     def reset(self):
         def cmd():
+            self._clear_recal()
             self.model, self.cal, self.offset = None, None, np.zeros(2)
             self.raw_hist.clear()
             self.status = "NON CALIBRE - appuie sur C"

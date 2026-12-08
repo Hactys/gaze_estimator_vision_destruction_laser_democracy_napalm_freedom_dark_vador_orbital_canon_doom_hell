@@ -125,8 +125,9 @@ class Disposition:
 
 # --- Rendu ------------------------------------------------------------------------------------
 class Rendu:
-    def __init__(self, cfg):
+    def __init__(self, cfg, centres=False):
         self.cfg = cfg
+        self.centres = centres  # repère discret au centre des cases (cible de la recalibration au clic)
         self.t = THEMES[cfg.ecran.theme]
         self.accent = cfg.ecran.couleur_accent
         self.chemin_police = cfg.ecran.police or pygame.font.match_font(
@@ -293,8 +294,20 @@ class Rendu:
             pygame.draw.rect(surf, vif, rect, max(2, self.ep_anneau // 2 + 1), border_radius=self.rayon)
         elif not bouton.est_retour:
             pygame.draw.rect(surf, self.t["contour"], rect, 1, border_radius=self.rayon)
+        if self.centres:  # sous le contenu : le texte reste lisible, les branches dépassent autour
+            self._repere_centre(surf, rect.center, melanger(fond, self.t["texte_doux"], 0.45))
         couleur = self.t["texte_doux"] if bouton.est_retour and not survol else self.t["texte"]
         self._contenu(surf, rect, seg, bouton, couleur)
+
+    def _repere_centre(self, surf, centre, couleur):
+        """Croix discrète au centre géométrique de la case : c'est ce point (mélangé avec la position
+        du regard) que la recalibration au clic considère comme regardé."""
+        x, y = centre
+        r = max(8, round(0.05 * self.d.h))
+        ep = max(1, round(0.002 * self.d.h))
+        pygame.draw.line(surf, couleur, (x - r, y), (x + r, y), ep)
+        pygame.draw.line(surf, couleur, (x, y - r), (x, y + r), ep)
+        pygame.draw.circle(surf, couleur, (x, y), max(2, round(0.004 * self.d.h)))
 
     def _page(self, cle, boutons):
         if cle not in self._pages:

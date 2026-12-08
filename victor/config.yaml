@@ -60,7 +60,7 @@ avance:
 #  (sans piper installé, « parler » s'affiche seulement dans la console)
 voix:
   piper: piper                   # commande qui lance Piper (ex : "python -m piper" ou /opt/piper/piper)
-  modele: "../fr_FR-siwis-medium.onnx"                     # fichier .onnx de la voix (chemin relatif à ce fichier), ex : voix/fr_FR-siwis-medium.onnx
+  modele: "../models/voix/fr_FR-siwis-medium.onnx"        # fichier .onnx de la voix (chemin relatif à ce fichier)
   vitesse: 1.0                   # 0.25 à 4 : plus haut = parle plus vite
   lecteur: ""                    # programme qui joue le son ; vide = pw-play, paplay ou aplay
 

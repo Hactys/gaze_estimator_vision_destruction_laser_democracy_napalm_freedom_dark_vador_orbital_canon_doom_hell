@@ -9,3 +9,4 @@ from pathlib import Path
 RACINE = Path(os.environ.get("EYETRACKER_RACINE", Path(__file__).resolve().parents[2]))
 DOSSIER_CONFIG = RACINE / "config"
 DOSSIER_MODELES = RACINE / "models"
+DOSSIER_CALIBRATION = RACINE / "calibration"   # calibrations sauvegardées (propres à l'utilisateur, hors git)

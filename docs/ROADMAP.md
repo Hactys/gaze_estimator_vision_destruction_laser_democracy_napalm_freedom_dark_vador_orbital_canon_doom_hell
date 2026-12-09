@@ -33,8 +33,8 @@ qu'un `print` : les boutons `touches` et `ecrire` n'ont aucun effet.
 
 ## Priorité 2 — Fiabilité et confort d'usage
 
-- [ ] Sauvegarder / recharger automatiquement la calibration au lancement
-      (`save_calibration` / `load_calibration` existent dans `utils_v2` mais ne sont pas appelés par `main.py --v2`)
+- [x] Sauvegarder / recharger automatiquement la calibration au lancement (v1 et v2, `calibration/`,
+      `avance.sauvegarder_calibration`, effacée par R)
 - [ ] Afficher l'erreur de calibration (validation leave-one-out) et proposer de recommencer si elle est mauvaise
 - [x] Indicateur de qualité du suivi (visage perdu, tête trop tournée, mauvaise lumière, regard instable) :
       `tracker.qualite`, affiché dans l'en-tête

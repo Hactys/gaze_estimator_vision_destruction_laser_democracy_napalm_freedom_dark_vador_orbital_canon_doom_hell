@@ -72,6 +72,8 @@ REGLAGES = {
                                      "secondes de regard avant le clic utilisées pour le point"),
     "avance.afficher_centres": ("Afficher les centres",
                                 "petite croix au centre des cases (point visé par la recalibration)"),
+    "avance.sauvegarder_calibration": ("Sauvegarder la calibration",
+                                       "rechargée au lancement ; la touche R l'oublie et efface le fichier"),
     "voix.piper": ("Commande Piper", 'commande qui lance Piper (ex : "python -m piper" ou /opt/piper/piper)'),
     "voix.modele": ("Modèle de voix", "fichier .onnx de la voix (chemin relatif au fichier de configuration)"),
     "voix.vitesse": ("Vitesse", "0.25 à 4 : plus haut = parle plus vite"),

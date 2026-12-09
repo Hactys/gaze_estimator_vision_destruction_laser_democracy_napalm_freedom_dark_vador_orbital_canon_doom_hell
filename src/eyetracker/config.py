@@ -57,6 +57,7 @@ DEFAUTS = {
         "recalibration_points_max": 20,
         "recalibration_fenetre": 0.5,
         "afficher_centres": True,
+        "sauvegarder_calibration": True,
     },
     "voix": {
         "piper": "piper",

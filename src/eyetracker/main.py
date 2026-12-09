@@ -8,7 +8,7 @@ Lancement :
     eyetracker --souris             # le regard est remplacé par la souris (tester un layout sans caméra)
     (équivalent : python -m eyetracker ...)
 
-Touches : C = calibrer | Espace = recentrer (regarde le centre) | R = reset calibration |
+Touches : C = calibrer | Espace = recentrer (regarde le centre) | R = oublier la calibration |
           F = plein écran | D = image caméra (debug) | Échap = quitter (ou annuler la calibration)
 """
 import math
@@ -19,7 +19,7 @@ import pygame
 
 from . import actions
 from . import config
-from .chemins import DOSSIER_CONFIG
+from .chemins import DOSSIER_CALIBRATION, DOSSIER_CONFIG
 from .interface import DROITE, GAUCHE, MORTE, Rendu
 
 
@@ -171,8 +171,26 @@ def afficher_consigne(rendu, consigne):
     pygame.display.update(zone)
 
 
-def creer_tracker(av, v2):
+def fichier_calibration(av, v2):
+    """Fichier de sauvegarde automatique de la calibration (un par version de tracker), ou None."""
+    return DOSSIER_CALIBRATION / f"calibration_{'v2' if v2 else 'v1'}.npz" if av.sauvegarder_calibration else None
+
+
+def charger_calibration(tracker, fichier):
+    """Recharge la calibration sauvegardée, s'il y en a une. Retourne le message à afficher ou None."""
+    if fichier is None or not hasattr(tracker, "load_calibration") or not fichier.exists():
+        return None
+    try:
+        tracker.load_calibration(fichier)
+    except ValueError as e:  # utils.ErreurCalibration : fichier illisible, autre version, autre caméra
+        print(f"[CALIBRATION] {fichier} : {e}")
+        return str(e)
+    return "Calibration rechargée"
+
+
+def creer_tracker(av, v2, fichier=None):
     """Tracker v1 (utils) par défaut, tracker 3D (utils_v2) avec --v2.
+    `fichier` : sauvegarde automatique de la calibration (voir fichier_calibration).
     Import tardif : MediaPipe est long à charger."""
     if v2:
         from .utils_v2 import GazeTracker
@@ -183,7 +201,7 @@ def creer_tracker(av, v2):
                        beta=av.filtre_reactivite, annotate=av.afficher_camera,
                        recal_weight=av.recalibration_poids, recal_decay=av.recalibration_oubli,
                        recal_max_points=int(av.recalibration_points_max),
-                       recal_window_s=av.recalibration_fenetre)
+                       recal_window_s=av.recalibration_fenetre, calibration_file=fichier)
 
 
 def creer_rendu(cfg, ecran, tracker):
@@ -200,8 +218,10 @@ def creer_fenetre(cfg, plein_ecran):
     return pygame.display.set_mode(tuple(int(v) for v in cfg.ecran.taille_fenetre), pygame.RESIZABLE)
 
 
-def appliquer_au_tracker(tracker, av):
+def appliquer_au_tracker(tracker, av, fichier=None):
     """Réglages du tracker modifiables à chaud (camera et resolution_camera demandent un redémarrage)."""
+    if hasattr(tracker, "calibration_file"):
+        tracker.calibration_file = fichier
     if hasattr(tracker, "blink_threshold"):
         tracker.blink_threshold = av.seuil_clignement
     for f in getattr(tracker, "filters", ()):
@@ -233,11 +253,14 @@ def main():
     rendu.construire(ecran)  # affiché pendant le chargement du tracker
 
     if souris:
-        tracker = TrackerSouris()
+        tracker, recharge = TrackerSouris(), None
     else:
-        tracker = creer_tracker(cfg.avance, v2)
+        tracker = creer_tracker(cfg.avance, v2, fichier_calibration(cfg.avance, v2))
+        recharge = charger_calibration(tracker, tracker.calibration_file)  # avant start : pas d'état transitoire
     tracker.start()
     rendu = creer_rendu(cfg, ecran, tracker)
+    if recharge:
+        rendu.message(recharge)
 
     lignes, colonnes = cfg.ecran.grille
     nav = Navigation(cfg.menus, lignes * colonnes)
@@ -274,7 +297,9 @@ def main():
                     elif k == pygame.K_SPACE:
                         tracker.recenter()
                     elif k == pygame.K_r:
-                        tracker.reset()
+                        tracker.reset()  # efface aussi la calibration sauvegardée
+                        if not souris:
+                            rendu.message("Calibration oubliée")
                     elif k == pygame.K_d:
                         afficher_camera = not afficher_camera
                         tracker.annotate = afficher_camera
@@ -305,7 +330,7 @@ def main():
                 if (cfg.avance.camera != ancienne.avance.camera
                         or cfg.avance.resolution_camera != ancienne.avance.resolution_camera):
                     print("[CONFIG] camera / resolution_camera : relancer le programme pour les appliquer.")
-                appliquer_au_tracker(tracker, cfg.avance)
+                appliquer_au_tracker(tracker, cfg.avance, fichier_calibration(cfg.avance, v2))
                 rendu = creer_rendu(cfg, ecran, tracker)
                 lignes, colonnes = cfg.ecran.grille
                 nav.remplacer(cfg.menus, lignes * colonnes)

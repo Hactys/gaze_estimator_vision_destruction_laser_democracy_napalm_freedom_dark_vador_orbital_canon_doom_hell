@@ -58,6 +58,9 @@ avance:
   recalibration_points_max: 20    # nombre de clics gardés (fenêtre glissante)
   recalibration_fenetre: 0.4      # secondes de regard avant le clic utilisées pour le point
   afficher_centres: oui           # petite croix au centre des cases (point visé par la recalibration)
+  # Calibration gardée entre deux lancements (dossier calibration/, un fichier par tracker v1 / v2) :
+  # sauvegardée après chaque calibration réussie, rechargée au démarrage, effacée par la touche R.
+  sauvegarder_calibration: oui
 
 # ---- Synthèse vocale (Piper, action « parler ») ------------------------------------------------
 #  Installation : pip install piper-tts   puis   python -m piper.download_voices fr_FR-siwis-medium

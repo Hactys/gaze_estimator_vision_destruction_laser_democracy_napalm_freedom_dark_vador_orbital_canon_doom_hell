@@ -35,9 +35,11 @@ L'utilisateur fixe un bouton à l'écran ; au bout de `duree_clic` secondes (2 s
 | [src/eyetracker/config.py](../src/eyetracker/config.py) | Lecture, fusion avec les valeurs par défaut et validation de la configuration | `actions.py`, PyYAML, `tomllib` |
 | [src/eyetracker/actions.py](../src/eyetracker/actions.py) | Registre des actions, analyse de leur syntaxe, exécution dans un thread | gpiozero (optionnel) |
 | [src/eyetracker/azerty.py](../src/eyetracker/azerty.py) | Texte → touches physiques d'un clavier AZERTY (pour un futur backend uinput) | — |
+| [src/eyetracker/chemins.py](../src/eyetracker/chemins.py) | Emplacements des dossiers du projet (`config/`, `models/`, `calibration/`) | — |
 | [config/config.yaml](../config/config.yaml) | Configuration utilisée par défaut (menus, réglages), avec sa documentation en commentaires | — |
 | [config/exemples/](../config/exemples/) | La même configuration en TOML et en JSON | — |
 | [models/face_landmarker.task](../models/face_landmarker.task) | Réseau de neurones MediaPipe de détection du visage (téléchargé automatiquement s'il manque) | — |
+| `calibration/` | Calibrations sauvegardées (`calibration_v1.npz`, `calibration_v2.npz`), créé au premier enregistrement, ignoré par git | — |
 
 ### Les trois threads
 
@@ -90,7 +92,8 @@ Au démarrage, `main()` :
 2. charge la configuration (`config.charger`). En cas d'erreur, affiche **toutes** les erreurs d'un coup puis quitte avec le code 1 ;
 3. initialise pygame et la fenêtre (plein écran ou fenêtre redimensionnable) et construit le rendu ;
 4. crée le tracker : `TrackerSouris` avec `--souris`, sinon `creer_tracker()` instancie `utils.GazeTracker` (v1) ou, avec `--v2`, `utils_v2.GazeTracker` avec ses paramètres de recalibration. MediaPipe est importé seulement à ce moment-là parce qu'il est long à charger ; le mode souris démarre donc instantanément ;
-5. lance le thread du tracker (`tracker.start()`), crée `Navigation`, `Selecteur` et `Executeur`, puis entre dans la boucle.
+5. recharge la calibration sauvegardée s'il y en a une (`charger_calibration`, § 7 « Sauvegarde de la calibration ») et affiche « Calibration rechargée », ou la raison pour laquelle elle est ignorée ;
+6. lance le thread du tracker (`tracker.start()`), crée `Navigation`, `Selecteur` et `Executeur`, puis entre dans la boucle.
 
 ### Touches clavier
 
@@ -99,7 +102,7 @@ Au démarrage, `main()` :
 | `C` | Lance la calibration |
 | `Échap` | Annule la calibration en cours ; sinon quitte |
 | `Espace` | Recentre : la position actuelle du regard devient le centre de l'écran |
-| `R` | Oublie complètement la calibration |
+| `R` | Oublie complètement la calibration, y compris le fichier sauvegardé |
 | `D` | Affiche ou masque la vignette caméra annotée (debug) |
 | `F` | Bascule plein écran / fenêtre |
 
@@ -430,7 +433,7 @@ Avec `a = 1`, on suppose que l'utilisateur visait exactement le centre ; avec `a
 
 ### 6.11 Sauvegarde de la calibration
 
-`save_calibration(path)` écrit un `.npz` avec la forme de la tête, les centres des globes, le rapport `focale / largeur` et les paramètres du modèle de base. `load_calibration(path)` les recharge, en recréant la caméra si aucune image n'a encore été lue. **Ces deux méthodes ne sont appelées nulle part pour l'instant** : il faut recalibrer à chaque lancement (voir la [ROADMAP](ROADMAP.md)).
+Le fichier v2 contient la forme de la tête, les centres des globes, le rapport `focale / largeur` et les paramètres du modèle de base (sans la recalibration au clic). Au rechargement, la caméra est recréée si aucune image n'a encore été lue. Le mécanisme (automatique, commun aux deux trackers) est décrit au § 7 « Sauvegarde de la calibration ».
 
 ### 6.12 Avant la calibration
 
@@ -492,6 +495,16 @@ Avant d'être borné à 0..1, le regard est comparé à une zone égale à l'éc
 - **Luminosité** (`luminosite`) : l'image est réduite à 64×48 et passée en niveaux de gris ; on fait la moyenne sur la boîte englobante des landmarks du visage (un contre-jour donne donc « Lumière faible » même si le fond est clair), ou sur toute l'image quand il n'y a pas de visage. Elle est mesurée avant les annotations de debug ; la vignette caméra (touche D) l'affiche (`lum`).
 - **Stabilisation** (`Qualite`) : un diagnostic n'est adopté qu'après `QUALITE_DELAI_S` = 0,6 s sans changement, et l'alerte ne disparaît qu'après 0,6 s sans problème. Un clignement ou une perte d'une fraction de seconde ne fait donc rien clignoter.
 - L'interface l'affiche dans l'en-tête, à droite (pastille et texte de la couleur `alerte` du thème, à gauche du statut « Non calibré »), et la console l'écrit à chaque changement (`[SUIVI] ...`). `TrackerSouris` a toujours `qualite = None`.
+
+### Sauvegarde de la calibration
+
+Avec `avance.sauvegarder_calibration: oui` (défaut), `main.py` passe au tracker le fichier `calibration/calibration_v1.npz` (ou `_v2` avec `--v2`, `main.fichier_calibration`) :
+
+- **après chaque calibration réussie**, le tracker l'écrit (`ecrire_calibration` : fichier temporaire puis `os.replace`, donc jamais de fichier à moitié écrit). Une calibration échouée ou annulée ne touche pas au fichier. Les points de recalibration au clic ne sont pas sauvegardés : seule la calibration (C) l'est ;
+- **au lancement**, `charger_calibration` appelle `tracker.load_calibration(fichier)` **avant** `tracker.start()` : le modèle est installé tout de suite, l'interface ne passe pas par « Non calibré ». Le message « Calibration rechargée » s'affiche ;
+- **touche R** : la calibration est oubliée **et le fichier effacé** (`supprimer_calibration`), sinon elle reviendrait au lancement suivant. R ne recharge jamais l'ancienne calibration.
+
+Le `.npz` contient, en plus des tableaux du modèle (v1 : `lam`, `mu`, `sd`, `ym`, `w` de `GazeModel.parametres()` ; v2 : § 6.11), un numéro de format (`CALIBRATION_FORMAT`), la version du tracker, l'index de la caméra et la résolution demandée. `lire_calibration` lève `ErreurCalibration` (son message est affiché à l'écran, et l'on continue non calibré) si le fichier est illisible ou tronqué (« Calibration illisible : ignorée »), s'il vient d'une autre version du tracker ou d'un autre format, ou si les tableaux n'ont pas la bonne taille (« Calibration d'une autre version : ignorée »), ou s'il a été fait avec une autre caméra ou une autre résolution (« Calibration d'une autre caméra : ignorée »). Un fichier ignoré n'est pas effacé ; il sera remplacé à la prochaine calibration réussie.
 
 ---
 
@@ -685,6 +698,7 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `avance.recalibration_points_max` | 20 | | Taille de la fenêtre glissante |
 | `avance.recalibration_fenetre` | 0,5 s | 0,4 s | Images avant le clic utilisées |
 | `avance.afficher_centres` | oui | | Croix au centre des cases (point visé par la recalibration) |
+| `avance.sauvegarder_calibration` | oui | | Calibration sauvegardée dans `calibration/`, rechargée au lancement, effacée par R (§ 7) |
 | `voix.piper` | piper | | Commande qui lance Piper |
 | `voix.modele` | (vide) | | Fichier `.onnx` de la voix, relatif au fichier de config (existence vérifiée) |
 | `voix.vitesse` | 1,0 | | 0,25 à 4 ; passé à Piper en `--length_scale 1/vitesse` |
@@ -842,10 +856,10 @@ Ces fichiers sont les étapes qui ont mené à `src/eyetracker/`. Ils ne sont pl
 ## 13. Points d'attention et limites connues
 
 - **Clavier non branché** : `touches` et `ecrire` ne font qu'afficher dans la console (§ 11.5). La table AZERTY d'`ecrire` pour uinput est prête (`azerty.py`).
-- **Calibration non conservée** : `save_calibration` / `load_calibration` existent mais ne sont appelées par aucun `main` (§ 6.11).
+- **Calibration sauvegardée liée à la fenêtre** : le regard est normalisé dans la fenêtre ; une calibration faite en plein écran et rechargée dans une fenêtre de taille différente (ou après avoir déplacé l'écran / la caméra) est faussée. Recalibrer (C) dans ce cas.
 - **Seuils de qualité** : les seuils de luminosité et d'instabilité sont des valeurs raisonnables, pas encore réglées avec de vrais utilisateurs.
 - **Valeurs par défaut incohérentes** : l'en-tête de `config.yaml` affirme que « les valeurs écrites ici SONT les valeurs par défaut », mais plusieurs diffèrent de `DEFAUTS` dans `config.py` (plein écran, bandes, zone morte, recalibration ; tableau § 10.3). Supprimer une ligne du YAML ne redonne donc pas la valeur écrite.
 - **En-tête comptée comme première ligne** : pour `zone_at`, regarder la bande d'en-tête au-dessus d'une case de la première ligne vise cette case.
 - **Erreur inattendue dans une séquence** : une `ErreurAction` interrompt la séquence, mais une autre exception (bug, programme introuvable pour `lancer`…) affiche « Erreur : … » et **laisse continuer** les étapes suivantes.
 - **Géométrie supposée** : champ de la caméra de 60°, IPD de 6,3 cm, rayon du globe de 1,15 cm, écran dans le plan de la caméra. La calibration en corrige une partie (focale, inclinaison de l'écran, gains), mais une webcam très grand-angle ou un écran très éloigné de la caméra dégradent le résultat.
-- **Tests limités** : `tests/` couvre la configuration, l'analyse des actions et le filtre One Euro, pas encore les trackers ni l'interface.
+- **Tests limités** : `tests/` couvre la configuration, l'analyse des actions, le filtre One Euro, la table AZERTY, le diagnostic de qualité, la sauvegarde de la calibration (trackers construits avec une caméra et un détecteur factices, sans visage) et l'en-tête de l'interface ; pas encore la géométrie v2 ni le suivi sur un vrai visage.

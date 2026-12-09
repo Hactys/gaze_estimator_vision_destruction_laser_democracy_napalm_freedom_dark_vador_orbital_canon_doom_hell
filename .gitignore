@@ -16,3 +16,6 @@ htmlcov/
 
 # Résultats du banc de mesure
 resultats_banc/
+
+# Calibrations sauvegardées (propres à l'utilisateur et à sa caméra)
+calibration/

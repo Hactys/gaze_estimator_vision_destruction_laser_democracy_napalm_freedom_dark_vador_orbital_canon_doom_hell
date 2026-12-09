@@ -4,7 +4,8 @@ Même API que utils.GazeTracker (remplacer `from utils import GazeTracker` par
 `from utils_v2 import GazeTracker`), avec en plus :
   * calibration_hint       : consigne à afficher pendant la calibration (ou None) ;
   * head_pose              : (yaw, pitch, roll en degrés, distance en cm) ou None ;
-  * save_calibration(p) / load_calibration(p) : garder la calibration entre deux lancements ;
+  * save_calibration(p) / load_calibration(p) : garder la calibration entre deux lancements
+    (sauvegarde automatique avec calibration_file, comme la v1) ;
   * add_calibration_point(cible) : recalibration continue (ex. à chaque clic), fenêtre glissante
     de points dont le poids décroît exponentiellement avec les points suivants.
 
@@ -53,8 +54,9 @@ from mediapipe.tasks.python.vision import FaceLandmarker, FaceLandmarkerOptions,
 from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_FPS, CAM_HEIGHT, CAM_WIDTH, CAL_COLLECT_S,
                    CAL_COLS, CAL_MARGIN, CAL_MIN_POINTS, CAL_MIN_SAMPLES, CAL_ROWS, CAL_SETTLE_S,
                    EYE_A, EYE_B, MODEL_PATH, ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF,
-                   OneEuroFilter, Qualite, diagnostic, draw_camera_overlay, ensure_model, extract_features,
-                   fallback_gaze, instabilite, luminosite)
+                   ErreurCalibration, OneEuroFilter, Qualite, diagnostic, draw_camera_overlay, ecrire_calibration,
+                   ensure_model, extract_features, fallback_gaze, instabilite, lire_calibration, luminosite,
+                   supprimer_calibration)
 
 # --- Réglages géométriques ----------------------------------------------------------------------
 CAM_HFOV_DEG = 60.0     # champ horizontal supposé de la webcam (ajusté en partie par la calibration)
@@ -473,14 +475,14 @@ class Calibration3D:
 class GazeTracker:
     """Webcam + MediaPipe + modèle géométrique 3D. Même interface que utils.GazeTracker.
 
-    Attributs : gaze, frame, frame_id, usable, status, cal, alive, qualite (voir utils.GazeTracker), plus
-    head_pose (yaw, pitch, roll, distance cm) et calibration_hint.
+    Attributs : gaze, frame, frame_id, usable, status, cal, alive, qualite, calibration_file (voir
+    utils.GazeTracker), plus head_pose (yaw, pitch, roll, distance cm) et calibration_hint.
     """
 
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False, head_phase=True,
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
-                 recal_window_s=RECAL_WINDOW_S):
+                 recal_window_s=RECAL_WINDOW_S, calibration_file=None):
         ensure_model()
         options = FaceLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=MODEL_PATH),
@@ -500,6 +502,8 @@ class GazeTracker:
         self.cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.landmarker = FaceLandmarker.create_from_options(options)
+        self.cam_index, self.resolution = cam_index, tuple(int(v) for v in resolution)
+        self.calibration_file = calibration_file
 
         self.blink_threshold = blink_threshold
         self.annotate = annotate
@@ -697,6 +701,8 @@ class GazeTracker:
             print(self.status + f" | cibles ignorees: {self.cal.skipped} | ajustement "
                   f"{time.monotonic() - t0:.1f}s | gain oeil x {1 + p[P_TH + 1]:.2f} y {1 + p[P_PH + 2]:.2f} "
                   f"| focale x{math.exp(p[P_KF]):.2f} | inclinaison ecran {math.degrees(p[P_TILT]):+.0f} deg")
+            if self.calibration_file is not None:
+                self._save_now(self.calibration_file)
         self._reset_filters()
         self.last_valid = None
         self.cal = None
@@ -788,6 +794,7 @@ class GazeTracker:
         self._cmds.put(cmd)
 
     def reset(self):
+        """Oublie la calibration, y compris le fichier sauvegardé (sinon elle reviendrait au lancement)."""
         def cmd():
             self.base_model = None
             self._clear_recal()
@@ -795,7 +802,16 @@ class GazeTracker:
             self.raw_hist.clear()
             self.status = "NON CALIBRE - appuie sur C"
             self._reset_filters()
+            supprimer_calibration(self.calibration_file)
         self._cmds.put(cmd)
+
+    def _save_now(self, path):
+        try:
+            ecrire_calibration(path, "v2", self.cam_index, self.resolution, pts=self.head.pts,
+                               eyes=self.head.eyes, f_ratio=self.cam.f / self.cam.w, params=self.base_model.p)
+            print(f"Calibration sauvegardee dans {path}")
+        except OSError as e:
+            print(f"[CALIBRATION] sauvegarde impossible : {e}")
 
     def save_calibration(self, path):
         """Sauvegarde le modèle de tête + regard (fichier .npz). Utile entre deux lancements."""
@@ -803,31 +819,36 @@ class GazeTracker:
             if self.model is None:
                 print("Rien a sauvegarder : pas de calibration.")
                 return
-            np.savez(path, pts=self.head.pts, eyes=self.head.eyes, f_ratio=self.cam.f / self.cam.w,
-                     params=self.base_model.p)
-            print(f"Calibration sauvegardee dans {path}")
+            self._save_now(path)
         self._cmds.put(cmd)
 
     def load_calibration(self, path):
+        """Relit une calibration sauvegardée. Le fichier est lu et vérifié tout de suite (lève
+        ErreurCalibration s'il est inutilisable) ; le modèle est installé par le thread du tracker
+        (immédiatement si le thread n'est pas encore lancé)."""
+        d = lire_calibration(path, "v2", self.cam_index, self.resolution)
+        if (d["pts"].shape != (len(RIGID_IDX), 3) or d["eyes"].shape != (2, 3)
+                or d["params"].shape != (N_PARAMS,) or d["f_ratio"].shape != ()):
+            raise ErreurCalibration("Calibration d'une autre version : ignorée")
+
         def cmd():
-            try:
-                d = np.load(path)
-            except OSError as e:
-                print(f"Impossible de charger la calibration : {e}")
-                return
             if self.cam is None:  # pas encore d'image : résolution demandée
                 self.cam = Camera(int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
                                   int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
             self.cam.f = float(d["f_ratio"]) * self.cam.w
             self.head = HeadModel(d["pts"], d["eyes"], self.cam)
             self.model = self.base_model = GeoGazeModel(d["params"])
+            self.cal = None
             self._clear_recal()
             self.offset = np.zeros(2)
             self.raw_hist.clear()
             self._reset_filters()
             self.status = "CALIBRE 3D (chargee)"
             print(f"Calibration chargee depuis {path}")
-        self._cmds.put(cmd)
+        if self._thread is None:
+            cmd()
+        else:
+            self._cmds.put(cmd)
 
     def calibration_state(self):
         """(cible (x, y) normalisée, progression 0..1, en collecte ?, index, total) ou None."""

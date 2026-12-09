@@ -86,6 +86,9 @@ QUALITE_DELAI_S = 0.6                # un état doit durer ce temps avant d'êtr
 QUALITE_VISAGE, QUALITE_TETE = "Visage perdu", "Tête trop tournée"
 QUALITE_SOMBRE, QUALITE_CLAIRE, QUALITE_INSTABLE_TEXTE = "Lumière faible", "Trop de lumière", "Regard instable"
 
+# Sauvegarde de la calibration (fichier .npz) : format à incrémenter si son contenu change
+CALIBRATION_FORMAT = 1
+
 FALLBACK_GAIN_X = 3.0            # mapping approximatif utilisé tant qu'on n'est pas calibré
 FALLBACK_GAIN_Y = 6.0
 
@@ -249,6 +252,19 @@ class GazeModel:
         a = xs.T @ (xs * sw[:, None]) + self.lam * n * np.diag(PENALTY)
         self.w = np.linalg.solve(a, (xs * sw[:, None]).T @ (targets - self.ym))
         return self
+
+    def parametres(self):
+        """Tableaux qui définissent le modèle (pour la sauvegarde de la calibration)."""
+        return {"lam": self.lam, "mu": self.mu, "sd": self.sd, "ym": self.ym, "w": self.w}
+
+    @classmethod
+    def depuis_parametres(cls, d):
+        n = len(SD_FLOORS)
+        if d["mu"].shape != (n,) or d["sd"].shape != (n,) or d["ym"].shape != (2,) or d["w"].shape != (n, 2):
+            raise ErreurCalibration("Calibration d'une autre version : ignorée")
+        model = cls(float(d["lam"]))
+        model.mu, model.sd, model.ym, model.w = (np.asarray(d[k], dtype=float) for k in ("mu", "sd", "ym", "w"))
+        return model
 
     def predict(self, feats):
         z = (design_matrix(np.atleast_2d(feats)) - self.mu) / self.sd
@@ -445,6 +461,57 @@ class Qualite:
         return self.etat
 
 
+# --- Sauvegarde de la calibration -------------------------------------------------------------
+class ErreurCalibration(ValueError):
+    """Fichier de calibration inutilisable ; le message (court) est affiché à l'écran."""
+
+
+def ecrire_calibration(path, version, camera, resolution, **tableaux):
+    """Écrit la calibration dans un .npz, de façon atomique (fichier temporaire puis renommage)."""
+    path = os.fspath(path)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".part"
+    with open(tmp, "wb") as f:
+        np.savez(f, format=CALIBRATION_FORMAT, version=version, camera=camera,
+                 resolution=np.asarray(resolution, dtype=int), **tableaux)
+    os.replace(tmp, path)
+
+
+def lire_calibration(path, version, camera, resolution):
+    """Relit un .npz écrit par ecrire_calibration -> dict de tableaux. Lève ErreurCalibration si le
+    fichier est illisible, d'une autre version du tracker ou d'une autre caméra / résolution."""
+    try:
+        with np.load(path, allow_pickle=False) as d:
+            d = {k: d[k] for k in d.files}
+    except FileNotFoundError:
+        raise ErreurCalibration("Pas de calibration sauvegardée")
+    except Exception as e:  # zip tronqué, pas un .npz, droits...
+        print(f"[CALIBRATION] {path} illisible : {e}")
+        raise ErreurCalibration("Calibration illisible : ignorée")
+    try:
+        ok = int(d["format"]) == CALIBRATION_FORMAT and str(d["version"]) == version
+        meme_camera = int(d["camera"]) == camera and tuple(d["resolution"]) == tuple(int(v) for v in resolution)
+    except (KeyError, ValueError, TypeError):
+        ok = False
+    if not ok:
+        raise ErreurCalibration("Calibration d'une autre version : ignorée")
+    if not meme_camera:
+        raise ErreurCalibration("Calibration d'une autre caméra : ignorée")
+    return d
+
+
+def supprimer_calibration(path):
+    if path is None:
+        return
+    try:
+        os.remove(path)
+        print(f"Calibration sauvegardee effacee ({path})")
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        print(f"[CALIBRATION] impossible d'effacer {path} : {e}")
+
+
 # --- Caméra / modèle --------------------------------------------------------------------------
 def ensure_model():
     if os.path.exists(MODEL_PATH):
@@ -490,6 +557,9 @@ class GazeTracker:
       alive    : False si la caméra a cessé de répondre
       qualite  : None si le suivi va bien, sinon un texte court (« Visage perdu », « Lumière faible »...)
 
+    calibration_file : si donné, la calibration y est sauvegardée après chaque calibration réussie
+    et le fichier est effacé par reset() ; load_calibration(chemin) la relit (au lancement).
+
     Les commandes (start_calibration, recenter, reset...) sont mises en file et exécutées par le
     thread du tracker au début du step() suivant : on peut les appeler depuis n'importe quel thread.
     """
@@ -497,7 +567,7 @@ class GazeTracker:
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False,
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
-                 recal_window_s=RECAL_WINDOW_S):
+                 recal_window_s=RECAL_WINDOW_S, calibration_file=None):
         ensure_model()
         options = FaceLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=MODEL_PATH),
@@ -517,6 +587,8 @@ class GazeTracker:
         self.cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
         self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.landmarker = FaceLandmarker.create_from_options(options)
+        self.cam_index, self.resolution = cam_index, tuple(int(v) for v in resolution)
+        self.calibration_file = calibration_file
 
         self.blink_threshold = blink_threshold
         self.annotate = annotate
@@ -676,6 +748,7 @@ class GazeTracker:
                       "mouvements de tete sera faible. Recommence (C) en bougeant doucement la tete.")
             if cv.max() > 0.12:
                 print("Attention : erreur validee elevee (> 12 %) - verifie l'eclairage, ta position, et recalibre (C).")
+            self._save_calibration()
         self._reset_filters()
         self.last_valid = None
         self.cal = None
@@ -756,13 +829,45 @@ class GazeTracker:
         self._cmds.put(cmd)
 
     def reset(self):
+        """Oublie la calibration, y compris le fichier sauvegardé (sinon elle reviendrait au lancement)."""
         def cmd():
             self._clear_recal()
             self.model, self.cal, self.offset = None, None, np.zeros(2)
             self.raw_hist.clear()
             self.status = "NON CALIBRE - appuie sur C"
             self._reset_filters()
+            supprimer_calibration(self.calibration_file)
         self._cmds.put(cmd)
+
+    # --- sauvegarde de la calibration ---
+    def _save_calibration(self):
+        """Appelé par le thread du tracker après une calibration réussie (si calibration_file)."""
+        if self.calibration_file is None or self.model is None:
+            return
+        try:
+            ecrire_calibration(self.calibration_file, "v1", self.cam_index, self.resolution, **self.model.parametres())
+            print(f"Calibration sauvegardee dans {self.calibration_file}")
+        except OSError as e:
+            print(f"[CALIBRATION] sauvegarde impossible : {e}")
+
+    def load_calibration(self, path):
+        """Relit une calibration sauvegardée. Le fichier est lu et vérifié tout de suite (lève
+        ErreurCalibration s'il est inutilisable) ; le modèle est installé par le thread du tracker
+        (immédiatement si le thread n'est pas encore lancé)."""
+        model = GazeModel.depuis_parametres(lire_calibration(path, "v1", self.cam_index, self.resolution))
+
+        def cmd():
+            self.model, self.cal = model, None
+            self._clear_recal()
+            self.offset = np.zeros(2)
+            self.raw_hist.clear()
+            self._reset_filters()
+            self.status = "CALIBRE (rechargee)"
+            print(f"Calibration chargee depuis {path}")
+        if self._thread is None:
+            cmd()
+        else:
+            self._cmds.put(cmd)
 
     def calibration_state(self):
         """(cible (x, y) normalisée, progression 0..1, en collecte ?, index, total, consigne) ou None."""

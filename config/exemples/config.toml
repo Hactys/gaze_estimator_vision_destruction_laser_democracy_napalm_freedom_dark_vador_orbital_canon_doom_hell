@@ -49,6 +49,7 @@ recalibration_poids = 1.0          # poids du dernier clic, comparé à un point
 recalibration_oubli = 0.8          # à chaque clic, le poids des clics précédents est multiplié par ce facteur
 recalibration_points_max = 20      # nombre de clics gardés (fenêtre glissante)
 recalibration_fenetre = 0.5        # secondes de regard avant le clic utilisées pour le point
+sauvegarder_calibration = true     # calibration rechargée au lancement (touche R : oubliée et effacée)
 
 # ---- Menu principal --------------------------------------------------------------------------
 [[menus.principal]]

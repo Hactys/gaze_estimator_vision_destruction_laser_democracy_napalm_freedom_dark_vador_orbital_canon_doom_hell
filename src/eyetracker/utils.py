@@ -224,8 +224,8 @@ class GazeModel:
         # Features enrichies des termes quadratiques du regard (fx², fy², fx*fy).
         x = design_matrix(feats)
         # Standardisation pondérée de chaque colonne. L'écart-type est borné par SD_FLOORS
-        # pour qu'une feature quasi constante pendant la calibration (tête immobile, par
-        # ex.) ne soit pas amplifiée démesurément puis n'explose en suivi.
+        # pour qu'une feature quasi constante pendant la calibration ne soit pas amplifiée 
+        # démesurément puis n'explose en suivi.
         self.mu = np.average(x, axis=0, weights=sw)
         sd = np.sqrt(np.average((x - self.mu) ** 2, axis=0, weights=sw))
         self.sd = np.maximum(sd, SD_FLOORS)

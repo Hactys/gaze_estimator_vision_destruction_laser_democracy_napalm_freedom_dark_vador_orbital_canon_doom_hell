@@ -467,6 +467,16 @@ Le tracker garde les 20 dernières prédictions brutes (`raw_hist`). Au recentra
 
 `gaze_fresh(max_age)` renvoie `True` si la dernière mesure exploitable date de moins de `max_age` secondes. La boucle principale l'appelle avec `delai_perte_regard` (0,5 s). Au-delà, le curseur devient gris (« perdu ») et aucune case n'est visée.
 
+### Mode safe (regard hors de l'écran)
+
+Avant d'être borné à 0..1, le regard est comparé à une zone égale à l'écran agrandi à `zone_safe` % (110 % par défaut, soit 5 % de marge de chaque côté, autour du centre). `ModeSafe.update` (dans `main.py`) :
+
+- dès que le regard sort de cette zone, aucune case n'est visée (sinon le regard borné tomberait sur une bande de défilement ou une case du bord) ;
+- s'il reste dehors `delai_safe` secondes (0,3 s), le mode safe s'active : le chrono de fixation est remis à zéro et l'écran est voilé avec le message « Mode safe » (`Rendu.dessiner_safe`, dessiné une seule fois) ;
+- dès que le regard revient dans la zone, le mode se désactive et l'interface est redessinée ; la fixation repart de zéro.
+
+`mode_safe: non` désactive ce comportement.
+
 ---
 
 ## 8. Boucle principale (`main.py`)
@@ -648,6 +658,9 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `avance.filtre_stabilite` | 0,6 | | `min_cutoff` du One Euro (Hz) |
 | `avance.filtre_reactivite` | 3,0 | | `beta` du One Euro |
 | `avance.delai_perte_regard` | 0,5 s | | Délai avant de considérer le regard perdu |
+| `avance.mode_safe` | oui | | Aucune sélection quand le regard est hors de l'écran |
+| `avance.zone_safe` | 110 % | | Taille de la zone autorisée (en % de l'écran) |
+| `avance.delai_safe` | 0,3 s | | Délai hors zone avant d'afficher le mode safe |
 | `avance.recalibration_clic` | oui | | Recalibration à chaque clic |
 | `avance.recalibration_part_centre` | 0,5 | 0,65 | Mélange centre de la case / regard |
 | `avance.recalibration_poids` | 1,0 | | Poids du dernier clic |

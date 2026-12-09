@@ -105,6 +105,37 @@ class Selecteur:
         return min((now - self.depuis) / duree, 1.0)
 
 
+class ModeSafe:
+    """Mode « safe » : l'utilisateur regarde en dehors de l'écran.
+
+    La zone autorisée est l'écran agrandi à `zone` % de sa taille, autour de son centre
+    (110 % = 5 % de marge de chaque côté). Dès que le regard en sort, aucune cible n'est visée ;
+    s'il y reste `delai` secondes, le mode safe s'active (écran voilé). Il se désactive dès que
+    le regard revient dans la zone : la fixation repart alors de zéro."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.actif, self.depuis = False, None
+
+    @staticmethod
+    def hors_zone(gaze, zone):
+        m = (zone / 100 - 1) / 2
+        return not all(-m <= g <= 1 + m for g in gaze)
+
+    def update(self, gaze, now, zone, delai):
+        """Retourne True si le regard est hors de la zone (même avant l'activation du mode safe)."""
+        if not self.hors_zone(gaze, zone):
+            self.reset()
+            return False
+        if self.depuis is None:
+            self.depuis = now
+        if now - self.depuis >= delai:
+            self.actif = True
+        return True
+
+
 class TrackerSouris:
     """Remplace le GazeTracker par la souris (option --souris)."""
     calibrating, calibrated, alive, status, frame, frame_id = False, True, True, "", None, 0
@@ -211,6 +242,7 @@ def main():
     lignes, colonnes = cfg.ecran.grille
     nav = Navigation(cfg.menus, lignes * colonnes)
     selecteur = Selecteur()
+    safe = ModeSafe()
     executeur = actions.Executeur()
     surveillant = config.Surveillant(chemin)
     horloge = pygame.time.Clock()
@@ -314,6 +346,23 @@ def main():
             if souris:
                 tracker.maj(w, h)
             regard_ok = tracker.gaze_fresh(cfg.avance.delai_perte_regard)
+
+            # --- mode safe : regard hors de l'écran -> aucune sélection ---
+            etait_safe = safe.actif
+            if cfg.avance.mode_safe:
+                hors_ecran = safe.update(tracker.gaze, now, cfg.avance.zone_safe, cfg.avance.delai_safe)
+            else:
+                safe.reset()
+                hors_ecran = False
+            if safe.actif != etait_safe:
+                print("[SAFE] regard hors de l'écran : sélection suspendue." if safe.actif
+                      else "[SAFE] regard revenu sur l'écran : sélection réactivée.")
+            if safe.actif:
+                selecteur.reset()
+                curseur = None  # repart de la position du regard au retour
+                rendu.dessiner_safe()
+                continue
+
             gx = min(max(tracker.gaze[0], 0.0), 1.0) * (w - 1)
             gy = min(max(tracker.gaze[1], 0.0), 1.0) * (h - 1)
             # curseur affiché lissé (l'écran tourne plus vite que la caméra) ; la détection utilise le regard brut
@@ -325,7 +374,7 @@ def main():
 
             boutons = nav.boutons()
             cible, duree, couleur = None, None, None
-            if regard_ok:
+            if regard_ok and not hors_ecran:
                 cible = rendu.d.zone_at(gx, gy)
                 if cible in (GAUCHE, DROITE):
                     duree = cfg.reglages.duree_clic if nav.npages > 1 else None

@@ -179,6 +179,7 @@ class Rendu:
         self.sales, self.tout = [], True
         self.anim, self.page_affichee = None, None
         self.toast, self.cam = None, (None, -1)
+        self.voile = False
 
     def _sprite_zone_morte(self):
         d = self.d
@@ -381,6 +382,7 @@ class Rendu:
         """Dessine une image. survol = GAUCHE/DROITE/index de case/None ; curseur = (x, y) en pixels."""
         now = time.monotonic()
         ecran, d = self.ecran, self.d
+        self.voile = False
         self.cle_page = (menu, page)
         surf_page = self._page(self.cle_page, boutons)
         cle = (menu, page, npages, fil, statut)
@@ -488,6 +490,25 @@ class Rendu:
         if surf is None:
             return pygame.Rect(0, 0, 0, 0)
         return self.ecran.blit(surf, surf.get_rect(bottomleft=(self.d.marge, self.d.h - self.d.marge)))
+
+    def dessiner_safe(self):
+        """Mode safe : voile sur la dernière image et consigne. Dessiné une seule fois tant que le mode
+        dure ; la première image normale qui suit redessine tout l'écran."""
+        if self.voile:
+            return
+        d, ecran = self.d, self.ecran
+        voile = pygame.Surface((d.w, d.h), pygame.SRCALPHA)
+        voile.fill((*self.t["fond"], 225))
+        ecran.blit(voile, (0, 0))
+        titre = self.texte("Mode safe", self.petit * 2.2, self.t["alerte"])
+        consigne = self.texte("Regard hors de l'écran : aucune sélection possible.", self.petit, self.t["texte"])
+        reprise = self.texte("Regarde l'écran pour reprendre.", self.petit, self.t["texte_doux"])
+        y = d.h // 2 - titre.get_height()
+        ecran.blit(titre, titre.get_rect(midbottom=(d.w // 2, y)))
+        ecran.blit(consigne, consigne.get_rect(midtop=(d.w // 2, y + self.petit)))
+        ecran.blit(reprise, reprise.get_rect(midtop=(d.w // 2, y + 2.8 * self.petit)))
+        pygame.display.flip()
+        self.voile, self.tout, self.anim, self.toast = True, True, None, None
 
     def dessiner_calibration(self, etat):
         """etat = tracker.calibration_state() : (cible, fraction, en_collecte, index, total, consigne)."""

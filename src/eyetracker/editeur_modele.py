@@ -54,6 +54,11 @@ REGLAGES = {
     "avance.filtre_reactivite": ("Filtre : réactivité", "plus haut = curseur plus réactif lors des grands mouvements"),
     "avance.delai_perte_regard": ("Délai de perte du regard",
                                   "secondes sans visage détecté avant d'annuler la sélection en cours"),
+    "avance.mode_safe": ("Mode safe", "aucune sélection tant que le regard est hors de l'écran"),
+    "avance.zone_safe": ("Mode safe : zone",
+                         "taille de la zone autorisée, en % de l'écran (110 = 5 % de marge de chaque côté)"),
+    "avance.delai_safe": ("Mode safe : délai",
+                          "secondes de regard hors de la zone avant d'afficher le mode safe"),
     "avance.recalibration_clic": ("Recalibration au clic",
                                   "chaque clic sur une case devient un point de calibration"),
     "avance.recalibration_part_centre": ("Recalibration : part du centre",
@@ -76,7 +81,7 @@ REGLAGES = {
 }
 # réglages qui doivent être des entiers (les autres nombres acceptent les décimales)
 ENTIERS = {"ecran.taille_fenetre", "avance.camera", "avance.resolution_camera", "avance.images_par_seconde",
-           "avance.recalibration_points_max", "ecran.taille_texte"}
+           "avance.recalibration_points_max", "ecran.taille_texte", "avance.zone_safe"}
 
 ENTETES_FICHIER = {
     "ecran": "Écran",

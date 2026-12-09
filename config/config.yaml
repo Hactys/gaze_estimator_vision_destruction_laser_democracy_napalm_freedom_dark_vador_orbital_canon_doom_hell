@@ -45,6 +45,10 @@ avance:
   filtre_stabilite: 0.6          # plus bas = curseur plus stable mais plus lent
   filtre_reactivite: 3.0         # plus haut = curseur plus réactif lors des grands mouvements
   delai_perte_regard: 0.5        # secondes sans visage détecté avant d'annuler la sélection en cours
+  # Mode safe : regard hors de l'écran (au-delà de zone_safe % de sa taille) -> aucune sélection possible
+  mode_safe: oui                 # activer / désactiver
+  zone_safe: 110                 # taille de la zone autorisée, en % de l'écran (110 = 5 % de marge de chaque côté)
+  delai_safe: 0.3                # secondes hors de la zone avant d'afficher l'écran « mode safe »
   # Recalibration au clic (trackers v1 et v2) : chaque clic sur une case devient un point de calibration,
   # placé entre le centre de la case et l'endroit où était le regard.
   recalibration_clic: oui         # activer / désactiver

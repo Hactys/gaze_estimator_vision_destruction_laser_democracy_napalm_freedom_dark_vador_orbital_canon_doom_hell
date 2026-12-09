@@ -28,7 +28,7 @@ qu'un `print` : les boutons `touches` et `ecrire` n'ont aucun effet.
 - [ ] Gérer accents et caractères non ASCII dans `ecrire` (disposition AZERTY)
 - [ ] Message clair à l'écran si aucun backend n'est disponible (au lieu d'un échec silencieux)
 - [ ] Éventuellement : actions souris (`clic`, `deplacer`) pour piloter des applis existantes
-- [ ] README.md + installation
+- [x] README.md + installation
 
 ## Priorité 2 — Fiabilité et confort d'usage
 
@@ -39,7 +39,7 @@ qu'un `print` : les boutons `touches` et `ecrire` n'ont aucun effet.
 - [x] Mesurer la précision réelle (erreur moyenne en px / degrés) sur un protocole fixe, v1 vs v2 (`eyetracker-banc`, `--comparer`)
 - [ ] Régler les valeurs par défaut (`duree_clic`, filtres, zone morte) avec de vrais tests utilisateurs
 - [ ] Mode "pause" activable au regard (ex. fixer la zone morte longtemps / fermer les yeux) pour éviter les clics involontaires
-- [ ] Mode "Safe" lorsque l'utilisateur ne regarde pas l'écran
+- [x] Mode "Safe" lorsque l'utilisateur ne regarde pas l'écran (regard hors de 110 % de l'écran, `avance.mode_safe` / `zone_safe` / `delai_safe`)
 
 ## Priorité 3 — Nettoyage du code
 

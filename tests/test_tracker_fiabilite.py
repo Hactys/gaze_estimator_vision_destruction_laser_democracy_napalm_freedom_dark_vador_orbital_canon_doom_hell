@@ -163,6 +163,34 @@ def test_v2_fin_de_calibration_conseille_de_recommencer(faux_tracker):
     assert t.distance_calibration == 38.9
 
 
+# --- recalibration au clic : poids ----------------------------------------------------------------
+def test_v1_poids_du_point_de_recalibration(faux_tracker):
+    def correction(poids):
+        t = faux_tracker("v1")
+        t.model = modele_v1()
+        for k in range(10):
+            t._recent.append((k * 0.04, np.array([0.4, 0.4])))
+        t.add_calibration_point((0.6, 0.6), t=0.4, poids=poids)
+        vider_commandes(t)
+        return t
+    plein, reduit, nul = correction(1.0), correction(0.3), correction(0.0)
+    assert nul.recal_points.maxlen and len(nul.recal_points) == 0 and nul._cmds.empty()
+    assert plein.recal_points[-1][2] == 1.0 and reduit.recal_points[-1][2] == 0.3
+    # le point tire le regard vers la cible, d'autant moins que son poids est faible
+    assert 0 < reduit.recal_corr[0, 0] < plein.recal_corr[0, 0]
+
+
+def test_v2_poids_stocke(faux_tracker):
+    t = faux_tracker("v2")
+    t.base_model = t.model = utils_v2.GeoGazeModel(np.zeros(utils_v2.N_PARAMS))
+    obs = {"O": np.array([0.0, 0.0, 40.0]), "R": np.eye(3), "ang": np.array([0.0, 0.0])}
+    for k in range(5):
+        t._recent.append((k * 0.04, obs, 0.0))
+    t.add_calibration_point((0.5, 0.5), t=0.2, poids=0.4)
+    vider_commandes(t)
+    assert t.recal_points[-1][2] == 0.4
+
+
 # --- webcam : exposition --------------------------------------------------------------------------
 def test_fixer_exposition():
     import cv2

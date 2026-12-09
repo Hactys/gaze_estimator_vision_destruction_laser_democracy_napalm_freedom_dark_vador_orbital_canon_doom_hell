@@ -1,8 +1,10 @@
-"""Sélection par fixation (main.Selecteur)  : période de grâce et interaction avec le mode safe."""
+"""Sélection par fixation (main.Selecteur) : période de grâce, interaction avec le mode safe, et
+poids de la recalibration au clic."""
 import pytest
 
 pygame = pytest.importorskip("pygame")
-from eyetracker.main import GRACE_SORTIE, ModeSafe, Selecteur  # noqa: E402
+from eyetracker.main import (GRACE_SORTIE, RECAL_ECART_MAX, ModeSafe, Selecteur,  # noqa: E402
+                             poids_recalibration)
 
 DT = 0.04
 
@@ -96,6 +98,20 @@ def test_mode_safe_long_remet_a_zero():
             sel.reset()
             continue
         assert not sel.update(None if hors else 0, t, None if hors else 2.0)
+
+
+@pytest.mark.parametrize("regard, attendu", [
+    ((500, 300), 1.0),       # centre
+    ((700, 300), 1.0),       # 40 % de la demi-largeur
+    ((850, 300), 0.5),       # 70 % : à mi-chemin entre plein et nul
+    ((500, 480), 0.75),      # 60 % de la demi-hauteur
+    ((500, 570), 0.0),       # 90 % de la demi-hauteur
+    ((990, 590), 0.0),       # coin
+])
+def test_poids_recalibration(regard, attendu):
+    case = pygame.Rect(0, 0, 1000, 600)              # centre (500, 300), demi-case 500 x 300
+    assert poids_recalibration(regard, case) == pytest.approx(attendu)
+    assert RECAL_ECART_MAX < 1
 
 
 def test_message_fin_calibration_affiche():

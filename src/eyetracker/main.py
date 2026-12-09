@@ -27,6 +27,12 @@ from .interface import DROITE, GAUCHE, MORTE, Rendu
 # un pic de 0,1 s a annulé 1,9 s de fixation) ; une vraie saccade vers une autre case, elle, dure.
 GRACE_SORTIE = 0.2
 DUREE_CONSEIL_S = 8.0   # durée d'affichage d'un message de fin de calibration qui conseille de recommencer
+# Recalibration au clic : écart entre le regard et le centre de la case, en fraction de la demi-case
+# (0 = centre, 1 = bord). Un regard loin du centre signale peut-être une erreur de case : apprendre
+# le centre de cette case renforcerait l'erreur. Poids plein jusqu'à RECAL_ECART_PLEIN, nul au-delà
+# de RECAL_ECART_MAX, linéaire entre les deux.
+RECAL_ECART_PLEIN = 0.5
+RECAL_ECART_MAX = 0.9
 
 
 class Navigation:
@@ -133,6 +139,14 @@ class Selecteur:
         if duree is None or self.bloque or self.cible is None or self._sortie is not None:
             return 0.0
         return min((now - self.depuis) / duree, 1.0)
+
+
+def poids_recalibration(regard, case):
+    """Poids (0 à 1) du point de recalibration au clic : `regard` (x, y) en pixels au moment du
+    clic, `case` = pygame.Rect de la case déclenchée. Voir RECAL_ECART_PLEIN / RECAL_ECART_MAX."""
+    ecart = max(abs(regard[0] - case.centerx) / max(case.w / 2, 1),
+                abs(regard[1] - case.centery) / max(case.h / 2, 1))
+    return min(max((RECAL_ECART_MAX - ecart) / (RECAL_ECART_MAX - RECAL_ECART_PLEIN), 0.0), 1.0)
 
 
 class ModeSafe:
@@ -463,11 +477,17 @@ def main():
                     bouton = boutons[cible]
                     if (cfg.avance.recalibration_clic and tracker.calibrated
                             and hasattr(tracker, "add_calibration_point")):  # pas en mode souris
-                        # point de calibration entre le centre de la case et le regard au moment du clic
-                        cx, cy = rendu.d.cartes[cible].center
-                        a = cfg.avance.recalibration_part_centre
-                        tracker.add_calibration_point(((a * cx + (1 - a) * gx) / (w - 1),
-                                                       (a * cy + (1 - a) * gy) / (h - 1)), now)
+                        # point de calibration entre le centre de la case et le regard au moment du clic,
+                        # d'autant moins pris en compte que le regard est loin du centre
+                        case = rendu.d.cartes[cible]
+                        poids = poids_recalibration((gx, gy), case)
+                        if poids > 0:
+                            a = cfg.avance.recalibration_part_centre
+                            tracker.add_calibration_point(((a * case.centerx + (1 - a) * gx) / (w - 1),
+                                                           (a * case.centery + (1 - a) * gy) / (h - 1)), now,
+                                                          poids=poids)
+                        else:
+                            print("[RECALIBRATION] clic ignoré : regard loin du centre de la case")
                     executeur.lancer(bouton.etapes)
                     if not bouton.navigue:
                         rendu.message(bouton.texte or "Action")

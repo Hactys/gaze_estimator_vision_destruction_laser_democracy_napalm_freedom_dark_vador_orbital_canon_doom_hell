@@ -556,8 +556,8 @@ class GazeTracker:
         self.recal_window_s = recal_window_s
         self.base_model = None                             # modèle issu de la calibration (C)
         self.recal_delta = np.zeros(len(RECAL_PARAMS))     # correction apprise sur les points ajoutés
-        self.recal_points = deque(maxlen=max(1, int(recal_max_points)))  # (mesures, cible brute)
-        self._recent = deque(maxlen=300)                   # (instant, mesure, bv) des dernières images
+        self.recal_points = deque(maxlen=max(1, int(recal_max_points)))  # (mesures, cible brute, poids)
+        self._recent = deque(maxlen=300)                   # (instant de capture, mesure, bv) des images sorties
 
     # --- cycle de vie ---
     def start(self):
@@ -771,17 +771,18 @@ class GazeTracker:
 
         La calibration (C) reste l'ancre : seuls 4 paramètres bougent (offset et gain des angles
         œil/tête, donc une correction qui reste valable quand la tête bouge), avec un a priori qui
-        les ramène vers 0. Chaque point pèse recal_weight × recal_decay^âge (âge 0 = le plus récent :
-        moyenne exponentielle sur les clics), et la fenêtre glissante garde recal_max_points points.
+        les ramène vers 0. Chaque point pèse poids × recal_weight × recal_decay^âge (âge 0 = le plus
+        récent : moyenne exponentielle sur les clics ; poids : voir add_calibration_point), et la
+        fenêtre glissante garde recal_max_points points.
         """
         if self.base_model is None or not self.recal_points:
             return
         points = list(self.recal_points)
-        obs = {k: np.concatenate([o[k] for o, _ in points]) for k in points[0][0]}
-        targets = np.vstack([np.tile(t, (len(o["ang"]), 1)) for o, t in points])
+        obs = {k: np.concatenate([o[k] for o, _, _ in points]) for k in points[0][0]}
+        targets = np.vstack([np.tile(t, (len(o["ang"]), 1)) for o, t, _ in points])
         sw = np.sqrt(np.concatenate([
-            np.full(len(o["ang"]), self.recal_weight * self.recal_decay ** (len(points) - 1 - i) / len(o["ang"]))
-            for i, (o, _) in enumerate(points)]))
+            np.full(len(o["ang"]), poids * self.recal_weight * self.recal_decay ** (len(points) - 1 - i) / len(o["ang"]))
+            for i, (o, _, poids) in enumerate(points)]))
         p_base = self.base_model.p
 
         def residuals(d):
@@ -823,12 +824,16 @@ class GazeTracker:
                 print("Recentre sur le milieu de la fenetre.")
         self._cmds.put(cmd)
 
-    def add_calibration_point(self, target, t=None):
+    def add_calibration_point(self, target, t=None, poids=1.0):
         """Ajoute un point de recalibration : `target` (x, y normalisé, dans la fenêtre) est ce que
         l'utilisateur regardait pendant les recal_window_s secondes avant l'instant t (défaut :
-        maintenant). Exécuté par le thread du tracker (quelques ms)."""
+        maintenant). `poids` (0 à 1) multiplie le poids du point : réduit quand le regard était loin
+        du centre de la case (main.poids_recalibration) ; 0 = point ignoré. Exécuté par le thread
+        du tracker (quelques ms)."""
         t = time.monotonic() if t is None else t
         target = np.asarray(target, dtype=float)
+        if poids <= 0:
+            return
 
         def cmd():
             if self.base_model is None or self.cal is not None:
@@ -838,7 +843,7 @@ class GazeTracker:
                 return
             obs = stack_obs([o for o, _ in recent], [bv for _, bv in recent])
             # le modèle prédit le regard avant le décalage de recentrage : on retire ce décalage
-            self.recal_points.append((obs, target - self.offset))
+            self.recal_points.append((obs, target - self.offset, float(poids)))
             self._refit_recal()
         self._cmds.put(cmd)
 

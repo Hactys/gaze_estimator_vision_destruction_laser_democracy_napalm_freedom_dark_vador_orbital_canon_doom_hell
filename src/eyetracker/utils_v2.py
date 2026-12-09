@@ -51,8 +51,8 @@ import numpy as np
 
 from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_HEIGHT, CAM_WIDTH, CAL_COLLECT_S, CAL_COLS,
                     CAL_MARGIN, CAL_MIN_POINTS, CAL_MIN_SAMPLES, CAL_ROWS, CAL_SETTLE_S, EYE_A, EYE_B,
-                    ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF, ErreurCalibration,
-                    OneEuroFilter, Qualite, creer_detecteur, diagnostic, draw_camera_overlay,
+                    ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF, ErreurCalibration, Qualite,
+                    SortieRegard, creer_detecteur, debut_clignement, diagnostic, draw_camera_overlay,
                     ecrire_calibration, ensure_model, extract_features, fallback_gaze, instabilite,
                     lire_calibration, luminosite, ouvrir_camera, supprimer_calibration)
 
@@ -490,7 +490,8 @@ class GazeTracker:
         self.blink_threshold = blink_threshold
         self.annotate = annotate
         self.head_phase = head_phase
-        self.filters = [OneEuroFilter(min_cutoff, beta, ONE_EURO_D_CUTOFF) for _ in range(2)]
+        self.sortie = SortieRegard(min_cutoff, beta, ONE_EURO_D_CUTOFF)  # tampon d'une image, rejets, One Euro
+        self.filters = self.sortie.filters   # réglables à chaud (main.appliquer_au_tracker)
         self.raw_hist = deque(maxlen=20)
         self.offset = np.zeros(2)
         self.gaze = np.array([0.5, 0.5])
@@ -500,7 +501,9 @@ class GazeTracker:
         self.qualite, self._qualite = None, Qualite()
         self.status = "NON CALIBRE - appuie sur C"
         self.blink_until, self.last_ts, self.fps, self.last_frame = 0.0, -1, 0.0, None
+        self._blink_prec = None
         self.last_valid = None
+        self.t_capture = None
         self.frame, self.frame_id, self.now, self.usable = None, 0, time.monotonic(), False
         self.alive = True
         self.start_time = time.monotonic()
@@ -625,30 +628,34 @@ class GazeTracker:
             else:
                 cv2.putText(image, "Pas de visage", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
 
-        is_blink = blink > self.blink_threshold
-        if is_blink:
+        is_blink = feats is not None and debut_clignement(blink, self._blink_prec, self.blink_threshold)
+        if feats is not None and blink > self.blink_threshold:
             self.blink_until = now + BLINK_HOLD_S
+        self._blink_prec = blink if feats is not None else None
         usable = feats is not None and not is_blink and now >= self.blink_until
 
         if self.cal is not None:
             self.cal.update(now, (lmk, float(feats[2])) if usable else None)
             if self.cal.done:
                 self._finish_calibration()
-        elif usable and (self.model is None or obs is not None):
-            if self.model is not None:
-                o = stack_obs([obs], [feats[2]])
-                raw = self.model.predict(o)[0]
-            else:
-                raw = fallback_gaze(feats)
-            self.raw_hist.append(raw)
-            if self.model is not None:
-                self._recent.append((now, obs, float(feats[2])))
-            t = now - self.start_time
-            self.gaze = np.array([self.filters[0](raw[0] + self.offset[0], t),
-                                  self.filters[1](raw[1] + self.offset[1], t)])
-            self.last_valid = now
         else:
-            usable = False
+            brut, donnee = None, None
+            if usable and (self.model is None or obs is not None):
+                if self.model is not None:
+                    raw = self.model.predict(stack_obs([obs], [feats[2]]))[0]
+                    donnee = (obs, float(feats[2]))   # pour la recalibration au clic
+                else:
+                    raw = fallback_gaze(feats)
+                brut = raw + self.offset
+            # une image de retard : l'image précédente sort maintenant (ou est jetée)
+            sortie = self.sortie.update(now, brut, is_blink, donnee)
+            usable = sortie is not None
+            if usable:
+                t_cap, brut, self.gaze, donnee = sortie
+                if donnee is not None:
+                    self._recent.append((t_cap, *donnee))
+                self.raw_hist.append(brut - self.offset)
+                self.t_capture, self.last_valid = t_cap, now
 
         angles = self.head_pose[:2] if self.head_pose is not None else (
             None if feats is None else (feats[5], feats[6]))  # avant calibration : pose donnée par MediaPipe
@@ -690,8 +697,9 @@ class GazeTracker:
         self.cal = None
 
     def _reset_filters(self):
-        for f in self.filters:
-            f.reset()
+        """Repart de zéro : filtre One Euro et image en attente (après calibration, recentrage...)."""
+        self.sortie.reset()
+        self.t_capture = None
 
     def _clear_recal(self):
         self.recal_points.clear()

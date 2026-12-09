@@ -62,6 +62,15 @@ ONE_EURO_D_CUTOFF = 1.0
 
 BLINK_THRESHOLD = 0.6            # score moyen eyeBlinkLeft/Right au-dessus duquel on gèle
 BLINK_HOLD_S = 0.15              # gel supplémentaire après le clignement (paupière qui remonte)
+# Début de clignement : la paupière qui commence à se fermer fausse déjà l'iris avant que le score
+# n'atteigne le seuil. Une montée rapide du score suffit donc à jeter l'image (sans gel supplémentaire).
+BLINK_MONTEE = 0.2               # montée du score en une image...
+BLINK_MONTEE_PART = 0.5          # ... jusqu'au-dessus de cette fraction du seuil (0,3 pour un seuil de 0,6)
+
+# Sortie du regard (SortieRegard, trackers v1 et v2) : tampon d'une image et rejet des images aberrantes
+SAUT_MAX = 0.25                  # saut (fraction de fenêtre) au-delà duquel deux images voisines ne se confirment pas
+HORS_ECRAN_MARGE = 0.15          # une image qui sort de l'écran de plus que cette marge, loin de ses voisines, est jetée
+COUPURE_RESET_S = 0.1            # au-delà de cet intervalle entre deux images sorties, le filtre One Euro repart de zéro
 
 # Recalibration continue (add_calibration_point, ex. à chaque clic) : correction offset + gain par axe,
 # appliquée à la sortie de la régression et ramenée vers 0 par un a priori (la calibration C reste l'ancre).
@@ -136,6 +145,80 @@ class OneEuroFilter:
         x_hat = a * x + (1.0 - a) * self.x_prev
         self.t_prev, self.x_prev, self.dx_prev = t, x_hat, dx_hat
         return x_hat
+
+
+def debut_clignement(score, precedent, seuil):
+    """True si l'image montre un clignement : score au-dessus du seuil, ou montée rapide du score
+    (paupière qui commence à se fermer, le seuil n'est pas encore atteint). `precedent` = score de
+    l'image précédente (None si elle n'avait pas de visage)."""
+    if score > seuil:
+        return True
+    return precedent is not None and score > BLINK_MONTEE_PART * seuil and score - precedent > BLINK_MONTEE
+
+
+class SortieRegard:
+    """Du regard brut au regard affiché : partie commune aux trackers v1 et v2.
+
+    1. Tampon d'une image : chaque mesure n'est sortie qu'à l'arrivée de l'image suivante (une
+       image de retard, ~40 ms). On peut ainsi jeter l'image qui précède un clignement détecté : la
+       paupière qui commence à se fermer fausse déjà l'iris sans que le score atteigne le seuil.
+    2. Rejet des sauts impossibles : une image qui sort franchement de l'écran (marge) loin de
+       l'image sortie avant elle ET de la suivante est jetée. Après une coupure, la première image
+       doit être confirmée par la suivante (moins de saut_max entre les deux).
+    3. Filtre One Euro, remis à zéro quand la mesure reprend après plus de `coupure` secondes sans
+       image sortie : il repart de la nouvelle position au lieu de traîner l'ancienne.
+
+    update() reçoit chaque image et renvoie l'image sortie à ce tour (ou None) :
+    (instant de capture, brut, filtré, donnée), `donnee` étant rendue telle quelle."""
+
+    def __init__(self, min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, d_cutoff=ONE_EURO_D_CUTOFF,
+                 saut_max=SAUT_MAX, marge=HORS_ECRAN_MARGE, coupure=COUPURE_RESET_S):
+        self.filters = [OneEuroFilter(min_cutoff, beta, d_cutoff) for _ in range(2)]
+        self.saut_max, self.marge, self.coupure = saut_max, marge, coupure
+        self.reset()
+
+    def reset(self):
+        self._attente = None    # (instant, brut, donnée) : image reçue, pas encore sortie
+        self._ref = None        # brut de la dernière image sortie ; None après une coupure
+        self._t_sortie = None   # instant de capture de la dernière image sortie
+        for f in self.filters:
+            f.reset()
+
+    def _hors(self, p):
+        return bool(np.any((p < -self.marge) | (p > 1 + self.marge)))
+
+    def _loin(self, a, b):
+        return float(np.hypot(*(a - b))) > self.saut_max
+
+    def _garder(self, p, suivante):
+        """L'image en attente p est-elle plausible, vu la précédente sortie et la suivante (ou None) ?"""
+        if self._ref is None:  # reprise après une coupure : il faut une confirmation
+            return suivante is not None and not self._loin(p, suivante)
+        if self._hors(p) and self._loin(p, self._ref):  # sortie franche de l'écran en une image
+            return suivante is not None and not self._loin(p, suivante)  # ... gardée si la suivante y est aussi
+        return True
+
+    def update(self, t, brut=None, clignement=False, donnee=None):
+        """t : instant de capture de l'image ; brut : regard (x, y) normalisé de cette image, None si
+        inexploitable ; clignement : l'image montre un (début de) clignement -> la précédente est jetée."""
+        attente, self._attente = self._attente, None
+        brut = None if brut is None or clignement else np.asarray(brut, dtype=float)
+        sortie = None
+        if attente is not None and not clignement and self._garder(attente[1], brut):
+            sortie = self._sortir(*attente)
+        if brut is None:
+            self._ref = None    # coupure : la prochaine image devra être confirmée
+        else:
+            self._attente = (t, brut, donnee)
+        return sortie
+
+    def _sortir(self, t, brut, donnee):
+        if self._t_sortie is None or t - self._t_sortie > self.coupure:
+            for f in self.filters:
+                f.reset()
+        filtre = np.array([f(float(v), t) for f, v in zip(self.filters, brut)])
+        self._ref, self._t_sortie = brut, t
+        return t, brut, filtre, donnee
 
 
 def eye_features(lm, eye, w, h):
@@ -599,7 +682,13 @@ class GazeTracker:
       gaze     : np.array([x, y]) filtré, normalisé [0, 1] (peut sortir légèrement de l'intervalle)
       frame    : image caméra (BGR), annotée si annotate=True
       frame_id : incrémenté à chaque nouvelle image
-      usable   : True si la dernière image a donné une mesure (visage vu, pas de clignement)
+      now      : instant (time.monotonic) de capture de la dernière image lue
+      usable   : True si ce tour a sorti une mesure (en calibration : si l'image était exploitable)
+      last_valid : valeur de `now` au dernier tour qui a sorti une mesure (None après une calibration)
+      t_capture : instant de capture de l'image dont vient `gaze` (None s'il n'y en a pas encore).
+                  Le regard sort avec une image de retard (SortieRegard) : now - t_capture ≈ une
+                  période d'image, et (instant d'affichage - t_capture) mesure le retard du pipeline.
+      raw_hist : derniers regards bruts sortis (sans le décalage `offset` de recentrage)
       status   : texte d'état (calibré ou non, erreur de validation...)
       cal      : Calibration en cours ou None
       alive    : False si la caméra a cessé de répondre
@@ -624,7 +713,8 @@ class GazeTracker:
 
         self.blink_threshold = blink_threshold
         self.annotate = annotate
-        self.filters = [OneEuroFilter(min_cutoff, beta, ONE_EURO_D_CUTOFF) for _ in range(2)]
+        self.sortie = SortieRegard(min_cutoff, beta, ONE_EURO_D_CUTOFF)
+        self.filters = self.sortie.filters   # réglables à chaud (main.appliquer_au_tracker)
         self.raw_hist = deque(maxlen=20)
         self.offset = np.zeros(2)
         self.gaze = np.array([0.5, 0.5])
@@ -637,7 +727,9 @@ class GazeTracker:
         self._recent = deque(maxlen=300)                   # (instant, prédiction brute) des dernières images
         self.status = "NON CALIBRE - appuie sur C"
         self.blink_until, self.last_ts, self.fps, self.last_frame = 0.0, -1, 0.0, None
+        self._blink_prec = None  # score de clignement de l'image précédente (None : pas de visage)
         self.last_valid = None   # instant de la dernière mesure de regard exploitable
+        self.t_capture = None    # instant de capture de l'image dont vient self.gaze
         self.head_pose = None    # (yaw, pitch, roll, distance cm approximative) ou None
         self.qualite, self._qualite = None, Qualite()
         self.frame, self.frame_id, self.now, self.usable = None, 0, time.monotonic(), False
@@ -730,9 +822,10 @@ class GazeTracker:
         if feats is None and self.annotate:
             cv2.putText(image, "Pas de visage", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
 
-        is_blink = blink > self.blink_threshold
-        if is_blink:
+        is_blink = feats is not None and debut_clignement(blink, self._blink_prec, self.blink_threshold)
+        if feats is not None and blink > self.blink_threshold:
             self.blink_until = now + BLINK_HOLD_S
+        self._blink_prec = blink if feats is not None else None
         usable = feats is not None and not is_blink and now >= self.blink_until
         if usable and (abs(feats[5]) > MAX_YAW_DEG or abs(feats[6]) > MAX_PITCH_DEG):
             usable = False  # visage trop de profil : l'estimation de l'iris n'est plus fiable
@@ -741,18 +834,24 @@ class GazeTracker:
             self.cal.update(now, feats if usable else None)
             if self.cal.done:
                 self._finish_calibration()
-        elif usable:
-            if self.model is not None:
-                raw = self.model.predict(feats)[0]
-                self._recent.append((now, raw))
-                raw = self._apply_recal(raw)
-            else:
-                raw = fallback_gaze(feats)
-            self.raw_hist.append(raw)
-            t = now - self.start_time
-            self.gaze = np.array([self.filters[0](raw[0] + self.offset[0], t),
-                                  self.filters[1](raw[1] + self.offset[1], t)])
-            self.last_valid = now
+        else:
+            brut, donnee = None, None
+            if usable:
+                if self.model is not None:
+                    donnee = self.model.predict(feats)[0]   # avant recalibration (pour _refit_recal)
+                    raw = self._apply_recal(donnee)
+                else:
+                    raw = fallback_gaze(feats)
+                brut = raw + self.offset
+            # une image de retard : l'image précédente sort maintenant (ou est jetée)
+            sortie = self.sortie.update(now, brut, is_blink, donnee)
+            usable = sortie is not None
+            if usable:
+                t_cap, brut, self.gaze, donnee = sortie
+                if donnee is not None:
+                    self._recent.append((t_cap, donnee))
+                self.raw_hist.append(brut - self.offset)
+                self.t_capture, self.last_valid = t_cap, now
 
         mesure = diagnostic(feats is not None, lum, None if feats is None else (feats[5], feats[6]),
                             (MAX_YAW_DEG, MAX_PITCH_DEG), instabilite(self.raw_hist) if self.model is not None else None)
@@ -786,8 +885,9 @@ class GazeTracker:
         self.cal = None
 
     def _reset_filters(self):
-        for f in self.filters:
-            f.reset()
+        """Repart de zéro : filtre One Euro et image en attente (après calibration, recentrage...)."""
+        self.sortie.reset()
+        self.t_capture = None
 
     # --- recalibration continue ---
     def _apply_recal(self, raw):

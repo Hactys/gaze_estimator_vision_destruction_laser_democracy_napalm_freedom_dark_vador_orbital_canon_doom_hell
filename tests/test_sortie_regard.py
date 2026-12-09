@@ -1,0 +1,105 @@
+"""Sortie du regard commune aux trackers v1 et v2 : tampon d'une image, rejet des clignements et des
+sauts impossibles, remise à zéro du filtre après une coupure (utils.SortieRegard)."""
+import pytest
+
+pytest.importorskip("mediapipe")
+import numpy as np  # noqa: E402
+
+from eyetracker.utils import BLINK_MONTEE, COUPURE_RESET_S, SortieRegard, debut_clignement  # noqa: E402
+
+DT = 0.04  # 25 images/s
+
+
+def rejouer(images, sortie=None):
+    """images : liste de (brut ou None, clignement) -> liste de (indice de l'image d'entrée, sortie)."""
+    sortie = sortie or SortieRegard()
+    out = []
+    for i, (brut, clign) in enumerate(images):
+        s = sortie.update(i * DT, brut, clign, donnee=i)
+        if s is not None:
+            out.append((i, s))
+    return out
+
+
+@pytest.mark.parametrize("score, precedent, attendu", [
+    (0.7, 0.0, True),              # seuil dépassé
+    (0.45, 0.1, True),             # montée rapide au-dessus de la moitié du seuil : paupière qui se ferme
+    (0.45, 0.4, False),            # score haut mais stable (regard vers le bas)
+    (0.25, 0.0, False),            # montée rapide mais score encore bas
+    (0.45, None, False),           # pas d'image précédente
+])
+def test_debut_clignement(score, precedent, attendu):
+    assert debut_clignement(score, precedent, 0.6) is attendu
+    assert BLINK_MONTEE < 0.35
+
+
+def test_une_image_de_retard_et_instant_de_capture():
+    images = [((0.5, 0.5), False)] * 5
+    out = rejouer(images)
+    # la 1re image sort à l'arrivée de la 2e, etc. ; l'instant rendu est celui de la capture de l'image sortie
+    assert [i for i, _ in out] == [1, 2, 3, 4]
+    assert [s[0] for _, s in out] == pytest.approx([0, DT, 2 * DT, 3 * DT])
+    assert [s[3] for _, s in out] == [0, 1, 2, 3]
+
+
+def test_image_avant_clignement_jetee():
+    """Scénario du banc : image aberrante juste avant la détection du clignement."""
+    images = [((0.3, 0.3), False)] * 4 + [((0.3, 1.2), False), (None, True)] + [(None, False)] * 4 \
+        + [((0.3, 0.3), False)] * 4
+    out = rejouer(images)
+    sorties = {s[3] for _, s in out}
+    assert 4 not in sorties                      # l'image aberrante n'est jamais sortie
+    assert all(abs(s[2][1] - 0.3) < 1e-6 for _, s in out)   # le regard filtré n'a jamais été tiré vers le bas
+
+
+def test_filtre_remis_a_zero_apres_coupure():
+    sortie = SortieRegard()
+    images = [((0.2, 0.5), False)] * 10 + [(None, False)] * 6 + [((0.8, 0.5), False)] * 3
+    out = rejouer(images, sortie)
+    premiere_apres = next(s for i, s in out if s[3] >= 16)
+    # repart directement de la nouvelle position au lieu de glisser depuis 0,2
+    assert premiere_apres[2] == pytest.approx((0.8, 0.5))
+    assert 6 * DT > COUPURE_RESET_S
+
+
+def test_pas_de_remise_a_zero_sans_coupure():
+    out = rejouer([((0.2, 0.5), False)] * 10 + [((0.4, 0.5), False)] * 3)
+    apres = next(s for i, s in out if s[3] == 10)
+    assert 0.2 < apres[2][0] < 0.4               # lissé, pas recopié
+
+
+def test_saut_hors_ecran_isole_jete():
+    images = [((0.5, 0.5), False)] * 4 + [((0.5, 1.9), False)] + [((0.5, 0.52), False)] * 3
+    out = rejouer(images)
+    assert 4 not in {s[3] for _, s in out}
+    assert max(s[2][1] for _, s in out) < 0.55
+
+
+def test_regard_qui_quitte_vraiment_l_ecran_garde():
+    images = [((0.5, 0.5), False)] * 4 + [((0.5, 1.9), False)] * 4
+    out = rejouer(images)
+    assert {4, 5, 6} <= {s[3] for _, s in out}   # confirmé par l'image suivante : ce n'est pas un pic
+
+
+def test_grand_saut_dans_l_ecran_garde():
+    """Une vraie saccade d'un coin à l'autre de l'écran n'est pas un saut impossible."""
+    images = [((0.1, 0.1), False)] * 4 + [((0.9, 0.9), False)] * 3
+    out = rejouer(images)
+    assert 4 in {s[3] for _, s in out}
+
+
+def test_premiere_image_apres_coupure_doit_etre_confirmee():
+    images = [(None, False)] * 3 + [((0.1, 0.9), False), ((0.6, 0.4), False), ((0.6, 0.41), False),
+                                    ((0.6, 0.4), False)]
+    out = rejouer(images)
+    sorties = [s[3] for _, s in out]
+    assert 3 not in sorties                      # pas confirmée par la suivante (saut > SAUT_MAX)
+    assert sorties[:2] == [4, 5]
+
+
+def test_reset_jette_l_image_en_attente():
+    sortie = SortieRegard()
+    sortie.update(0.0, (0.5, 0.5))
+    sortie.update(DT, (0.5, 0.5))
+    sortie.reset()
+    assert sortie.update(2 * DT, (0.5, 0.5)) is None

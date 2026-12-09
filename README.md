@@ -59,15 +59,21 @@ eyetracker-banc --ecran-cm 34.5 --distance-cm 60   # pour avoir les résultats e
 eyetracker-banc --comparer resultats_banc/<passation v1> resultats_banc/<passation v2>
 eyetracker-banc --analyser resultats_banc/<passation>  # refaire l'analyse / le rapport
 eyetracker-banc --simulation          # démonstration sans caméra (tracker simulé aux défauts connus)
+eyetracker-banc --graine 12345        # rejouer un ordre de cibles donné (défaut : tiré au hasard)
 ```
 
-Moins de 3 minutes calibration comprise : 15 fixations (exactitude, stabilité, dérive, réponse aux sauts
-de cible), 2 poursuites (retard, gain), 10 s de mouvements de tête (robustesse) et 10 clics par fixation
-sur les vraies cases de l'interface (rejoués avec la logique de sélection de l'application). Le rapport
-HTML (`resultats_banc/<date>_<tracker>/rapport.html`) donne un verdict par critère, la taille de cible
-fiable, la grille la plus fine utilisable, la part de l'erreur corrigeable par recentrage ou
-recalibration, et les intervalles de confiance. La largeur de l'écran est lue dans l'EDID quand c'est
-possible ; la distance est estimée par le tracker si `--distance-cm` n'est pas donné.
+Moins de 3 minutes calibration comprise (≈ 110 s de mesures) : 15 fixations (exactitude, stabilité,
+dérive, réponse aux sauts de cible), 2 poursuites (gain), 20 clics par fixation sur les vraies cases
+de l'interface (rejoués avec la logique de sélection de l'application, sans puis avec recentrage et
+recalibration au clic) et, en dernier, 13 s de mouvements de tête guidés par un repère « nez »
+(robustesse, notée en px par degré de rotation). L'ordre et le rythme des cibles sont tirés au hasard (graine dans
+`session.json`). Le rapport HTML (`resultats_banc/<date>_<tracker>/rapport.html`) donne un verdict par
+critère (les mauvaises cases sont séparées des omissions), la latence mesurée de la prise de vue à
+l'affichage, les clignements (comptés à part et exclus des fixations), la taille de cible fiable, la
+grille la plus fine utilisable, la part de l'erreur corrigeable par recentrage ou recalibration, et
+les intervalles de confiance. La largeur de l'écran est lue dans l'EDID quand c'est possible ; la
+distance est estimée par le tracker si `--distance-cm` n'est pas donné. Les anciennes passations se
+ré-analysent avec `--analyser`.
 
 ## Tests
 

@@ -15,8 +15,9 @@ Ce document explique comment le projet transforme une webcam en « souris oculai
 9. [Interface graphique (`interface.py`)](#9-interface-graphique-interfacepy)
 10. [Configuration (`config.py`, `config.yaml`)](#10-configuration-configpy-configyaml)
 11. [Actions (`actions.py`)](#11-actions-actionspy)
-12. [Prototypes (`prototypes/`)](#12-prototypes-prototypes)
-13. [Points d'attention et limites connues](#13-points-dattention-et-limites-connues)
+12. [Banc de mesure (`banc/`)](#12-banc-de-mesure-banc)
+13. [Prototypes (`prototypes/`)](#13-prototypes-prototypes)
+14. [Points d'attention et limites connues](#14-points-dattention-et-limites-connues)
 
 ---
 
@@ -35,6 +36,7 @@ L'utilisateur fixe un bouton à l'écran ; au bout de `duree_clic` secondes (2 s
 | [src/eyetracker/config.py](../src/eyetracker/config.py) | Lecture, fusion avec les valeurs par défaut et validation de la configuration | `actions.py`, PyYAML, `tomllib` |
 | [src/eyetracker/actions.py](../src/eyetracker/actions.py) | Registre des actions, analyse de leur syntaxe, exécution dans un thread | gpiozero (optionnel) |
 | [src/eyetracker/azerty.py](../src/eyetracker/azerty.py) | Texte → touches physiques d'un clavier AZERTY (pour un futur backend uinput) | — |
+| [src/eyetracker/banc/](../src/eyetracker/banc/) | Banc de mesure `eyetracker-banc` : protocole, tracker simulé, analyse, rapport HTML (§ 12) | `main.py`, `interface.py`, matplotlib (extra `banc`) |
 | [src/eyetracker/chemins.py](../src/eyetracker/chemins.py) | Emplacements des dossiers du projet (`config/`, `models/`, `calibration/`) | — |
 | [config/config.yaml](../config/config.yaml) | Configuration utilisée par défaut (menus, réglages), avec sa documentation en commentaires | — |
 | [config/exemples/](../config/exemples/) | La même configuration en TOML et en JSON | — |
@@ -873,7 +875,76 @@ Envoi par l'API Bot (`sendMessage`), avec `urllib` : aucune dépendance.
 
 ---
 
-## 12. Prototypes (`prototypes/`)
+## 12. Banc de mesure (`banc/`)
+
+`eyetracker-banc` mesure en moins de 3 minutes, calibration comprise, l'exactitude, la stabilité, la réactivité, la robustesse aux mouvements de tête et la fiabilité des clics d'un tracker, puis produit un rapport HTML autonome. Les résultats d'une première série de passations réelles sont analysés dans [analyse_banc_2026-12-09.md](analyse_banc_2026-12-09.md) ; la version actuelle du banc et du tracker applique ses recommandations (§ 7 de ce document).
+
+```bash
+pip install -e ".[banc]"                         # matplotlib pour les figures
+eyetracker-banc                                  # tracker v1 ; --v2 pour la v2
+eyetracker-banc --ecran-cm 34.5 --distance-cm 60 # unités physiques (sinon EDID + distance estimée)
+eyetracker-banc --graine 1234                    # rejouer un ordre de cibles donné
+eyetracker-banc --analyser resultats_banc/<passation>
+eyetracker-banc --comparer resultats_banc/<a> resultats_banc/<b>
+eyetracker-banc --simulation                     # tracker simulé aux défauts connus, sans caméra
+```
+
+### 12.1 Modules
+
+| Module | Rôle |
+| --- | --- |
+| `protocole.py` | Essais et phases, trajectoires, guide de la tête, tirage de l'ordre (graine), unités px → cm → degrés (`Unites`), contenu de `session.json` (version 2) |
+| `simulation.py` | Œil humain (saccades, poursuite) et tracker simulé à défauts injectables : retard, biais, gain, courbure, sensibilité à la tête, bruit, clignements avec image aberrante, pics non détectés, latence d'affichage, dérive. Sert à valider l'analyse (`tests/test_banc.py`) et à la démonstration |
+| `analyse.py` | Toutes les métriques et le verdict ; lecture/écriture de `mesures.csv` (tolérante aux colonnes absentes des anciennes passations) |
+| `rapport.py` | `rapport.html` (figures matplotlib intégrées) et `resultats.json` ; page de comparaison |
+| `app.py` | Passation pygame : calibration, phases, enregistrement dans `resultats_banc/<date>_<tracker>/` |
+
+### 12.2 Protocole
+
+Le curseur est caché. Entre deux phases, l'utilisateur reprend avec Espace. Les mouvements de tête viennent en dernier : la tête peut ne pas revenir exactement à sa pose de départ, ce qui fausserait les phases suivantes (au banc du 9/12, la sélection faite juste après la phase tête avait un décalage nouveau, § 4.3 de l'analyse). L'ordre des cibles et la durée de chaque fixation sont tirés au hasard (graine enregistrée dans `session.json`), pour que l'œil ne puisse pas anticiper les sauts.
+
+| Phase | Contenu | Durée |
+| --- | --- | --- |
+| Fixations | 15 cibles hors de la grille de calibration, centre au début, au milieu et à la fin ; 0,9 s exclues au début de chaque cible (`FIX_ETABLISSEMENT`), fenêtre de mesure tirée entre 1,0 et 1,4 s | ≈ 31,5 s |
+| Poursuite | Lissajous lent 7 s puis cercle rapide 5 s (0,4 Hz), sens tiré au hasard | 14 s |
+| Sélection | 20 essais sur les vraies cases de l'interface (chaque bande 2 fois, chaque case 4 fois en 2x2, sans répétition consécutive), avec la vraie durée de clic ; l'essai s'arrête 0,3 s après le clic, au plus tard à durée de clic + 1,5 s | ≈ 54 s, 70 s au plus |
+| Tête | Yeux sur le centre ; un repère « nez » parcourt les bords de l'écran (droite, gauche, centre, haut, bas, centre) : ≈ ±15 à 20° en yaw, ±10 à 12° en pitch | 13 s |
+
+Environ 112 s de mesures (129 s au plus, `duree_totale` / `duree_max`), plus la calibration (≈ 45 s en v1, 65 s en v2). Le banc renseigne `tracker.taille_ecran` et `tracker.largeur_ecran_cm` (EDID ou `--ecran-cm`) pour que l'erreur de calibration s'affiche en px et en degrés, affiche `tracker.message_calibration` et propose de recommencer quand `calibration_a_refaire` est vrai.
+
+Chaque ligne de `mesures.csv` contient le regard filtré et brut, la pose de la tête, et trois horodatages : `t_capture` (image source, lu sur le tracker), `t_sortie` (regard disponible) et `t_affiche` (après le rafraîchissement de l'écran).
+
+### 12.3 Métriques
+
+- **Exactitude** : distance moyenne et médiane entre regard et cible, par cible, avec IC bootstrap ; décomposition de l'erreur (part corrigée par un recentrage, par une correction affine, plancher dû au bruit) ; rayon contenant 95 % / 99 % des mesures et grille la plus fine où ≥ 95 % des mesures tombent dans la bonne case.
+- **Clignements** : chaque coupure ouvre une fenêtre exclue de 0,1 s avant à 0,4 s après (`CLIGNEMENT_AVANT`, `CLIGNEMENT_APRES`) ; un **pic** sans coupure (image à plus de 12 % de min(w, h) du milieu de ses 3 voisines de chaque côté, quand celles-ci sont d'accord) est exclu aussi. Les fenêtres sont retirées des fixations, de la poursuite, des sauts et de la dérive, mais pas des clics (rejoués tels que l'application les verrait). La stabilité (écart-type, RMS image par image, BCEA) est donnée avec et sans clignements, en moyenne et en médiane par cible ; une fixation n'est « douteuse » que si elle reste dispersée sans ses clignements.
+- **Réactivité** : sur chaque saut de cible, t10 / t50 / t90 brut et filtré, dépassement ; **latence** mesurée directement = (prise de vue → affichage, d'après `t_capture` et `t_affiche`) + retard du filtre (t50 filtré − brut). Le retard de poursuite (corrélation croisée) n'est plus qu'une estimation secondaire : il mélange latence de l'œil, anticipation et retard système.
+- **Dérive** : régression du biais x et y sur le temps, sur toutes les fixations (15 cibles et essais de sélection), avec la position de la cible en covariable et un IC95 de Student. Signalée seulement si elle est significative et dépasse max(0,5 × exactitude, 1 % de la diagonale).
+- **Tête** : pentes yaw et pitch (régression vectorielle de l'erreur sur les angles signés), en px/°, divisées par la valeur de 1° d'angle visuel à la distance mesurée : 0 = mouvement compensé, 1 = pas compensé, > 1 = amplifié. Un axe parcouru sur moins de 8° n'est pas noté. L'ancien rapport « erreur tête en mouvement / erreur au repos » reste en information : il avantageait un tracker déjà mauvais tête immobile.
+- **Clics** : rejoués hors ligne avec le vrai `main.Selecteur` (tolérance de sortie enregistrée dans la session, détectée par `inspect.signature`), `Disposition.zone_at` et le mode safe. **Mauvaises cases** (action non voulue) et **omissions** (rien ne se passe, l'utilisateur recommence) sont comptées séparément, avec intervalles de Wilson. Trois variantes : sans correction, avec recentrage (décalage mesuré sur la première fixation du centre), et avec recalibration au clic approximée par un décalage (poids donné par `main.poids_recalibration`).
+
+### 12.4 Verdict
+
+Chaque critère reçoit un niveau (excellent, bon, moyen, insuffisant). Le verdict global est le pire des critères principaux : exactitude, mauvaises cases, omissions, marge de la grille.
+
+| Critère | Excellent | Bon | Moyen | Insuffisant |
+| --- | --- | --- | --- | --- |
+| Mauvaises cases | 0 | < 2 % | < 5 % | au-delà |
+| Omissions | < 5 % | < 10 % | < 30 % | au-delà |
+| Tête (pire axe, rapport à 1°) | < 0,25 | < 0,5 | < 1 | au-delà |
+| Latence totale | < 100 ms | < 150 ms | < 250 ms | au-delà |
+
+Un encadré « fiabilité de la mesure » rappelle ce qui limite la portée du résultat : un seul utilisateur et une seule passation, distance estimée (sans `--distance-cm`), moins de 15 clics, amplitude de tête insuffisante, ou ancienne passation (ordre fixe, tête non guidée, latence non mesurée).
+
+### 12.5 Validation
+
+Chaque métrique est vérifiée dans `tests/test_banc.py` sur le tracker simulé : on injecte un défaut connu (biais, retard, sensibilité à la tête, clignements avec image aberrante, pics, latence de 100 ms + 20 ms, dérive, mauvaises cases) et l'on vérifie que l'analyse le retrouve. Les 4 passations réelles du 9/12/2026 ré-analysées donnent les mêmes conclusions que le document d'analyse, avec un écart-type par cible de 37 à 44 px une fois les clignements retirés (70 à 100 px avant).
+
+Limites : la recalibration au clic est rejouée comme un simple décalage (le tracker ajuste offset + gain) ; la latence ne voit pas le retard interne de la webcam avant l'horodatage (il faudrait un flash filmé) ; la phase tête ne guide pas l'avancer-reculer et ne donne pas d'intervalle de confiance sur les pentes (mesures fortement corrélées).
+
+---
+
+## 13. Prototypes (`prototypes/`)
 
 Ces fichiers sont les étapes qui ont mené à `src/eyetracker/`. Ils ne sont plus utilisés par l'interface.
 
@@ -886,7 +957,7 @@ Ces fichiers sont les étapes qui ont mené à `src/eyetracker/`. Ils ne sont pl
 
 ---
 
-## 13. Points d'attention et limites connues
+## 14. Points d'attention et limites connues
 
 - **Clavier non branché** : `touches` et `ecrire` ne font qu'afficher dans la console (§ 11.5). La table AZERTY d'`ecrire` pour uinput est prête (`azerty.py`).
 - **Calibration sauvegardée liée à la fenêtre** : le regard est normalisé dans la fenêtre ; une calibration faite en plein écran et rechargée dans une fenêtre de taille différente (ou après avoir déplacé l'écran / la caméra) est faussée. Recalibrer (C) dans ce cas.
@@ -900,4 +971,4 @@ Ces fichiers sont les étapes qui ont mené à `src/eyetracker/`. Ils ne sont pl
 - **Degrés dans l'application** : la largeur physique de l'écran n'y est pas connue, l'erreur de calibration ne s'affiche donc qu'en pixels (le banc, lui, renseigne `largeur_ecran_cm`).
 - **v2 : `bv`** : la v2 lit `feats[2]` (`fl`) là où elle croit lire `bv` (`feats[3]`). C'est cohérent entre calibration et prédiction ; le corriger invaliderait les calibrations sauvegardées.
 - **Géométrie supposée** : champ de la caméra de 60°, IPD de 6,3 cm, rayon du globe de 1,15 cm, écran dans le plan de la caméra. La calibration en corrige une partie (focale, inclinaison de l'écran, gains), mais une webcam très grand-angle ou un écran très éloigné de la caméra dégradent le résultat.
-- **Tests limités** : `tests/` couvre la configuration, l'analyse des actions, le filtre One Euro, la table AZERTY, le diagnostic de qualité, la sortie du regard (clignements, sauts, filtre), le `Selecteur` (tolérance de sortie), le poids de la recalibration au clic, les contrôles de fin de calibration, la sauvegarde de la calibration (trackers construits avec une caméra et un détecteur factices, sans visage) et l'en-tête de l'interface ; pas encore la géométrie v2 ni le suivi sur un vrai visage.
+- **Tests limités** : `tests/` couvre la configuration, l'analyse des actions, le filtre One Euro, la table AZERTY, le diagnostic de qualité, la sortie du regard (clignements, sauts, filtre), le `Selecteur` (tolérance de sortie), le poids de la recalibration au clic, les contrôles de fin de calibration, le banc de mesure (sur tracker simulé), la sauvegarde de la calibration (trackers construits avec une caméra et un détecteur factices, sans visage) et l'en-tête de l'interface ; pas encore la géométrie v2 ni le suivi sur un vrai visage.

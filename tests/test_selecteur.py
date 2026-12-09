@@ -96,3 +96,21 @@ def test_mode_safe_long_remet_a_zero():
             sel.reset()
             continue
         assert not sel.update(None if hors else 0, t, None if hors else 2.0)
+
+
+def test_message_fin_calibration_affiche():
+    from types import SimpleNamespace
+
+    from eyetracker.main import DUREE_CONSEIL_S, message_fin_calibration
+
+    class Rendu:
+        def message(self, texte, duree=None):
+            self.dernier = (texte, duree)
+
+    rendu = Rendu()
+    message_fin_calibration(rendu, SimpleNamespace(calibrated=True))          # mode souris
+    assert rendu.dernier == ("Calibration terminée", None)
+    tracker = SimpleNamespace(calibrated=True, message_calibration="Calibration refusée : ...",
+                              calibration_a_refaire=True)
+    message_fin_calibration(rendu, tracker)                                   # ancien modèle gardé
+    assert rendu.dernier == ("Calibration refusée : ...", DUREE_CONSEIL_S)

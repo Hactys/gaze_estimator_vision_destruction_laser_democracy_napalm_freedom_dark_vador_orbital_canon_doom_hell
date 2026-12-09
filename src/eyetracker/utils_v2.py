@@ -49,12 +49,13 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
-from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_HEIGHT, CAM_WIDTH, CAL_COLLECT_S, CAL_COLS,
-                    CAL_MARGIN, CAL_MIN_POINTS, CAL_MIN_SAMPLES, CAL_ROWS, CAL_SETTLE_S, EYE_A, EYE_B,
-                    ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF, ErreurCalibration, Qualite,
-                    SortieRegard, creer_detecteur, debut_clignement, diagnostic, draw_camera_overlay,
-                    ecrire_calibration, ensure_model, extract_features, fallback_gaze, instabilite,
-                    lire_calibration, luminosite, ouvrir_camera, supprimer_calibration)
+from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_HEIGHT, CAM_WIDTH, CAL_COLLECT_S,
+                   CAL_COLS, CAL_MARGIN, CAL_MIN_POINTS, CAL_MIN_SAMPLES, CAL_ROWS, CAL_SETTLE_S,
+                   EYE_A, EYE_B, ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF,
+                   ErreurCalibration, Qualite, SortieRegard, creer_detecteur, debut_clignement, diagnostic,
+                   draw_camera_overlay, ecrire_calibration, ensure_model, extract_features, fallback_gaze,
+                   instabilite, lire_calibration, luminosite, message_fin_calibration, ouvrir_camera,
+                   supprimer_calibration, texte_erreur)
 
 # --- Réglages géométriques ----------------------------------------------------------------------
 CAM_HFOV_DEG = 60.0     # champ horizontal supposé de la webcam (ajusté en partie par la calibration)
@@ -69,6 +70,11 @@ CAL_HEAD_SETTLE_S = 1.0
 CAL_HEAD_COLLECT_S = 4.5
 CAL_HEAD_MIN_SAMPLES = 30
 HEAD_GROUP_WEIGHT = 3.0  # poids d'une cible « tête en mouvement » relativement à une cible fixe
+# Respect de la consigne (écarts-types intra-cible moyens). Tête immobile : 0,1 à 0,7° et 0,1 à 0,3 cm ;
+# petits cercles avec le nez : ~2,7° (banc du 9/12/2026).
+CAL_FIX_MAX_SD = 1.5     # degrés (yaw ou pitch) : au-delà, la tête a bougé pendant les cibles fixes
+CAL_HEAD_MIN_SD_DEG = 2.0  # degrés : mouvement minimal en yaw et en pitch pendant la phase « tête »
+CAL_HEAD_MIN_SD_CM = 0.5   # cm : variation de distance minimale pendant la phase « tête »
 
 # Recalibration continue (points ajoutés après la calibration, voir add_calibration_point)
 RECAL_WEIGHT = 1.0       # poids du point le plus récent (face à l'a priori qui ancre sur la calibration)
@@ -340,6 +346,25 @@ def subset(obs, mask):
     return {k: v[mask] for k, v in obs.items()}
 
 
+def defauts_mouvement(fix, head):
+    """Consigne de calibration non respectée : liste de textes courts (vide si tout va bien).
+
+    fix, head : écarts-types intra-cible moyens (yaw °, pitch °, distance cm) pendant les cibles
+    fixes et pendant la phase « tête en mouvement » (None si absente). Sans mouvement pendant la
+    phase 2, le gain des angles de l'œil et l'échelle de distance ne se distinguent pas : le modèle
+    amplifie alors les mouvements de tête (banc du 9/12 : 215 px/°)."""
+    defauts = []
+    if fix is not None and max(fix[0], fix[1]) > CAL_FIX_MAX_SD:
+        defauts.append("la tête a bougé pendant les points fixes")
+    if head is not None:
+        manque = [nom for nom, v, mini in (("gauche-droite", head[0], CAL_HEAD_MIN_SD_DEG),
+                                          ("haut-bas", head[1], CAL_HEAD_MIN_SD_DEG),
+                                          ("avant-arrière", head[2], CAL_HEAD_MIN_SD_CM)) if v < mini]
+        if manque:
+            defauts.append("la tête n'a pas assez bougé sur les derniers points (" + ", ".join(manque) + ")")
+    return defauts
+
+
 def group_weights(groups, kinds):
     w = np.zeros(len(groups))
     for g in np.unique(groups):
@@ -423,7 +448,10 @@ class Calibration3D:
             self._announce()
 
     def fit(self, cam):
-        """(HeadModel, GeoGazeModel, erreur train, erreur LOPO, erreur tête en mouvement) ou None."""
+        """(HeadModel, GeoGazeModel, erreur train, erreur LOPO, erreur tête en mouvement, mouvement) ou None.
+
+        mouvement : {"fix": ..., "head": ..., "distance": cm} ; fix / head = écarts-types intra-cible
+        moyens (yaw °, pitch °, distance cm) des deux phases (None si la phase est absente)."""
         fix_groups = {s[3] for s in self.samples if s[4] == "fix"}
         if len(fix_groups) < CAL_MIN_POINTS:
             return None
@@ -455,6 +483,14 @@ class Calibration3D:
         model = GeoGazeModel().fit(obs, targets, weights)
         err = np.abs(model.predict(obs) - targets)
         fix = kinds == "fix"
+
+        # mouvement de la tête à l'intérieur de chaque cible : la consigne a-t-elle été suivie ?
+        poses = np.array([(*euler_deg(r)[:2], o[2]) for r, o in zip(obs["R"], obs["O"])])
+
+        def mouvement(sel):
+            sds = [poses[groups == g].std(axis=0) for g in np.unique(groups[sel]) if (groups == g).sum() > 3]
+            return np.mean(sds, axis=0) if sds else None
+        bouge = {"fix": mouvement(fix), "head": mouvement(~fix), "distance": float(np.median(poses[:, 2]))}
         train = err[fix].mean(axis=0)
         head_err = err[~fix].mean(axis=0) if (~fix).any() else None
 
@@ -466,15 +502,17 @@ class Calibration3D:
             te = groups == g
             cv.append(np.abs(m.predict(subset(obs, te)) - targets[te]))
         cv = np.vstack(cv).mean(axis=0)
-        return head, model, train, cv, head_err
+        return head, model, train, cv, head_err, bouge
 
 
 # --- Tracker --------------------------------------------------------------------------------------
 class GazeTracker:
     """Webcam + MediaPipe + modèle géométrique 3D. Même interface que utils.GazeTracker.
 
-    Attributs : gaze, frame, frame_id, usable, status, cal, alive, qualite, calibration_file (voir
-    utils.GazeTracker), plus head_pose (yaw, pitch, roll, distance cm) et calibration_hint.
+    Attributs : gaze, frame, frame_id, now, usable, last_valid, t_capture, raw_hist, status, cal,
+    alive, qualite, calibration_file, message_calibration, calibration_a_refaire, erreur_calibration,
+    distance_calibration, taille_ecran, largeur_ecran_cm (voir utils.GazeTracker), plus head_pose
+    (yaw, pitch, roll, distance cm) et calibration_hint.
     """
 
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
@@ -504,6 +542,9 @@ class GazeTracker:
         self._blink_prec = None
         self.last_valid = None
         self.t_capture = None
+        self.message_calibration, self.calibration_a_refaire = None, False
+        self.erreur_calibration, self.distance_calibration = None, None
+        self.taille_ecran, self.largeur_ecran_cm = None, None
         self.frame, self.frame_id, self.now, self.usable = None, 0, time.monotonic(), False
         self.alive = True
         self.start_time = time.monotonic()
@@ -673,23 +714,39 @@ class GazeTracker:
         except (np.linalg.LinAlgError, ValueError) as e:
             print(f"Calibration : erreur d'ajustement ({e})")
             fitted = None
+        self.calibration_a_refaire = True
         if fitted is None:
             self.status = "Calibration echouee (trop peu de points) - recommence avec C"
+            self.message_calibration = "Calibration échouée (visage perdu, clignements ?).\nRecommence avec C."
             print(self.status)
         else:
-            self.head, self.model, train, cv, head_err = fitted
+            self.head, self.model, train, cv, head_err, bouge = fitted
             self.base_model = self.model
             self._clear_recal()
             self.offset = np.zeros(2)
             self.raw_hist.clear()
-            self.status = (f"CALIBRE 3D - erreur validee: x {cv[0] * 100:.1f}% y {cv[1] * 100:.1f}% "
-                           f"(train x {train[0] * 100:.1f}% y {train[1] * 100:.1f}%)")
+            dist = bouge["distance"]
+            self.erreur_calibration, self.distance_calibration = cv, dist
+
+            def txt(e):
+                return texte_erreur(e, self.taille_ecran, self.largeur_ecran_cm, dist)
+            erreur = txt(cv)
+            self.status = f"CALIBRE 3D - erreur validee: {erreur} (train {txt(train)})"
             if head_err is not None:
-                self.status += f" | tete en mouvement: x {head_err[0] * 100:.1f}% y {head_err[1] * 100:.1f}%"
+                self.status += f" | tete en mouvement: {txt(head_err)}"
+            defauts = defauts_mouvement(bouge["fix"], bouge["head"])
+            for nom, sd in (("fixe", bouge["fix"]), ("en mouvement", bouge["head"])):
+                if sd is not None:
+                    self.status += f" | tete {nom}: yaw {sd[0]:.1f} pitch {sd[1]:.1f} deg dist {sd[2]:.1f} cm"
+            if defauts:
+                self.status += " | ATTENTION : " + " ; ".join(defauts) + " - recommence (C)"
             p = self.model.p
             print(self.status + f" | cibles ignorees: {self.cal.skipped} | ajustement "
                   f"{time.monotonic() - t0:.1f}s | gain oeil x {1 + p[P_TH + 1]:.2f} y {1 + p[P_PH + 2]:.2f} "
                   f"| focale x{math.exp(p[P_KF]):.2f} | inclinaison ecran {math.degrees(p[P_TILT]):+.0f} deg")
+            self.message_calibration, self.calibration_a_refaire = message_fin_calibration(
+                erreur, cv, defauts, "Recommence (C) : tête immobile sur les premiers points, "
+                                     "puis bouge-la doucement sur les derniers.")
             if self.calibration_file is not None:
                 self._save_now(self.calibration_file)
         self._reset_filters()
@@ -747,6 +804,7 @@ class GazeTracker:
     def start_calibration(self):
         def cmd():
             self.cal = Calibration3D(head_phase=self.head_phase)
+            self.message_calibration, self.calibration_a_refaire = None, False
             print("Calibration : suis chaque point des yeux, tête naturelle et immobile.")
         self._cmds.put(cmd)
 
@@ -754,6 +812,7 @@ class GazeTracker:
         def cmd():
             self.cal = None
             self.status = "Calibration annulee"
+            self.message_calibration, self.calibration_a_refaire = "Calibration annulée", False
         self._cmds.put(cmd)
 
     def recenter(self):

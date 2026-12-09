@@ -77,6 +77,92 @@ def test_reset_efface_t_capture(faux_tracker, visage):
     assert t.t_capture is None
 
 
+# --- fin de calibration ----------------------------------------------------------------------------
+def modele_v1():
+    rng = np.random.default_rng(0)
+    return GazeModel(0.01).fit(rng.normal(size=(200, len(utils.FEATURE_NAMES))), rng.random((200, 2)))
+
+
+def fausse_calibration_v1(tete, cv=(0.026, 0.028)):
+    model = modele_v1()
+    return SimpleNamespace(fit=lambda: (model, np.array([0.02, 0.02]), np.array(cv), np.array(tete)),
+                           distance=lambda: 37.4, skipped=0), model
+
+
+def test_v1_tete_immobile_calibration_refusee(faux_tracker):
+    t = faux_tracker("v1")
+    t.cal, _ = fausse_calibration_v1([0.1, 0.2])       # banc 13h07 : tête strictement fixe
+    t._finish_calibration()
+    assert not t.calibrated and not t.calibrating
+    assert t.calibration_a_refaire
+    assert "refusée" in t.message_calibration and "refusee" in t.status
+
+
+def test_v1_refus_garde_la_calibration_precedente(faux_tracker):
+    t = faux_tracker("v1")
+    ancien = modele_v1()
+    t.model = ancien
+    t.cal, _ = fausse_calibration_v1([3.0, 0.3])       # pitch immobile : refusé aussi
+    t._finish_calibration()
+    assert t.model is ancien and t.calibration_a_refaire
+
+
+def test_v1_calibration_acceptee_erreur_en_px(faux_tracker):
+    t = faux_tracker("v1")
+    t.taille_ecran, t.largeur_ecran_cm = (3840, 2160), 29.4
+    t.cal, model = fausse_calibration_v1([2.7, 2.6])   # banc 13h11 : cercles avec le nez
+    t._finish_calibration()
+    assert t.model is model and not t.calibration_a_refaire
+    assert "100 px" in t.message_calibration and "°" in t.message_calibration
+    assert "%" not in t.status
+    assert t.distance_calibration == 37.4
+    assert CAL_HEAD_MIN_SD < 2.6
+
+
+def test_v1_erreur_elevee_conseille_de_recommencer(faux_tracker):
+    t = faux_tracker("v1")
+    t.cal, model = fausse_calibration_v1([2.7, 2.6], cv=(0.05, 0.15))
+    t._finish_calibration()
+    assert t.model is model and t.calibration_a_refaire and "erreur élevée" in t.message_calibration
+
+
+def test_annulation(faux_tracker):
+    t = faux_tracker("v1")
+    t.start_calibration()
+    t.cancel_calibration()
+    vider_commandes(t)
+    assert t.message_calibration == "Calibration annulée" and not t.calibration_a_refaire
+
+
+@pytest.mark.parametrize("fix, head, attendu", [
+    ((0.3, 0.4, 0.1), (4.0, 3.5, 1.2), []),                                  # consigne suivie
+    ((2.7, 2.6, 0.3), (4.0, 3.5, 1.2), ["la tête a bougé pendant les points fixes"]),   # 13h18
+    ((0.3, 0.4, 0.1), (0.2, 0.3, 0.1), ["gauche-droite, haut-bas, avant-arrière"]),     # 13h14
+    ((0.3, 0.4, 0.1), (4.0, 3.5, 0.2), ["avant-arrière"]),
+    ((0.3, 0.4, 0.1), None, []),                                             # pas de phase « tête »
+])
+def test_v2_defauts_mouvement(fix, head, attendu):
+    defauts = utils_v2.defauts_mouvement(fix, head)
+    assert len(defauts) == len(attendu)
+    for d, a in zip(defauts, attendu):
+        assert a in d
+
+
+def test_v2_fin_de_calibration_conseille_de_recommencer(faux_tracker):
+    t = faux_tracker("v2")
+    t.cam = utils_v2.Camera(640, 480)
+    rng = np.random.default_rng(1)
+    head = utils_v2.HeadModel(rng.normal(size=(len(utils_v2.RIGID_IDX), 3)), rng.normal(size=(2, 3)), t.cam)
+    model = utils_v2.GeoGazeModel(np.zeros(utils_v2.N_PARAMS))
+    bouge = {"fix": np.array([0.2, 0.3, 0.1]), "head": np.array([0.3, 0.2, 0.1]), "distance": 38.9}
+    err = np.array([0.02, 0.04])
+    t.cal = SimpleNamespace(fit=lambda cam: (head, model, err, err, err, bouge), skipped=0)
+    t._finish_calibration()
+    assert t.calibrated and t.calibration_a_refaire     # calibration gardée, mais à refaire
+    assert "pas assez bougé" in t.message_calibration and "ATTENTION" in t.status
+    assert t.distance_calibration == 38.9
+
+
 # --- webcam : exposition --------------------------------------------------------------------------
 def test_fixer_exposition():
     import cv2

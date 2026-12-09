@@ -49,7 +49,9 @@ CAL_SETTLE_S = 0.8               # temps laissé à l'œil pour atteindre la cib
 CAL_COLLECT_S = 2.0              # durée de collecte par cible : la tête bouge doucement pendant ce temps
 CAL_MIN_SAMPLES = 15             # échantillons minimum par cible pour la valider
 CAL_MIN_POINTS = 10              # cibles validées minimum pour accepter la calibration
-CAL_HEAD_MIN_SD = 0.8            # degrés : mouvement de tête minimal (écart-type intra-cible) pour que la tête soit « apprise »
+CAL_HEAD_MIN_SD = 0.8            # degrés : mouvement de tête minimal (écart-type intra-cible, sur le yaw ET le pitch)
+                                 # pour que la tête soit « apprise » ; en dessous la calibration est refusée
+CAL_ERREUR_MAX = 0.12            # erreur validée (fraction de fenêtre, par axe) au-delà de laquelle on conseille de recalibrer
 
 # Régularisation ridge (par échantillon, choisie par validation croisée « une cible laissée de côté »)
 RIDGE_LAMBDAS = (0.002, 0.01, 0.05, 0.2, 1.0)
@@ -221,6 +223,34 @@ class SortieRegard:
         return t, brut, filtre, donnee
 
 
+def texte_erreur(err, taille_px=None, largeur_cm=None, distance_cm=None):
+    """Erreur (x, y) en fraction de fenêtre -> texte. En pixels si la taille de la fenêtre est connue
+    (les % de chaque axe sont trompeurs : 5 % de la hauteur valent à peu près 2,6 % de la largeur),
+    plus en degrés si la largeur physique de la fenêtre (cm) et la distance œil-écran sont connues.
+    Sinon en % de chaque axe."""
+    err = np.asarray(err, dtype=float)
+    if taille_px is None:
+        return f"x {err[0] * 100:.1f}% y {err[1] * 100:.1f}%"
+    px = err * np.asarray(taille_px, dtype=float)
+    texte = f"x {px[0]:.0f} px y {px[1]:.0f} px"
+    if largeur_cm and distance_cm:
+        deg = np.degrees(np.arctan(px * largeur_cm / taille_px[0] / distance_cm))
+        texte += f" ({deg[0]:.1f}° {deg[1]:.1f}°)"
+    return texte
+
+
+def message_fin_calibration(erreur, cv, defauts, conseil):
+    """(message pour l'utilisateur, à refaire ?) après une calibration acceptée. `erreur` : erreur
+    validée en texte (texte_erreur), `defauts` : problèmes détectés (textes courts), `conseil` :
+    consigne pour recommencer."""
+    defauts = list(defauts)
+    if np.max(cv) > CAL_ERREUR_MAX:
+        defauts.append(f"erreur élevée ({erreur})")
+    if not defauts:
+        return f"Calibration terminée · erreur {erreur}", False
+    return "Calibration terminée, mais " + " ; ".join(defauts) + ".\n" + conseil, True
+
+
 def eye_features(lm, eye, w, h):
     """Position de l'iris dans le repère de l'œil, en unités de largeur d'œil.
 
@@ -265,6 +295,11 @@ def head_pose(result):
     elif pitch < -90:
         pitch += 180
     return yaw, pitch, roll
+
+
+def distance_cm(hs):
+    """Distance caméra approximative (cm) depuis hs (largeur apparente des yeux, fraction de l'image)."""
+    return EYE_OUTER_SPAN_CM / (2 * math.tan(math.radians(CAM_HFOV_DEG) / 2) * max(hs, 1e-3))
 
 
 def extract_features(result, w, h):
@@ -465,6 +500,12 @@ class Calibration:
         """Écart-type moyen (yaw, pitch) en degrés à l'intérieur d'une cible : la tête a-t-elle bougé ?"""
         sds = [f[:, 5:7].std(axis=0) for f in self.feats if len(f) > 3]
         return np.mean(sds, axis=0) if sds else np.zeros(2)
+
+    def distance(self):
+        """Distance caméra médiane (cm, approximative) pendant la calibration, ou None."""
+        if not self.feats:
+            return None
+        return distance_cm(float(np.median(np.vstack(self.feats)[:, 9])))
 
     def fit(self):
         """Retourne (modèle, erreur train x/y, erreur LOPO x/y, mouvement de tête) ou None si trop peu de cibles."""
@@ -693,6 +734,12 @@ class GazeTracker:
       cal      : Calibration en cours ou None
       alive    : False si la caméra a cessé de répondre
       qualite  : None si le suivi va bien, sinon un texte court (« Visage perdu », « Lumière faible »...)
+      message_calibration : message pour l'utilisateur à la fin de la dernière calibration (ou None) ;
+                            calibration_a_refaire : True si ce message conseille de recommencer
+                            (calibration refusée, échouée ou douteuse)
+      erreur_calibration  : erreur validée (x, y) en fraction de fenêtre, distance_calibration en cm
+      taille_ecran, largeur_ecran_cm : à renseigner par l'interface (taille de la fenêtre en px, et
+                            sa largeur physique en cm) pour exprimer l'erreur en px et en degrés
 
     calibration_file : si donné, la calibration y est sauvegardée après chaque calibration réussie
     et le fichier est effacé par reset() ; load_calibration(chemin) la relit (au lancement).
@@ -730,6 +777,9 @@ class GazeTracker:
         self._blink_prec = None  # score de clignement de l'image précédente (None : pas de visage)
         self.last_valid = None   # instant de la dernière mesure de regard exploitable
         self.t_capture = None    # instant de capture de l'image dont vient self.gaze
+        self.message_calibration, self.calibration_a_refaire = None, False
+        self.erreur_calibration, self.distance_calibration = None, None
+        self.taille_ecran, self.largeur_ecran_cm = None, None
         self.head_pose = None    # (yaw, pitch, roll, distance cm approximative) ou None
         self.qualite, self._qualite = None, Qualite()
         self.frame, self.frame_id, self.now, self.usable = None, 0, time.monotonic(), False
@@ -812,8 +862,7 @@ class GazeTracker:
             if out is not None:
                 feats, blink = out
                 # distance approximative : largeur apparente des yeux (hs, fraction de l'image), focale supposée
-                dist = EYE_OUTER_SPAN_CM / (2 * math.tan(math.radians(CAM_HFOV_DEG) / 2) * max(feats[9], 1e-3))
-                self.head_pose = (float(feats[5]), float(feats[6]), 0.0, float(dist))
+                self.head_pose = (float(feats[5]), float(feats[6]), 0.0, distance_cm(feats[9]))
                 if self.annotate:
                     lines = [f"FPS {self.fps:.0f} | lum {lum:.0f}", f"blink {blink:.2f} (seuil {self.blink_threshold})",
                              f"yaw {feats[5]:+.0f} pitch {feats[6]:+.0f}",
@@ -861,25 +910,42 @@ class GazeTracker:
         return True
 
     def _finish_calibration(self):
+        """Fin de la calibration : modèle installé, ou refusé (la calibration précédente reste alors
+        active, comme après un échec)."""
         fitted = self.cal.fit()
+        self.calibration_a_refaire = True
         if fitted is None:
             self.status = "Calibration echouee (trop peu de points) - recommence avec C"
+            self.message_calibration = "Calibration échouée (visage perdu, clignements ?).\nRecommence avec C."
             print(self.status)
         else:
-            self.model, train, cv, head = fitted
-            self._clear_recal()
-            self.offset = np.zeros(2)
-            self.raw_hist.clear()
-            self.status = (f"CALIBRE - erreur validee: x {cv[0] * 100:.1f}% y {cv[1] * 100:.1f}% "
-                           f"(train x {train[0] * 100:.1f}% y {train[1] * 100:.1f}%) "
-                           f"| lambda {self.model.lam} | tete: yaw {head[0]:.1f} pitch {head[1]:.1f} deg")
-            print(self.status + f" | cibles ignorees: {self.cal.skipped}")
-            if head.max() < CAL_HEAD_MIN_SD:
-                print("Attention : la tete a quasiment pas bouge pendant la calibration, la tolerance aux "
-                      "mouvements de tete sera faible. Recommence (C) en bougeant doucement la tete.")
-            if cv.max() > 0.12:
-                print("Attention : erreur validee elevee (> 12 %) - verifie l'eclairage, ta position, et recalibre (C).")
-            self._save_calibration()
+            model, train, cv, head = fitted
+            dist = self.cal.distance()
+            erreur = texte_erreur(cv, self.taille_ecran, self.largeur_ecran_cm, dist)
+            if head.min() < CAL_HEAD_MIN_SD:
+                # Tête immobile : les coefficients « tête » de la régression sont appris sans données et
+                # extrapolent n'importe comment dès que la pose change (banc du 9/12 : 524 px d'erreur,
+                # alors que l'erreur validée était l'une des meilleures). On refuse.
+                self.status = (f"Calibration refusee : la tete n'a pas assez bouge (yaw {head[0]:.1f} pitch "
+                               f"{head[1]:.1f} deg, minimum {CAL_HEAD_MIN_SD} sur chaque axe) - erreur validee "
+                               f"{erreur} | recommence (C) en bougeant doucement la tete")
+                self.message_calibration = ("Calibration refusée : la tête n'a pas assez bougé.\n"
+                                            "Recommence (C) en faisant de petits cercles avec le nez, "
+                                            "les yeux sur le point.")
+                print(self.status)
+            else:
+                self.model = model
+                self._clear_recal()
+                self.offset = np.zeros(2)
+                self.raw_hist.clear()
+                self.erreur_calibration, self.distance_calibration = cv, dist
+                self.status = (f"CALIBRE - erreur validee: {erreur} "
+                               f"(train {texte_erreur(train, self.taille_ecran, self.largeur_ecran_cm, dist)}) "
+                               f"| lambda {self.model.lam} | tete: yaw {head[0]:.1f} pitch {head[1]:.1f} deg")
+                print(self.status + f" | cibles ignorees: {self.cal.skipped}")
+                self.message_calibration, self.calibration_a_refaire = message_fin_calibration(
+                    erreur, cv, [], "Vérifie l'éclairage et ta position, puis recommence (C).")
+                self._save_calibration()
         self._reset_filters()
         self.last_valid = None
         self.cal = None
@@ -924,6 +990,7 @@ class GazeTracker:
     def start_calibration(self):
         def cmd():
             self.cal = Calibration()
+            self.message_calibration, self.calibration_a_refaire = None, False
             print("Calibration : fixe chaque point des yeux et bouge DOUCEMENT la tete (petits cercles) pendant ce temps.")
         self._cmds.put(cmd)
 
@@ -931,6 +998,7 @@ class GazeTracker:
         def cmd():
             self.cal = None
             self.status = "Calibration annulee"
+            self.message_calibration, self.calibration_a_refaire = "Calibration annulée", False
         self._cmds.put(cmd)
 
     def recenter(self):

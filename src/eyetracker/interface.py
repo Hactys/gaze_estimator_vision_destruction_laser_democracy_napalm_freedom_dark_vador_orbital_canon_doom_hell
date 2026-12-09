@@ -374,15 +374,21 @@ class Rendu:
         if self.animations and self.page_affichee is not None:
             self.anim = (self.page_affichee, direction, time.monotonic())
 
-    def message(self, texte):
-        img = self.texte(texte, self.petit * 1.25, self.t["texte"])
-        pad = img.get_height() // 2
-        surf = pygame.Surface((img.get_width() + 4 * pad, img.get_height() + 2 * pad), pygame.SRCALPHA)
-        pygame.draw.rect(surf, (*self.t["carte"], 245), surf.get_rect(), border_radius=surf.get_height() // 2)
-        pygame.draw.rect(surf, self.accent, surf.get_rect(), 2, border_radius=surf.get_height() // 2)
-        surf.blit(img, (2 * pad, pad))
+    def message(self, texte, duree=None):
+        """Message temporaire en bas de l'écran. Une ligne par « \n » ; duree en secondes
+        (défaut : reglages.duree_message)."""
+        imgs = [self.texte(ligne, self.petit * 1.25, self.t["texte"]) for ligne in texte.split("\n")]
+        h_ligne = imgs[0].get_height()
+        pad = h_ligne // 2
+        larg = max(img.get_width() for img in imgs)
+        surf = pygame.Surface((larg + 4 * pad, h_ligne * len(imgs) + 2 * pad), pygame.SRCALPHA)
+        rayon = min(surf.get_height() // 2, h_ligne)
+        pygame.draw.rect(surf, (*self.t["carte"], 245), surf.get_rect(), border_radius=rayon)
+        pygame.draw.rect(surf, self.accent, surf.get_rect(), 2, border_radius=rayon)
+        for k, img in enumerate(imgs):
+            surf.blit(img, img.get_rect(midtop=(surf.get_width() // 2, pad + k * h_ligne)))
         rect = surf.get_rect(midbottom=(self.d.w // 2, self.d.h - self.d.marge * 3))
-        self.toast = (surf, rect, time.monotonic())
+        self.toast = (surf, rect, time.monotonic(), self.cfg.reglages.duree_message if duree is None else duree)
 
     def dessiner(self, menu, page, npages, boutons, fil, statut, survol, progression, curseur, regard_ok,
                  pop=None, couleur_anneau=None, camera=None, qualite=None):
@@ -439,12 +445,12 @@ class Rendu:
             rects.append(self._camera(*camera))
 
         if self.toast is not None:
-            surf, rect, t0 = self.toast
+            surf, rect, t0, duree = self.toast
             age = now - t0
-            if age > self.cfg.reglages.duree_message:
+            if age > duree:
                 self.toast = None
             else:
-                reste = self.cfg.reglages.duree_message - age
+                reste = duree - age
                 surf.set_alpha(int(255 * min(1.0, reste / 0.3, age / 0.12)))
                 rects.append(ecran.blit(surf, rect))
 

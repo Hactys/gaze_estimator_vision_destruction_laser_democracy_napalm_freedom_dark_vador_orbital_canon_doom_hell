@@ -26,6 +26,7 @@ from .interface import DROITE, GAUCHE, MORTE, Rendu
 # clignement non détecté ou un passage dans la marge entre deux cases dure ~0,1 s (banc du 9/12 :
 # un pic de 0,1 s a annulé 1,9 s de fixation) ; une vraie saccade vers une autre case, elle, dure.
 GRACE_SORTIE = 0.2
+DUREE_CONSEIL_S = 8.0   # durée d'affichage d'un message de fin de calibration qui conseille de recommencer
 
 
 class Navigation:
@@ -200,6 +201,16 @@ def afficher_consigne(rendu, consigne):
     pygame.display.update(zone)
 
 
+def message_fin_calibration(rendu, tracker):
+    """Message affiché à la fin d'une calibration : résultat (erreur en px), refus ou conseil de
+    recommencer. Un conseil reste affiché plus longtemps (DUREE_CONSEIL_S)."""
+    texte = getattr(tracker, "message_calibration", None)
+    if not texte:
+        texte = "Calibration terminée" if tracker.calibrated else "Calibration annulée"
+    a_refaire = getattr(tracker, "calibration_a_refaire", False)
+    rendu.message(texte, duree=DUREE_CONSEIL_S if a_refaire else None)
+
+
 def fichier_calibration(av, v2):
     """Fichier de sauvegarde automatique de la calibration (un par version de tracker), ou None."""
     return DOSSIER_CALIBRATION / f"calibration_{'v2' if v2 else 'v1'}.npz" if av.sauvegarder_calibration else None
@@ -307,6 +318,8 @@ def main():
         while tracker.alive:
             dt = horloge.tick(cfg.avance.images_par_seconde) / 1000
             now = time.monotonic()
+            if hasattr(tracker, "taille_ecran"):  # erreur de calibration affichée en pixels
+                tracker.taille_ecran = ecran.get_size()
 
             # --- évènements clavier / fenêtre ---
             quitter = False
@@ -397,7 +410,7 @@ def main():
                 continue
             if etait_en_calibration:
                 etait_en_calibration = False
-                rendu.message("Calibration terminée" if tracker.calibrated else "Calibration annulée")
+                message_fin_calibration(rendu, tracker)
 
             # --- regard -> cible ---
             w, h = ecran.get_size()

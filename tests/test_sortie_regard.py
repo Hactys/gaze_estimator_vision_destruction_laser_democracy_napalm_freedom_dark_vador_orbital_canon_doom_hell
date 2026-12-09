@@ -5,7 +5,8 @@ import pytest
 pytest.importorskip("mediapipe")
 import numpy as np  # noqa: E402
 
-from eyetracker.utils import BLINK_MONTEE, COUPURE_RESET_S, SortieRegard, debut_clignement  # noqa: E402
+from eyetracker.utils import (BLINK_MONTEE, COUPURE_RESET_S, SortieRegard, debut_clignement,  # noqa: E402
+                              message_fin_calibration, texte_erreur)
 
 DT = 0.04  # 25 images/s
 
@@ -103,3 +104,20 @@ def test_reset_jette_l_image_en_attente():
     sortie.update(DT, (0.5, 0.5))
     sortie.reset()
     assert sortie.update(2 * DT, (0.5, 0.5)) is None
+
+
+def test_texte_erreur():
+    assert texte_erreur((0.026, 0.049)) == "x 2.6% y 4.9%"
+    # passation du banc : 2,6 % / 4,9 % d'un écran 3840 x 2160 valent ~100 / 106 px
+    assert texte_erreur((0.026, 0.049), (3840, 2160)) == "x 100 px y 106 px"
+    avec_deg = texte_erreur((0.026, 0.049), (3840, 2160), largeur_cm=29.4, distance_cm=37.4)
+    assert avec_deg.startswith("x 100 px y 106 px (1.2° 1.2°)")
+
+
+def test_message_fin_calibration():
+    msg, refaire = message_fin_calibration("x 100 px y 106 px", (0.03, 0.05), [], "Recommence.")
+    assert not refaire and "100 px" in msg
+    msg, refaire = message_fin_calibration("x 9.0% y 15.0%", (0.09, 0.15), [], "Recommence.")
+    assert refaire and "erreur élevée" in msg and msg.endswith("Recommence.")
+    msg, refaire = message_fin_calibration("e", (0.01, 0.01), ["la tête a bougé"], "Recommence.")
+    assert refaire and "la tête a bougé" in msg

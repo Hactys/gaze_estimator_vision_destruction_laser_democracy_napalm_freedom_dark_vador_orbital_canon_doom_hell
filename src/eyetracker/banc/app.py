@@ -122,6 +122,9 @@ def params_recalibration(cfg):
     return {k: v for k, v in vars(cfg.avance).items() if k.startswith("recalibration")}
 
 
+INFOS_CALIBRATION = ("message_calibration", "calibration_a_refaire", "erreur_calibration", "distance_calibration")
+
+
 # --- Passation ----------------------------------------------------------------------------------
 class Arret(Exception):
     """Échap pendant la passation (les mesures déjà faites sont gardées)."""
@@ -260,11 +263,21 @@ class Passation:
                         raise Arret("calibration annulée")
                 self.rendu.dessiner_calibration(tr.calibration_state())
                 afficher_consigne(self.rendu, getattr(tr, "calibration_hint", None))
+            infos = {k: getattr(tr, k) for k in INFOS_CALIBRATION if getattr(tr, k, None) is not None}
+            self.session.update(analyse.sans_prives(infos))
+            message = getattr(tr, "message_calibration", None)
             if tr.calibrated:
+                if getattr(tr, "calibration_a_refaire", False) and message:
+                    k = self.attendre(message.split("\n"), "Calibration terminée",
+                                      "C : recommencer   ·   Espace : continuer   ·   Échap : quitter",
+                                      touches=(pygame.K_SPACE, pygame.K_c))
+                    if k == pygame.K_c:
+                        continue
                 return tr.status
-            self.attendre(["La calibration a échoué (visage perdu, trop de clignements ?).",
-                               "Vérifie l'éclairage et ta position, puis recommence."],
-                              "Calibration échouée", "C : recommencer   ·   Échap : quitter", touches=(pygame.K_c,))
+            lignes = message.split("\n") if message else [
+                "La calibration a échoué (visage perdu, trop de clignements ?).",
+                "Vérifie l'éclairage et ta position, puis recommence."]
+            self.attendre(lignes, "Calibration échouée", "C : recommencer   ·   Échap : quitter", touches=(pygame.K_c,))
 
     def _guide(self, x, y):
         """Repère « nez » de la phase tête : anneau creux, à viser avec le nez (pas avec les yeux)."""
@@ -380,6 +393,10 @@ def passation(args):
         largeur_cm *= w / ecran_ref[0]
 
     tracker, nom = _creer_tracker(args, cfg)
+    if hasattr(tracker, "taille_ecran"):   # erreur de calibration affichée en px / degrés
+        tracker.taille_ecran = (w, h)
+    if hasattr(tracker, "largeur_ecran_cm"):
+        tracker.largeur_ecran_cm = largeur_cm
     if not args.souris:
         pygame.mouse.set_visible(False)
     params_disp = protocole.params_disposition(cfg.ecran)

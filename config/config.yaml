@@ -17,7 +17,7 @@ ecran:
   plein_ecran: oui
   taille_fenetre: [1280, 720]    # largeur, hauteur (si pas en plein écran)
   grille: 2x2                    # lignes x colonnes de boutons centraux : 2x2 ou 2x3
-  largeur_bandes: 12             # largeur de chaque bande latérale, en % de la largeur de l'écran
+  largeur_bandes: 12               # largeur de chaque bande latérale, en % de la largeur de l'écran
   zone_morte:                    # zone centrale où le regard ne déclenche rien
     largeur: 30                  # en % de la largeur de l'écran
     hauteur: 40                  # en % de la hauteur de l'écran
@@ -136,7 +136,7 @@ telegram:
 menus:
   principal:
     - texte: Copier
-      action: http_get 
+      action: touches CTRL+C 
     - texte: Coller
       action: touches CTRL+V
     - texte: Parler

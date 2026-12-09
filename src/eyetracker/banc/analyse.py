@@ -665,6 +665,7 @@ def analyser(session, lignes):
     u = Unites(w, h, session["ecran"].get("largeur_cm"), distance)
 
     r = dict(tracker=session.get("tracker"), date=session.get("date"), interrompu=session.get("interrompu", False),
+             graine=session.get("graine"),
              unites=dict(px_par_cm=u.px_par_cm, distance_cm=distance, source_distance=source if distance else None,
                          largeur_cm=session["ecran"].get("largeur_cm"),
                          source_ecran=session["ecran"].get("source_largeur")))

@@ -289,14 +289,17 @@ def _html(r, u, session, figs):
         ["Filtre One Euro", f"min_cutoff {filt.get('min_cutoff')} Hz, beta {filt.get('beta')}"],
         ["Durée de fixation (clic)", f"{session.get('duree_clic')} s"],
         ["Grille de l'interface", "x".join(map(str, session["disposition"]["grille"]))],
+        ["Graine (ordre et rythme des cibles)", _esc(session.get("graine")) if session.get("graine") is not None
+                                                else "aucune : ordre fixe (ancienne passation)"],
     ]))
 
     # 3. Exactitude
     if "exactitude_moyenne" in fx:
         o.append("<h2>3. Exactitude spatiale (fixations)</h2>")
         o.append(f"<p>{fx['n_exploitables']} fixations exploitables sur {fx['n_essais']}. Chaque cible est fixée "
-                 f"{protocole.FIX_ETABLISSEMENT + protocole.FIX_MESURE:.1f} s ; les {protocole.FIX_ETABLISSEMENT:.1f} "
-                 "premières secondes (saccade, convergence du filtre) sont exclues.</p>")
+                 f"{protocole.FIX_ETABLISSEMENT + protocole.FIX_MESURE[0]:.1f} à "
+                 f"{protocole.FIX_ETABLISSEMENT + protocole.FIX_MESURE[1]:.1f} s (durée tirée au hasard) ; "
+                 f"les {protocole.FIX_ETABLISSEMENT:.1f} premières secondes (saccade, convergence du filtre) sont exclues.</p>")
         ic = fx["exactitude_ic95"]
         o.append(_table(["Indicateur", "Valeur"], [
             ["Exactitude moyenne", f"{T(fx['exactitude_moyenne'])} (IC95 % : {ic[0]:.0f}–{ic[1]:.0f} px)"],

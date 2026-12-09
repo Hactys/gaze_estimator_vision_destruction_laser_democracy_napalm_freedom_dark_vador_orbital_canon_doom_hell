@@ -320,13 +320,14 @@ def passation(args):
     if not args.souris:
         pygame.mouse.set_visible(False)
     params_disp = protocole.params_disposition(cfg.ecran)
-    phases = protocole.construire(w, h, params_disp, cfg.reglages.duree_clic)
+    graine = protocole.nouvelle_graine() if args.graine is None else args.graine
+    phases = protocole.construire(w, h, params_disp, cfg.reglages.duree_clic, graine=graine)
     date = datetime.now()
     session = protocole.nouvelle_session(
         phases, w, h, params_disp, cfg.reglages.duree_clic, cfg.avance.delai_perte_regard, nom,
         largeur_cm=largeur_cm, source_largeur=source if largeur_cm else None, distance_cm=args.distance_cm,
         filtres=dict(min_cutoff=cfg.avance.filtre_stabilite, beta=cfg.avance.filtre_reactivite),
-        date=date.strftime("%Y-%m-%d %H:%M"))
+        date=date.strftime("%Y-%m-%d %H:%M"), graine=graine)
     dossier = Path(args.sortie) / f"{date.strftime('%Y-%m-%d_%Hh%M')}_{nom}"
 
     p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto)
@@ -397,6 +398,7 @@ def main(argv=None):
     ap.add_argument("--sans-ouvrir", action="store_true", help="ne pas ouvrir le rapport dans le navigateur")
     ap.add_argument("--analyser", metavar="DOSSIER", help="refaire l'analyse d'une passation enregistrée")
     ap.add_argument("--comparer", nargs="+", metavar="DOSSIER", help="comparer plusieurs passations")
+    ap.add_argument("--graine", type=int, help="graine de l'ordre et du rythme des cibles (défaut : au hasard)")
     ap.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 

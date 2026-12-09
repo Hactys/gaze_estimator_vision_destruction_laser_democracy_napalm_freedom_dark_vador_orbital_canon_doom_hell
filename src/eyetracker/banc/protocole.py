@@ -20,11 +20,12 @@ import random
 from dataclasses import asdict, dataclass, field
 from types import SimpleNamespace
 
-GRAINE = 2026                  # ordre des cibles identique d'une passation à l'autre (comparaisons v1 / v2)
-
 # --- Fixations ----------------------------------------------------------------------------------
-FIX_ETABLISSEMENT = 1.1        # s : saccade + convergence du filtre, exclus de l'exactitude / stabilité
-FIX_MESURE = 1.5               # s : fenêtre de mesure
+# Les passations réelles montrent un regard stabilisé ≈ 0,5–0,8 s après le saut (latence saccadique
+# + convergence du filtre) : 0,9 s d'exclusion suffit. La fenêtre de mesure a une durée tirée au
+# hasard (rythme légèrement variable : l'œil ne peut pas anticiper le saut suivant).
+FIX_ETABLISSEMENT = 0.9        # s : saccade + convergence du filtre, exclus de l'exactitude / stabilité
+FIX_MESURE = (1.0, 1.4)        # s : fenêtre de mesure, tirée uniformément dans cet intervalle
 # 3x3 + 4 points intermédiaires, volontairement différents de la grille de calibration
 # (0.05 / 0.35 / 0.65 / 0.95) : on mesure la généralisation, pas l'ajustement.
 FIX_POSITIONS = ([(x, y) for y in (0.12, 0.5, 0.88) for x in (0.12, 0.5, 0.88)]
@@ -35,6 +36,7 @@ CENTRE = (0.5, 0.5)
 POURSUITE_DEPART = 1.0         # s : la cible reste immobile le temps que l'œil la rejoigne
 POURSUITE_EXCLUSION = 0.6      # s après le départ : amorce de la poursuite oculaire, exclue
 # amplitudes en fraction de la hauteur pour y, de la largeur pour x (le cercle est corrigé du rapport w/h)
+# (le sens de parcours est tiré au hasard à chaque passation)
 POURSUITES = [
     dict(nom="lente (Lissajous)", amplitude=(0.35, 0.30), freq=(0.1, 0.2), phase=(0.0, 0.0), duree=10.0),
     dict(nom="rapide (cercle)", amplitude=(None, 0.28), freq=(0.4, 0.4), phase=(math.pi / 2, 0.0), duree=6.0),
@@ -133,11 +135,17 @@ def _melanger_sans_repetition(liste, rng, cle=lambda e: e):
     return liste
 
 
-def construire(w, h, params_disp, duree_clic, graine=GRAINE):
-    """Liste des phases du protocole pour une fenêtre de w x h pixels."""
-    rng = random.Random(graine)
+def nouvelle_graine():
+    """Graine aléatoire d'une passation (enregistrée dans session.json pour pouvoir la rejouer)."""
+    return random.SystemRandom().randrange(2 ** 31)
 
-    # 1. fixations : centre, 6 cibles, centre, 6 cibles, centre
+
+def construire(w, h, params_disp, duree_clic, graine=None):
+    """Liste des phases du protocole pour une fenêtre de w x h pixels.
+    graine : ordre et rythme des cibles (None : tirée au hasard ; voir nouvelle_graine)."""
+    rng = random.Random(nouvelle_graine() if graine is None else graine)
+
+    # 1. fixations : centre, 6 cibles, centre, 6 cibles, centre (dérive : début / milieu / fin)
     autres = [p for p in FIX_POSITIONS if p != CENTRE]
     rng.shuffle(autres)
     ordre = [CENTRE] + autres[:6] + [CENTRE] + autres[6:] + [CENTRE]
@@ -145,10 +153,10 @@ def construire(w, h, params_disp, duree_clic, graine=GRAINE):
         "Un point va apparaître à différents endroits de l'écran.",
         "Regarde-le dès qu'il apparaît et garde les yeux dessus jusqu'à ce qu'il se déplace.",
         "Garde la tête à peu près immobile."])
-    fix.essais = [Essai("fixation", i, FIX_ETABLISSEMENT + FIX_MESURE, cible=p, exclusion=FIX_ETABLISSEMENT)
-                  for i, p in enumerate(ordre)]
+    fix.essais = [Essai("fixation", i, round(FIX_ETABLISSEMENT + rng.uniform(*FIX_MESURE), 3), cible=p,
+                        exclusion=FIX_ETABLISSEMENT) for i, p in enumerate(ordre)]
 
-    # 2. poursuite
+    # 2. poursuite (sens de parcours aléatoire)
     pou = Phase("poursuite", "Poursuite", [
         "Le point va se déplacer : suis-le des yeux le plus fidèlement possible.",
         "Il reste d'abord immobile une seconde, puis démarre lentement, puis plus vite.",
@@ -157,6 +165,7 @@ def construire(w, h, params_disp, duree_clic, graine=GRAINE):
         ax, ay = p["amplitude"]
         if ax is None:  # cercle : même rayon en pixels sur les deux axes
             ax = ay * h / w
+        ax *= rng.choice((-1, 1))
         tr = dict(nom=p["nom"], centre=CENTRE, amplitude=(ax, ay), freq=p["freq"], phase=p["phase"],
                   depart=POURSUITE_DEPART)
         pou.essais.append(Essai("poursuite", i, POURSUITE_DEPART + p["duree"], trajectoire=tr,
@@ -232,10 +241,10 @@ class Unites:
 
 
 def nouvelle_session(phases, w, h, params_disp, duree_clic, delai_perte_regard, tracker, largeur_cm=None,
-                     source_largeur=None, distance_cm=None, filtres=None, date=None):
+                     source_largeur=None, distance_cm=None, filtres=None, date=None, graine=None):
     """Description d'une passation (enregistrée dans session.json, relue par l'analyse)."""
-    return dict(version=1, tracker=tracker, date=date, ecran=dict(w=w, h=h, largeur_cm=largeur_cm,
-                                                                  source_largeur=source_largeur),
+    return dict(version=1, tracker=tracker, date=date, graine=graine,
+                ecran=dict(w=w, h=h, largeur_cm=largeur_cm, source_largeur=source_largeur),
                 distance_cm=distance_cm, disposition=params_disp, duree_clic=duree_clic,
                 delai_perte_regard=delai_perte_regard, filtres=filtres or {}, calibration=None, interrompu=False,
                 phases=[dict(nom=p.nom, titre=p.titre, consigne=p.consigne, essais=[e.vers_dict() for e in p.essais])

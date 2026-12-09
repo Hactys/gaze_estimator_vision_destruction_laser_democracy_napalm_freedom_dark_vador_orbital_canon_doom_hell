@@ -13,8 +13,8 @@ W, H = 1920, 1080
 DISP = {"grille": [2, 2], "largeur_bandes": 12, "zone_morte": {"largeur": 30, "hauteur": 40, "aplatissement_haut": 0}}
 
 
-def phases():
-    return protocole.construire(W, H, DISP, 2.0)
+def phases(graine=1):
+    return protocole.construire(W, H, DISP, 2.0, graine=graine)
 
 
 # --- protocole ----------------------------------------------------------------------------------
@@ -40,8 +40,15 @@ def test_selection_vise_les_vraies_cases_sans_repetition():
     assert all(a != b for a, b in zip(zones, zones[1:]))
 
 
-def test_ordre_reproductible():
-    assert [e.cible for e in phases()[0].essais] == [e.cible for e in phases()[0].essais]
+def test_ordre_et_rythme_tires_au_hasard_mais_reproductibles():
+    assert [e.cible for e in phases(3)[0].essais] == [e.cible for e in phases(3)[0].essais]
+    ordres = {tuple(e.cible for e in phases(g)[0].essais) for g in range(5)}
+    assert len(ordres) > 1
+    durees = [e.duree for e in phases()[0].essais]
+    assert len(set(durees)) > 5 and all(e.exclusion == protocole.FIX_ETABLISSEMENT for e in phases()[0].essais)
+    # graine tirée au hasard par défaut, enregistrée dans la session
+    session = protocole.nouvelle_session(phases(7), W, H, DISP, 2.0, 0.5, "x", graine=7)
+    assert session["graine"] == 7
 
 
 def test_trajectoire_immobile_puis_mouvement():

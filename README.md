@@ -29,6 +29,25 @@ eyetracker --souris             # la souris remplace le regard (test sans camér
 Touches : C = calibrer · Espace = recentrer · R = reset · F = plein écran · D = image caméra ·
 Échap = quitter.
 
+### Banc de mesure (précision, réactivité, fiabilité)
+
+```bash
+pip install -e ".[banc]"              # matplotlib, pour les figures du rapport
+eyetracker-banc                       # tracker v1 ; --v2 pour le tracker v2
+eyetracker-banc --ecran-cm 34.5 --distance-cm 60   # pour avoir les résultats en cm et en degrés
+eyetracker-banc --comparer resultats_banc/<passation v1> resultats_banc/<passation v2>
+eyetracker-banc --analyser resultats_banc/<passation>  # refaire l'analyse / le rapport
+eyetracker-banc --simulation          # démonstration sans caméra (tracker simulé aux défauts connus)
+```
+
+Moins de 3 minutes calibration comprise : 15 fixations (exactitude, stabilité, dérive, réponse aux sauts
+de cible), 2 poursuites (retard, gain), 10 s de mouvements de tête (robustesse) et 10 clics par fixation
+sur les vraies cases de l'interface (rejoués avec la logique de sélection de l'application). Le rapport
+HTML (`resultats_banc/<date>_<tracker>/rapport.html`) donne un verdict par critère, la taille de cible
+fiable, la grille la plus fine utilisable, la part de l'erreur corrigeable par recentrage ou
+recalibration, et les intervalles de confiance. La largeur de l'écran est lue dans l'EDID quand c'est
+possible ; la distance est estimée par le tracker si `--distance-cm` n'est pas donné.
+
 ## Tests
 
 ```bash
@@ -45,6 +64,7 @@ pytest
 │   ├── interface.py     disposition de l'écran et rendu pygame
 │   ├── config.py        lecture et validation de la configuration
 │   ├── actions.py       registre et exécution des actions
+│   ├── banc/            banc de mesure (eyetracker-banc) : protocole, analyse, rapport
 │   └── chemins.py       emplacements de config/ et models/
 ├── config/              configuration par défaut (config.yaml) et exemples TOML / JSON
 ├── models/              modèle MediaPipe et voix Piper (models/voix/)

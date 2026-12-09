@@ -162,19 +162,19 @@ menus:
     - texte: J'ai soif
       action: 
       - parler "J'ai soif"
-      - telegram "J'ai soif"
+      # - telegram "J'ai soif"
     - texte: J'ai faim
       action: 
       - parler "J'ai faim"
-      - telegram "J'ai faim"
+      # - telegram "J'ai faim"
     - texte: Merci
       action: 
       - parler "Merci beaucoup"
-      - telegram "Merci beaucoup"
+      # - telegram "Merci beaucoup"
     - texte: Appeler à l'aide
       action:
         - parler "J'ai besoin d'aide"
-        - telegram "J'ai besoin d'aide" tous
+        # - telegram "J'ai besoin d'aide" tous
       couleur: rouge
 
   Raccourcis:

@@ -24,6 +24,7 @@ dev = ["pytest"]
 
 [project.scripts]
 eyetracker = "eyetracker.main:main"
+eyetracker-editeur = "eyetracker.editeur:main"
 eyetracker-banc = "eyetracker.banc.app:main"
 
 [tool.setuptools.packages.find]

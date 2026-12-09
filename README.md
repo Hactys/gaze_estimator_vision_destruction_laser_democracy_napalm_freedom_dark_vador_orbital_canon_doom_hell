@@ -26,6 +26,24 @@ eyetracker --souris             # la souris remplace le regard (test sans camér
 
 `python -m eyetracker` est équivalent.
 
+### Éditeur de configuration
+
+```bash
+eyetracker-editeur              # édite config/config.yaml (créé à partir d'un exemple s'il manque)
+eyetracker-editeur mon_layout.toml
+```
+
+Interface pygame pour régler l'écran, le comportement et les menus sans toucher au YAML :
+validation en direct avec les règles de l'application, aperçu fidèle de chaque page de menu,
+modèles d'actions, renommage des menus (les actions `ouvrir` suivent). L'enregistrement écrit un
+fichier YAML commenté (ou TOML / JSON selon l'extension) et garde la version précédente dans
+`<fichier>.bak` ; l'application, si elle tourne, le recharge aussitôt. Raccourcis : Ctrl+S,
+Ctrl+Maj+S, Ctrl+O, Ctrl+N, Tab, Ctrl+ / Ctrl- / Ctrl+0 (zoom).
+
+Sur un écran à haute densité (4K), la taille de l'interface suit `GDK_SCALE` / `QT_SCALE_FACTOR`,
+ou à défaut la définition de l'écran ; on peut la forcer avec `--echelle 1.5` ou la variable
+`EYETRACKER_ECHELLE`.
+
 Touches : C = calibrer · Espace = recentrer · R = reset · F = plein écran · D = image caméra ·
 Échap = quitter.
 
@@ -63,6 +81,8 @@ pytest
 │   ├── utils_v2.py      tracker v2 (modèle géométrique 3D)
 │   ├── interface.py     disposition de l'écran et rendu pygame
 │   ├── config.py        lecture et validation de la configuration
+│   ├── editeur.py       éditeur graphique de la configuration (eyetracker-editeur)
+│   ├── editeur_modele.py  données de l'éditeur et écriture YAML / TOML / JSON
 │   ├── actions.py       registre et exécution des actions
 │   ├── banc/            banc de mesure (eyetracker-banc) : protocole, analyse, rapport
 │   └── chemins.py       emplacements de config/ et models/

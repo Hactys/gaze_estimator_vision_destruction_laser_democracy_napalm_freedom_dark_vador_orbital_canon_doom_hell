@@ -424,7 +424,7 @@ def _html(r, u, session, figs):
             ["RMS échantillon à échantillon", f"{_f(fx['s2s_moyen'], '{:.1f}')} / {_f(fx.get('s2s_median'), '{:.1f}')} px",
              f"{_f(av.get('s2s_moyen'), '{:.1f}')} / {_f(av.get('s2s_median'), '{:.1f}')} px",
              _f(fx["s2s_brut_moyen"], "{:.1f} px"),
-             f"bruit image par image ; le filtre le divise par {rapport_filtre:.0f}"],
+             f"bruit image par image ; le filtre le divise par {rapport_filtre:.1f}"],
             ["Aire BCEA 68 %", f"{fx['bcea_moyenne']:.0f} px²", "", "", "surface couverte par le regard en fixation"],
         ]))
         cl = sig.get("clignements")

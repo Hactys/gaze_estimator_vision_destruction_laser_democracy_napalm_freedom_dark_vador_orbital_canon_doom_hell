@@ -20,7 +20,7 @@ def phases(graine=1):
 # --- protocole ----------------------------------------------------------------------------------
 def test_protocole_court():
     ph = phases()
-    assert [p.nom for p in ph] == ["fixation", "poursuite", "tete", "selection"]
+    assert [p.nom for p in ph] == ["fixation", "poursuite", "selection", "tete"]
     # durée attendue + calibration v2 (≈ 65 s) : moins de 3 minutes ; au pire ≈ 3 min 15
     assert protocole.duree_totale(ph, 2.0) + 65 <= 180
     assert protocole.duree_max(ph) <= 130
@@ -35,7 +35,7 @@ def test_fixations_centre_debut_milieu_fin_et_hors_grille_de_calibration():
 
 
 def test_selection_vise_les_vraies_cases_sans_repetition():
-    sel = phases()[3].essais
+    sel = phases()[2].essais
     zones = [e.zone for e in sel]
     assert len(zones) == protocole.SELECTION_ESSAIS == 20
     assert sorted(z for z in zones if isinstance(z, int)) == [0] * 4 + [1] * 4 + [2] * 4 + [3] * 4
@@ -55,7 +55,7 @@ def test_ordre_et_rythme_tires_au_hasard_mais_reproductibles():
 
 
 def test_guide_tete_parcourt_les_bords():
-    e = phases()[2].essais[0]
+    e = phases()[3].essais[0]
     assert protocole.position_guide(e.guide, 0.0) == (0.5, 0.5)
     xs = [protocole.position_guide(e.guide, t / 10)[0] for t in range(0, int(e.duree * 10) + 1)]
     assert max(xs) > 0.95 and min(xs) < 0.05

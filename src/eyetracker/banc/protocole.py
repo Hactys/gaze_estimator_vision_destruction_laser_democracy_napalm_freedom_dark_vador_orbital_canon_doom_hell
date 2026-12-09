@@ -241,7 +241,7 @@ def construire(w, h, params_disp, duree_clic, graine=None):
         "C'est le test le plus proche de l'usage réel."])
     sel.essais = [Essai("selection", i, duree_clic + SELECTION_MARGE_MAX, cible=p, zone=z)
                   for i, (z, p) in enumerate(cibles)]
-    return [fix, pou, tete, sel]
+    return [fix, pou, sel, tete]  # la tête en dernier : ses mouvements ne déplacent pas la pose des autres phases
 
 
 def duree_totale(phases, duree_clic=None):

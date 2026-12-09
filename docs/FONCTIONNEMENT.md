@@ -34,6 +34,7 @@ L'utilisateur fixe un bouton à l'écran ; au bout de `duree_clic` secondes (2 s
 | [src/eyetracker/interface.py](../src/eyetracker/interface.py) | Découpage de l'écran en zones et rendu pygame | pygame, OpenCV |
 | [src/eyetracker/config.py](../src/eyetracker/config.py) | Lecture, fusion avec les valeurs par défaut et validation de la configuration | `actions.py`, PyYAML, `tomllib` |
 | [src/eyetracker/actions.py](../src/eyetracker/actions.py) | Registre des actions, analyse de leur syntaxe, exécution dans un thread | gpiozero (optionnel) |
+| [src/eyetracker/azerty.py](../src/eyetracker/azerty.py) | Texte → touches physiques d'un clavier AZERTY (pour un futur backend uinput) | — |
 | [config/config.yaml](../config/config.yaml) | Configuration utilisée par défaut (menus, réglages), avec sa documentation en commentaires | — |
 | [config/exemples/](../config/exemples/) | La même configuration en TOML et en JSON | — |
 | [models/face_landmarker.task](../models/face_landmarker.task) | Réseau de neurones MediaPipe de détection du visage (téléchargé automatiquement s'il manque) | — |
@@ -738,6 +739,14 @@ Les actions qui concernent l'interface ne la touchent jamais directement : elles
 
 `envoyer_combo(touches)` et `envoyer_texte(texte)` sont les **points d'accroche** du clavier virtuel. Pour l'instant, ils se contentent d'un `print("[CLAVIER] …")`. La validation des touches est complète, mais rien n'est réellement envoyé au système. C'est la priorité 1 de la [ROADMAP](ROADMAP.md) : brancher `wtype`/`ydotool` (Wayland), `xdotool` (X11) ou `uinput`.
 
+**Accents et caractères non ASCII.** `wtype "texte"` et `xdotool type "texte"` reçoivent le texte Unicode et le tapent quelle que soit la disposition : rien à préparer. `uinput` (python-evdev), lui, envoie des codes de **touches physiques**, que le système traduit avec la disposition active ; il faut donc savoir sur quelle touche se trouve chaque caractère. C'est le rôle de [azerty.py](../src/eyetracker/azerty.py), prêt pour ce backend :
+
+- `TOUCHES` : pour chaque touche (nom evdev, ex. `KEY_2`), les caractères de ses 4 niveaux (normal, Maj, AltGr, AltGr+Maj), repris de la disposition xkb `fr` de base. Ex. « é » = `KEY_2`, « a » = `KEY_Q`, « ? » = Maj+`KEY_M`, « € » = AltGr+`KEY_E`, « « » / « » » = AltGr+`KEY_W` / `KEY_X` ;
+- `MORTES` : touches mortes (^, ¨, `, ´, ˇ…). Un caractère absent du clavier est décomposé (Unicode NFD) en lettre + diacritique : « ê » = ^ puis e, « Ë » = ¨ puis Maj+e, « À » = AltGr+* (grave mort) puis Maj+a, « É » = AltGr+, (aigu mort) puis Maj+e ;
+- repli : `REPLI` pour la typographie courante (« œ » → « oe », « … » → « ... », tirets longs, espaces insécables → espace), sinon la lettre sans accent (« Ç » → « C », « ñ » → « n »), sinon le caractère est ignoré (émoji). `frappes(texte)` renvoie `(frappes, caractères approchés ou ignorés)` pour que le backend puisse le signaler.
+
+Limite : la table suppose que la disposition active du système est l'AZERTY `fr` de base (pas `fr(oss)`, `fr(bepo)`…), et que les compositions des touches mortes sont celles de la locale (cas standard).
+
 ### 11.6 GPIO
 
 - Numérotation **BCM** (« 17 » ou « GPIO17 »), de 0 à 27, et non le numéro physique de la broche.
@@ -816,7 +825,7 @@ Ces fichiers sont les étapes qui ont mené à `src/eyetracker/`. Ils ne sont pl
 
 ## 13. Points d'attention et limites connues
 
-- **Clavier non branché** : `touches` et `ecrire` ne font qu'afficher dans la console (§ 11.5).
+- **Clavier non branché** : `touches` et `ecrire` ne font qu'afficher dans la console (§ 11.5). La table AZERTY d'`ecrire` pour uinput est prête (`azerty.py`).
 - **Calibration non conservée** : `save_calibration` / `load_calibration` existent mais ne sont appelées par aucun `main` (§ 6.11).
 - **Valeurs par défaut incohérentes** : l'en-tête de `config.yaml` affirme que « les valeurs écrites ici SONT les valeurs par défaut », mais plusieurs diffèrent de `DEFAUTS` dans `config.py` (plein écran, bandes, zone morte, recalibration ; tableau § 10.3). Supprimer une ligne du YAML ne redonne donc pas la valeur écrite.
 - **En-tête comptée comme première ligne** : pour `zone_at`, regarder la bande d'en-tête au-dessus d'une case de la première ligne vise cette case.

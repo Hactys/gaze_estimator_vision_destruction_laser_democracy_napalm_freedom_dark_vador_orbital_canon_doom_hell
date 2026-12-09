@@ -133,7 +133,9 @@ def envoyer_combo(touches):
 
 
 def envoyer_texte(texte):
-    """PLACEHOLDER : voir envoyer_combo."""
+    """PLACEHOLDER : voir envoyer_combo. wtype et `xdotool type` acceptent le texte Unicode tel quel ;
+    pour uinput (codes de touches physiques), azerty.frappes(texte) donne les touches AZERTY à envoyer
+    (accents par touches mortes, AltGr, caractères introuvables signalés)."""
     print(f"[CLAVIER] texte {texte!r}")
 
 

@@ -25,7 +25,8 @@ qu'un `print` : les boutons `touches` et `ecrire` n'ont aucun effet.
   - [ ] X11 : `xdotool`
   - [ ] Bas niveau / console : `uinput` via `python-evdev` (marche partout, demande les droits sur `/dev/uinput`)
 - [ ] Détection automatique du backend au démarrage + réglage `avance.backend_clavier` pour forcer
-- [ ] Gérer accents et caractères non ASCII dans `ecrire` (disposition AZERTY)
+- [x] Gérer accents et caractères non ASCII dans `ecrire` (disposition AZERTY) : wtype / xdotool tapent l'Unicode
+      tel quel ; pour uinput, table AZERTY avec touches mortes, AltGr et repli (`azerty.py`), à brancher avec le backend
 - [ ] Message clair à l'écran si aucun backend n'est disponible (au lieu d'un échec silencieux)
 - [ ] Éventuellement : actions souris (`clic`, `deplacer`) pour piloter des applis existantes
 - [x] README.md + installation

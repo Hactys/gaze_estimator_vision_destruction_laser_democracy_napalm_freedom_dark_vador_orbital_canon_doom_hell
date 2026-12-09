@@ -99,7 +99,9 @@ CLES_BOUTON = ("texte", "action", "icone", "duree_clic", "couleur")
 
 
 class ErreurConfig(Exception):
-    pass
+    def __init__(self, message, erreurs=None):
+        super().__init__(message)
+        self.erreurs = erreurs if erreurs is not None else [message]  # liste des problèmes, un par ligne
 
 
 @dataclass
@@ -342,6 +344,12 @@ def charger(chemin):
         brut = _lire_fichier(chemin)
     else:
         print(f"Pas de fichier {chemin} : réglages par défaut.")
+    return valider(brut, chemin)
+
+
+def valider(brut, chemin):
+    """Valide un contenu déjà lu (dict) comme s'il venait du fichier `chemin` (qui sert à résoudre
+    les chemins relatifs et à nommer le fichier dans les messages). Lève ErreurConfig."""
     if not isinstance(brut, dict):
         raise ErreurConfig(f"{chemin} : le fichier doit contenir des réglages « clé: valeur ».")
 
@@ -376,7 +384,7 @@ def charger(chemin):
 
     if erreurs:
         actions.configurer(**precedent)  # rechargement à chaud : l'ancienne configuration reste active
-        raise ErreurConfig(f"{len(erreurs)} erreur(s) dans {chemin} :\n  - " + "\n  - ".join(erreurs))
+        raise ErreurConfig(f"{len(erreurs)} erreur(s) dans {chemin} :\n  - " + "\n  - ".join(erreurs), erreurs)
     obj = _en_objet(cfg)
     obj.menus = menus
     return obj

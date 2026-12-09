@@ -1,0 +1,98 @@
+"""Sélection par fixation (main.Selecteur)  : période de grâce et interaction avec le mode safe."""
+import pytest
+
+pygame = pytest.importorskip("pygame")
+from eyetracker.main import GRACE_SORTIE, ModeSafe, Selecteur  # noqa: E402
+
+DT = 0.04
+
+
+def rejouer(sel, sequence, duree=2.0):
+    """sequence : liste de cibles, une par image (DT) -> instant du premier déclenchement ou None."""
+    for i, cible in enumerate(sequence):
+        if sel.update(cible, i * DT, None if cible in (None, "morte") else duree):
+            return i * DT
+    return None
+
+
+def test_grace_par_defaut():
+    assert Selecteur().grace == GRACE_SORTIE
+    assert 0.15 <= GRACE_SORTIE <= 0.2
+
+
+def test_sans_sortie_declenche_a_la_duree():
+    assert rejouer(Selecteur(), [0] * 60) == pytest.approx(2.0)
+
+
+def test_pic_bref_ne_remet_pas_le_chrono_a_zero():
+    """Banc du 9/12, 13h14, essai 4 : un pic de ~0,1 s a annulé 1,9 s de fixation."""
+    sequence = [0] * 47 + [None] * 3 + [0] * 60      # 1,88 s dans la case, 0,12 s dehors, retour
+    assert rejouer(Selecteur(grace=0.15), sequence) == pytest.approx(2.0)
+    assert rejouer(Selecteur(grace=0), sequence) == pytest.approx(2.0 + 50 * DT)   # ancien comportement
+
+
+def test_pas_de_declenchement_pendant_la_sortie():
+    sel = Selecteur(grace=0.2)
+    sequence = [0] * 45 + [1] * 4                    # le chrono de la case 0 atteint 2 s pendant la sortie
+    assert rejouer(sel, sequence) is None
+    assert not sel.update(0, 1.96, 2.0)              # retour sur la case : le chrono a continué...
+    assert sel.update(0, 2.0, 2.0)                   # ... et elle se déclenche à 2 s
+
+
+def test_vraie_sortie_change_de_cible_sans_retard():
+    sel = Selecteur(grace=0.2)
+    sequence = [0] * 25 + [1] * 60
+    t = rejouer(sel, sequence)
+    # chrono de la case 1 parti à son arrivée (1,0 s), pas à la fin de la grâce
+    assert sel.cible == 1
+    assert t == pytest.approx(1.0 + 2.0)
+
+
+def test_quitter_la_zone_morte_est_immediat():
+    sel = Selecteur(grace=0.2)
+    sel.update("morte", 0.0, None)
+    sel.update(2, DT, 2.0)
+    assert sel.cible == 2 and sel.depuis == pytest.approx(DT)
+
+
+def test_apres_declenchement_une_sortie_breve_ne_debloque_pas():
+    sel = Selecteur(grace=0.2)
+    sequence = [0] * 51 + [None] * 2 + [0] * 60
+    t = rejouer(sel, sequence)
+    assert t == pytest.approx(2.0)
+    assert sel.bloque                                # pas de second déclenchement après un clignement
+
+
+def test_progression_nulle_pendant_une_sortie():
+    sel = Selecteur(grace=0.2)
+    sel.update(0, 0.0, 2.0)
+    assert sel.progression(1.0, 2.0) == pytest.approx(0.5)
+    sel.update(None, 1.0, None)
+    assert sel.progression(1.0, 2.0) == 0.0
+
+
+def test_mode_safe_pic_isole_ne_voile_pas_et_ne_coupe_pas_la_fixation():
+    """Logique de main.main : regard hors zone -> aucune cible ; mode safe actif -> reset."""
+    safe, sel = ModeSafe(), Selecteur()
+    declenche = None
+    for i in range(70):
+        t = i * DT
+        gaze = (0.3, 1.88) if 47 <= i < 50 else (0.3, 0.3)   # pic sous l'écran pendant 0,12 s
+        hors = safe.update(gaze, t, 110, 0.3)
+        assert not safe.actif
+        if sel.update(None if hors else 0, t, None if hors else 2.0):
+            declenche = t
+            break
+    assert declenche == pytest.approx(2.0)
+
+
+def test_mode_safe_long_remet_a_zero():
+    safe, sel = ModeSafe(), Selecteur()
+    for i in range(70):
+        t = i * DT
+        gaze = (0.3, 1.88) if 20 <= i < 30 else (0.3, 0.3)   # 0,4 s hors de l'écran
+        hors = safe.update(gaze, t, 110, 0.3)
+        if safe.actif:
+            sel.reset()
+            continue
+        assert not sel.update(None if hors else 0, t, None if hors else 2.0)

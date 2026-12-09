@@ -37,6 +37,7 @@ DEFAUTS = {
         "retour_apres_action": False,
         "texte_retour": "← Retour",
         "duree_message": 1.5,
+        "tolerance_sortie": 0.2,
     },
     "avance": {
         "camera": 0,
@@ -81,6 +82,7 @@ BORNES = {
     "ecran.taille_texte": (30, 300),
     "reglages.duree_clic": (0.2, 30),
     "reglages.duree_message": (0, 30),
+    "reglages.tolerance_sortie": (0, 2),
     "avance.exposition_camera": (-20, 10000),
     "avance.images_par_seconde": (5, 120),
     "avance.seuil_clignement": (0, 1),

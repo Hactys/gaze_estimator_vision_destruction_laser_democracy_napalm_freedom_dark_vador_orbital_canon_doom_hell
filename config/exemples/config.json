@@ -19,7 +19,8 @@
     "duree_clic": 2.0,
     "retour_apres_action": "non",
     "texte_retour": "← Retour",
-    "duree_message": 1.5
+    "duree_message": 1.5,
+    "tolerance_sortie": 0.2
   },
   "avance": {
     "camera": 0,

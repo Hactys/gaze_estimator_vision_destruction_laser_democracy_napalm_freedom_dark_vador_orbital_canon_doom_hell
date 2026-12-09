@@ -44,6 +44,9 @@ REGLAGES = {
                                      "revenir au menu principal après une action faite dans un sous-menu"),
     "reglages.texte_retour": ("Texte du bouton retour", "ajouté automatiquement à chaque sous-menu"),
     "reglages.duree_message": ("Durée des messages", "secondes d'affichage du message après une action"),
+    "reglages.tolerance_sortie": ("Tolérance de sortie",
+                                  "secondes : une sortie du bouton plus brève (clignement) ne remet pas "
+                                  "la fixation à zéro ; 0 = aucune tolérance"),
     "avance.camera": ("Caméra", "numéro de la webcam (pris en compte au redémarrage)"),
     "avance.resolution_camera": ("Résolution caméra",
                                  "plus bas = plus rapide, plus haut = plus précis (pris en compte au redémarrage)"),

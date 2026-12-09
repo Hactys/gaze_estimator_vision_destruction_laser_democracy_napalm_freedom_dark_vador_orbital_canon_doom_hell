@@ -22,6 +22,11 @@ from . import config
 from .chemins import DOSSIER_CALIBRATION, DOSSIER_CONFIG
 from .interface import DROITE, GAUCHE, MORTE, Rendu
 
+# Période de grâce du Selecteur : une sortie de case plus brève ne remet pas le chrono à zéro. Un
+# clignement non détecté ou un passage dans la marge entre deux cases dure ~0,1 s (banc du 9/12 :
+# un pic de 0,1 s a annulé 1,9 s de fixation) ; une vraie saccade vers une autre case, elle, dure.
+GRACE_SORTIE = 0.2
+
 
 class Navigation:
     """Pile de menus ouverts ; chaque menu est découpé en pages fixes (la dernière complétée par du vide)."""
@@ -73,22 +78,46 @@ class Navigation:
 
 
 class Selecteur:
-    """Déclenche une cible quand le regard y reste `duree` secondes sans interruption.
-    Après un déclenchement il faut quitter la cible, sauf si `repeter` (bandes de défilement)."""
+    """Déclenche une cible quand le regard y reste `duree` secondes.
+    Après un déclenchement il faut quitter la cible, sauf si `repeter` (bandes de défilement).
 
-    def __init__(self):
+    Période de grâce : une sortie de la cible de moins de `grace` secondes (pic du regard pendant un
+    clignement, passage dans la marge entre deux cases, regard brièvement hors de l'écran) ne remet
+    pas le chrono à zéro et ne compte pas comme l'avoir quittée. Le temps passé dehors compte, mais
+    la cible ne se déclenche que quand le regard est dessus. Si le regard reste ailleurs plus
+    longtemps, la nouvelle cible prend la suite avec un chrono parti de l'instant où le regard y est
+    arrivé (la grâce ne retarde donc pas le clic suivant). La grâce ne concerne que les cibles
+    déclenchables (durée non nulle) : quitter la zone morte ou une case vide est immédiat.
+    grace=0 : comportement sans tolérance (toute sortie remet le chrono à zéro)."""
+
+    def __init__(self, grace=GRACE_SORTIE):
+        self.grace = grace
         self.reset()
 
     def reset(self):
         self.cible, self.depuis, self.bloque = None, 0.0, False
+        self._garde = False     # la cible actuelle est déclenchable : ses sorties brèves sont tolérées
+        self._sortie = None     # instant où le regard a quitté la cible (sortie en cours) ou None
+        self._autre = None      # (cible regardée pendant la sortie, depuis quand)
 
     def bloquer(self):
         """Empêche la cible actuelle de se déclencher tant qu'on ne l'a pas quittée."""
         self.bloque = True
 
     def update(self, cible, now, duree, repeter=False):
-        if cible != self.cible:
-            self.cible, self.depuis, self.bloque = cible, now, False
+        if cible == self.cible:
+            self._sortie = self._autre = None
+            self._garde = duree is not None
+        else:
+            if self._sortie is None:
+                self._sortie = now
+            if self._autre is None or self._autre[0] != cible:
+                self._autre = (cible, now)
+            if self._garde and now - self._sortie < self.grace:
+                return False    # sortie brève : on garde la cible et son chrono
+            (self.cible, self.depuis), self.bloque = self._autre, False
+            self._sortie = self._autre = None
+            self._garde = duree is not None
         if duree is None or self.bloque:
             return False
         if now - self.depuis >= duree:
@@ -100,7 +129,7 @@ class Selecteur:
         return False
 
     def progression(self, now, duree):
-        if duree is None or self.bloque or self.cible is None:
+        if duree is None or self.bloque or self.cible is None or self._sortie is not None:
             return 0.0
         return min((now - self.depuis) / duree, 1.0)
 
@@ -265,7 +294,7 @@ def main():
 
     lignes, colonnes = cfg.ecran.grille
     nav = Navigation(cfg.menus, lignes * colonnes)
-    selecteur = Selecteur()
+    selecteur = Selecteur(grace=cfg.reglages.tolerance_sortie)
     safe = ModeSafe()
     executeur = actions.Executeur()
     surveillant = config.Surveillant(chemin)
@@ -333,6 +362,7 @@ def main():
                         or cfg.avance.exposition_camera != ancienne.avance.exposition_camera):
                     print("[CONFIG] camera / resolution_camera / exposition_camera : relancer le programme "
                           "pour les appliquer.")
+                selecteur.grace = cfg.reglages.tolerance_sortie
                 appliquer_au_tracker(tracker, cfg.avance, fichier_calibration(cfg.avance, v2))
                 rendu = creer_rendu(cfg, ecran, tracker)
                 lignes, colonnes = cfg.ecran.grille

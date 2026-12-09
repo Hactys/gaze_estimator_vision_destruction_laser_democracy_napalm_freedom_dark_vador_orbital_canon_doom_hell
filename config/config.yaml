@@ -34,6 +34,8 @@ reglages:
   retour_apres_action: non       # revenir au menu principal après une action faite dans un sous-menu
   texte_retour: "← Retour"       # texte du bouton retour ajouté automatiquement à chaque sous-menu
   duree_message: 1.5             # secondes d'affichage du message après une action
+  tolerance_sortie: 0.2          # secondes : une sortie du bouton plus brève (clignement, regard qui
+                                 # tremble au bord) ne remet pas la fixation à zéro ; 0 = aucune tolérance
 
 # ---- Réglages avancés (à ne modifier que si nécessaire) ---------------------------------------
 avance:

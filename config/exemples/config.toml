@@ -30,6 +30,7 @@ duree_clic = 2.0
 retour_apres_action = false
 texte_retour = "← Retour"
 duree_message = 1.5
+tolerance_sortie = 0.2             # secondes : une sortie du bouton plus brève ne remet pas la fixation à zéro
 
 [avance]
 camera = 0

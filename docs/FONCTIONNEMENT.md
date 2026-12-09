@@ -120,19 +120,21 @@ flowchart TD
     C --> D[extract_features<br/>features v1 + score de clignement]
     D --> E[HeadModel.observe<br/>pose de la tête R, O<br/>angles œil/tête θ, φ]
     E -->|tête tournée > 50°| X
-    E --> F{clignement ?<br/>score > 0,6 ou<br/>moins de 150 ms après}
+    E --> F{clignement ?<br/>score > 0,6, montée rapide<br/>ou moins de 150 ms après}
     F -->|oui| X
     F -->|non| G["GeoGazeModel.predict<br/>point (x, y) normalisé"]
     G --> H[+ offset de recentrage]
-    H --> I[Filtre One Euro x et y]
-    I --> J[tracker.gaze, last_valid = maintenant]
+    H --> S[SortieRegard : tampon d'une image<br/>jette l'image d'avant un clignement<br/>et les sauts impossibles]
+    X -.->|l'image en attente est jetée<br/>si clignement| S
+    S --> I[Filtre One Euro x et y<br/>remis à zéro après une coupure]
+    I --> J[tracker.gaze, last_valid = maintenant,<br/>t_capture = instant de l'image sortie]
     J --> K[Boucle principale :<br/>borne à 0..1, passe en pixels]
     K --> L[Disposition.zone_at → case visée]
     L --> M[Selecteur.update → clic ?]
     K --> N[Curseur affiché lissé 50 ms]
 ```
 
-Une image inexploitable ne modifie pas `tracker.gaze`. Si aucune mesure exploitable n'arrive pendant `delai_perte_regard` (0,5 s), `gaze_fresh()` renvoie `False` : la boucle principale ne vise plus aucune case et le chrono de fixation est remis à zéro.
+Le regard sort avec **une image de retard** (≈ 40 ms) : chaque mesure attend l'image suivante avant d'être sortie, ce qui permet de jeter celle qui précède un clignement (§ 7 « Sortie du regard »). Une image inexploitable ne modifie pas `tracker.gaze`. Si aucune mesure exploitable n'arrive pendant `delai_perte_regard` (0,5 s), `gaze_fresh()` renvoie `False` : la boucle principale ne vise plus aucune case et le chrono de fixation est remis à zéro.
 
 ---
 
@@ -232,7 +234,10 @@ L'ajustement (`Calibration.fit`) :
 1. choisit λ par **validation croisée « une cible laissée de côté »** (LOPO) : pour chaque λ, on réentraîne en retirant une cible entière, on mesure l'erreur sur cette cible, et on garde le λ qui minimise l'erreur moyenne ;
 2. pondère chaque échantillon par `1 / (nombre d'échantillons de sa cible)`, pour que chaque cible compte autant ;
 3. retire les échantillons dont le résidu dépasse `médiane + 3,5 MAD` (si au moins 70 % restent), puis réajuste ;
-4. affiche l'erreur d'entraînement et l'erreur LOPO en % de la fenêtre. Il prévient si la tête n'a pas assez bougé (écart-type de yaw et de pitch < 0,8°) ou si l'erreur validée dépasse 12 %.
+4. **refuse la calibration** si la tête n'a pas assez bougé : écart-type intra-cible du yaw **ou** du pitch inférieur à `CAL_HEAD_MIN_SD` (0,8°). La calibration précédente reste alors active, et un message demande de recommencer en bougeant doucement la tête. Sur le banc du 9/12/2026 ([analyse_banc_2026-12-09.md](analyse_banc_2026-12-09.md), § 4.1), une calibration tête strictement fixe avait l'une des meilleures erreurs validées, mais donnait 524 px d'erreur en usage : les coefficients de tête, appris sans données, amplifiaient les mouvements de tête ;
+5. affiche l'erreur d'entraînement et l'erreur LOPO **en pixels** (et en degrés si `largeur_ecran_cm` et la distance sont connues, `texte_erreur`). Les anciens % par axe étaient trompeurs : 5 % de la hauteur valent à peu près 2,6 % de la largeur. Si l'erreur validée dépasse `CAL_ERREUR_MAX` (12 % de la fenêtre), la calibration est gardée mais `calibration_a_refaire` passe à vrai et le message conseille de recommencer.
+
+Le message de fin est dans `tracker.message_calibration` ; `main.message_fin_calibration` l'affiche (8 s s'il conseille de recommencer). `Calibration.distance()` donne la distance médiane œil–caméra pendant la calibration (`distance_calibration`).
 
 Au-delà de 40° de yaw ou de 35° de pitch, la mesure est ignorée. Avant toute calibration, `fallback_gaze` donne un curseur approximatif : `x = 0,5 + 3·fx`, `y = 0,5 + 6·fy`.
 
@@ -240,7 +245,7 @@ Au-delà de 40° de yaw ou de 35° de pitch, la mesure est ignorée. Avant toute
 
 ### 5.4 Recalibration continue v1 (`add_calibration_point`)
 
-Même interface et même logique de fenêtre glissante que la v2 (voir [6.10](#610-recalibration-continue-au-clic)), mais la correction porte sur la **sortie** de la régression, faute de modèle géométrique. Le tracker garde dans `_recent` les 300 dernières prédictions brutes `(instant, regard prédit)`. Chaque clic ajoute `(prédictions des recalibration_fenetre dernières secondes, cible − offset)`. `_refit_recal` ajuste alors, pour chaque axe :
+Même interface et même logique de fenêtre glissante que la v2 (voir [6.10](#610-recalibration-continue-au-clic)), mais la correction porte sur la **sortie** de la régression, faute de modèle géométrique. Le tracker garde dans `_recent` les 300 dernières prédictions brutes `(instant, regard prédit)`. Chaque clic ajoute `(prédictions des recalibration_fenetre dernières secondes, cible − offset)`, avec le poids donné par la boucle principale (`add_calibration_point(cible, t, poids)`, § 6.10). `_refit_recal` ajuste alors, pour chaque axe :
 
 $$
 \text{corrigé} = \text{brut} + b + g \cdot (\text{brut} - 0{,}5)
@@ -401,9 +406,14 @@ Particularité : la v2 garde les **landmarks bruts** de chaque échantillon, et 
 3. rejette les aberrants des cibles fixes : angles θ, φ à plus de 3,5 MAD de la médiane de la cible (plancher 0,003 rad). Cela élimine les clignements partiels et les saccades ;
 4. pondère : chaque cible pèse au total 1, ou 3 pour une cible « tête en mouvement » (`HEAD_GROUP_WEIGHT`), puis les poids sont normalisés à une moyenne de 1 ;
 5. ajuste le `GeoGazeModel` ;
-6. calcule trois erreurs, affichées en % de la fenêtre : entraînement (cibles fixes), **LOPO** (chaque cible fixe retirée tour à tour, 3 itérations de réajustement à partir du modèle complet) et « tête en mouvement ».
+6. calcule trois erreurs, affichées en pixels (comme la v1) : entraînement (cibles fixes), **LOPO** (chaque cible fixe retirée tour à tour, 3 itérations de réajustement à partir du modèle complet) et « tête en mouvement » ;
+7. vérifie que la consigne a été suivie (`defauts_mouvement`), à partir des écarts-types intra-cible du yaw, du pitch et de la distance que `fit` renvoie maintenant (`bouge`) :
+   - phase 1 : yaw ou pitch au-dessus de `CAL_FIX_MAX_SD` (1,5°) ⇒ « la tête a bougé pendant les points fixes » ;
+   - phase 2 : yaw ou pitch sous `CAL_HEAD_MIN_SD_DEG` (2°), ou distance sous `CAL_HEAD_MIN_SD_CM` (0,5 cm) ⇒ « la tête n'a pas assez bougé sur les derniers points ».
 
-La phase « tête en mouvement » est essentielle. Tête immobile, plusieurs paramètres ne se distinguent pas : le gain réel des angles d'œil et l'échelle de distance donnent le même point à l'écran. Faire bouger la tête en gardant les yeux sur la cible sépare ces effets.
+   En cas de défaut, la calibration est **gardée**, mais `calibration_a_refaire` passe à vrai, le statut contient « ATTENTION » et le message conseille de recommencer. Contrairement à la v1, on ne refuse pas : une v2 calibrée tête fixe reste exacte tant que la tête ne bouge pas (132 px au banc du 9/12), mais elle amplifie les mouvements de tête (215 px/° en yaw).
+
+La phase « tête en mouvement » est essentielle. Tête immobile, plusieurs paramètres ne se distinguent pas : le gain réel des angles d'œil et l'échelle de distance donnent le même point à l'écran. Faire bouger la tête en gardant les yeux sur la cible sépare ces effets. À l'inverse, bouger la tête pendant les 16 cibles fixes dégrade l'exactitude (banc du 9/12 : décalage vertical constant de ≈ 200 px).
 
 ### 6.10 Recalibration continue au clic
 
@@ -415,7 +425,9 @@ $$
 \text{cible} = a \cdot \text{centre de la case} + (1 - a) \cdot \text{regard}, \qquad a = \texttt{recalibration\_part\_centre}
 $$
 
-Avec `a = 1`, on suppose que l'utilisateur visait exactement le centre ; avec `a = 0`, on ne corrige rien. La valeur 0,65 du fichier de config est un compromis : on ne vise jamais exactement le centre d'un grand bouton. Le centre considéré est le centre géométrique de la case (`rect.center`, pas celui du texte, décalé en haut par l'en-tête et la zone morte) ; l'interface le montre par une croix discrète dessinée sous le contenu de chaque case (`Rendu._repere_centre`, option `afficher_centres`), seulement quand la recalibration au clic est active.
+Avec `a = 1`, on suppose que l'utilisateur visait exactement le centre ; avec `a = 0`, on ne corrige rien.
+
+Le point reçoit un **poids** (`poids_recalibration(regard, case)`) qui dépend de l'écart entre le regard au moment du clic et le centre de la case, mesuré en fraction de la demi-case (le plus grand des deux axes) : poids 1 jusqu'à `RECAL_ECART_PLEIN` (0,5), 0 au-delà de `RECAL_ECART_MAX` (0,9), linéaire entre les deux. Un poids nul n'envoie aucun point. Raison : un regard au bord de la case est souvent un clic dans la **mauvaise** case, et donner au tracker le centre de cette case renforcerait l'erreur. La recalibration au clic ne peut corriger que des erreurs inférieures à une demi-case. La valeur 0,65 du fichier de config est un compromis : on ne vise jamais exactement le centre d'un grand bouton. Le centre considéré est le centre géométrique de la case (`rect.center`, pas celui du texte, décalé en haut par l'en-tête et la zone morte) ; l'interface le montre par une croix discrète dessinée sous le contenu de chaque case (`Rendu._repere_centre`, option `afficher_centres`), seulement quand la recalibration au clic est active.
 
 **Côté tracker v1** : voir [5.4](#54-recalibration-continue-v1-add_calibration_point).
 
@@ -425,7 +437,7 @@ Avec `a = 1`, on suppose que l'utilisateur visait exactement le centre ; avec `a
 2. Au clic, il prend les mesures des `recalibration_fenetre` secondes (0,4 s) qui précèdent l'instant du clic. Il en faut au moins 3. Comme la fixation dure `duree_clic` (2 s), ces images sont bien prises pendant que l'œil était posé sur le bouton.
 3. Le point `(observations, cible − offset)` est ajouté à une **fenêtre glissante** de `recalibration_points_max` points (20). L'offset de recentrage est retiré, parce que le modèle prédit le regard avant recentrage.
 4. `_refit_recal` réajuste **seulement 4 paramètres** (`RECAL_PARAMS = [6, 13, 7, 15]`) : l'offset de θ, l'offset de φ, le gain de θ et le gain de φ. Ces corrections portent sur les angles œil/tête : elles restent donc valables quand la tête bouge, contrairement à un simple décalage du curseur.
-5. Poids d'un point d'âge `k` (0 = le plus récent) : `recalibration_poids × recalibration_oubli^k`, réparti entre ses images. Les vieux clics s'effacent exponentiellement.
+5. Poids d'un point d'âge `k` (0 = le plus récent) : `poids du clic × recalibration_poids × recalibration_oubli^k`, réparti entre ses images. Les vieux clics s'effacent exponentiellement.
 6. La calibration (C) reste l'**ancre** : elle n'est pas réajustée, et un a priori `δ / RECAL_SIGMA` (0,15 rad pour les offsets, 0,2 pour les gains) ramène la correction vers 0. Quelques clics mal placés ne peuvent donc pas détruire la calibration.
 7. Levenberg-Marquardt en 15 itérations au plus, en repartant de la correction précédente. Le nouveau modèle vaut `paramètres de base + δ`.
 
@@ -449,6 +461,24 @@ Ces mécanismes sont identiques dans les deux trackers (`step()`).
 
 Si le score de clignement dépasse `seuil_clignement` (0,6), l'image est jetée **et** les 0,15 s suivantes aussi (`BLINK_HOLD_S`), le temps que la paupière remonte. Sans cela, chaque clignement ferait sauter le curseur vers le bas. Pendant la calibration, ces images ne sont pas collectées.
 
+`debut_clignement(score, précédent, seuil)` détecte aussi le **début** d'un clignement : une montée du score de plus de `BLINK_MONTEE` (0,2) en une image, jusqu'au-dessus de `BLINK_MONTEE_PART` × seuil (0,3). L'image est alors jetée, sans déclencher le gel de 0,15 s.
+
+### Sortie du regard (`SortieRegard`)
+
+Le banc du 9/12/2026 a montré que 23 coupures sur 33 étaient précédées d'une image aberrante (saut de plus de 300 px) : la paupière qui commence à se fermer fausse déjà l'iris sans que le score atteigne le seuil. Le filtre absorbait cette image, et le curseur restait décalé 300 à 400 ms après le clignement. `utils.SortieRegard`, commun aux deux trackers, traite chaque prédiction (après l'offset) :
+
+1. **Tampon d'une image** : une mesure n'est sortie qu'à l'arrivée de l'image suivante. Si celle-ci montre un clignement (ou un début de clignement), la mesure en attente est jetée.
+2. **Sauts impossibles** : une image qui sort de l'écran de plus de `HORS_ECRAN_MARGE` (15 % de la fenêtre) **et** qui est à plus de `SAUT_MAX` (0,25 de la fenêtre) de l'image sortie avant elle n'est gardée que si la suivante la confirme (moins de `SAUT_MAX` entre les deux). Après une coupure, la première image doit toujours être confirmée par la suivante. Une vraie saccade d'un coin à l'autre de l'écran reste acceptée, puisqu'elle ne sort pas de l'écran.
+3. **Filtre remis à zéro** : si plus de `COUPURE_RESET_S` (0,1 s) séparent deux images sorties, le filtre One Euro repart de la nouvelle position au lieu de traîner l'ancienne.
+
+Prix : une image de retard (≈ 40 ms à 25 images/s). Un pic de 2 ou 3 images n'est pas retiré ; c'est la tolérance de sortie du `Selecteur` (§ 8.1) qui l'absorbe.
+
+Attributs exposés par les deux trackers :
+
+- `t_capture` : instant (`time.monotonic`) de capture de l'image dont vient `gaze`. Avec le tampon, c'est l'image précédente. `None` au départ et après une calibration, un recentrage, un reset ou un chargement. L'instant d'affichage moins `t_capture` donne le retard total du pipeline (mesuré par le banc) ;
+- `now` garde son sens : instant juste après `cap.read()` de l'image du tour. `last_valid == now` quand un regard sort à ce tour ;
+- `raw_hist[-1]` : regard brut (sans offset) de l'image sortie.
+
 ### Filtre One Euro
 
 Chaque coordonnée (x, y) passe dans un **filtre One Euro** (Casiez et al., 2012), c'est-à-dire un passe-bas dont la fréquence de coupure augmente avec la vitesse :
@@ -461,7 +491,7 @@ $$
 - Saccade : vitesse forte ⇒ coupure haute (× `filtre_reactivite`, β = 3) ⇒ peu de retard.
 - La vitesse elle-même est lissée avec une coupure fixe de 1 Hz.
 
-Les filtres sont réinitialisés après une calibration, un recentrage ou un reset.
+Les filtres sont réinitialisés après une calibration, un recentrage, un reset ou une coupure de plus de 0,1 s (ci-dessus). `tracker.filters` désigne les filtres de `SortieRegard`, donc le réglage à chaud de `filtre_stabilite` et `filtre_reactivite` fonctionne toujours.
 
 ### Recentrage (touche Espace)
 
@@ -479,7 +509,7 @@ Avant d'être borné à 0..1, le regard est comparé à une zone égale à l'éc
 - s'il reste dehors `delai_safe` secondes (0,3 s), le mode safe s'active : le chrono de fixation est remis à zéro et l'écran est voilé avec le message « Mode safe » (`Rendu.dessiner_safe`, dessiné une seule fois) ;
 - dès que le regard revient dans la zone, le mode se désactive et l'interface est redessinée ; la fixation repart de zéro.
 
-`mode_safe: non` désactive ce comportement.
+`mode_safe: non` désactive ce comportement. Un pic isolé (clignement non détecté) ne voile pas l'écran : il est le plus souvent rejeté par `SortieRegard`, et sinon il dure moins que `delai_safe`. Il n'annule pas non plus la fixation en cours, grâce à la tolérance de sortie du `Selecteur`.
 
 ### Qualité du suivi (`tracker.qualite`)
 
@@ -522,7 +552,8 @@ Le `.npz` contient, en plus des tableaux du modèle (v1 : `lam`, `mu`, `sd`, `ym
 
 **`Selecteur`** : le chrono de fixation.
 
-- `update(cible, now, duree, repeter)` : si la cible change, le chrono repart à zéro. Si le regard reste `duree` secondes sur la même cible, la fonction renvoie `True` (clic).
+- `update(cible, now, duree, repeter)` : si le regard reste `duree` secondes sur la même cible, la fonction renvoie `True` (clic).
+- **Tolérance de sortie** (`Selecteur(grace=...)`, réglage `reglages.tolerance_sortie`, 0,2 s ; `GRACE_SORTIE`) : une sortie de la cible plus brève ne remet pas le chrono à zéro. Le temps passé dehors compte, mais le clic exige que le regard soit revenu sur la cible, et l'anneau est vide pendant la sortie. Une vraie sortie passe à la nouvelle cible, dont le chrono part de l'instant où le regard y est arrivé : la tolérance ne retarde donc pas le clic suivant. Elle ne s'applique qu'aux cibles déclenchables (quitter la zone morte ou une case vide est immédiat), et une sortie brève ne débloque pas une cible déjà déclenchée (pas de double clic sur un clignement). Au banc du 9/12, un pic de 0,1 s avait annulé 1,9 s de fixation sur 2 s. `grace=0` redonne l'ancien comportement.
 - Après un clic, la cible est **bloquée** : il faut la quitter puis revenir pour recliquer. Cela évite les clics en rafale.
 - Exception : avec `repeter=True` (bandes de défilement), le chrono redémarre aussitôt. En restant sur une bande, on fait défiler une page toutes les `duree_clic` secondes.
 - `bloquer()` est appelé après une navigation : le nouveau bouton qui apparaît sous le regard ne doit pas se déclencher tout seul.
@@ -539,7 +570,7 @@ La boucle tourne tant que `tracker.alive` est vrai (la caméra répond), à `ima
    - `message` → bulle à l'écran ;
    - `calibrer` → `tracker.start_calibration()` ;
    - `ouvrir` / `retour` / `accueil` → `Navigation`, puis `selecteur.bloquer()`.
-3. **Calibration en cours** : on dessine l'écran de calibration et la consigne (`calibration_hint`), on remet le sélecteur à zéro et on passe à l'itération suivante. À la sortie de la calibration, une bulle affiche « Calibration terminée » ou « Calibration annulée ».
+3. **Calibration en cours** : on dessine l'écran de calibration et la consigne (`calibration_hint`), on remet le sélecteur à zéro et on passe à l'itération suivante. À la sortie de la calibration, une bulle affiche `tracker.message_calibration` (`message_fin_calibration`) : l'erreur validée en pixels, le refus (v1 tête trop immobile) ou le conseil de recommencer (consigne non suivie, erreur élevée), sur plusieurs lignes et pendant 8 s (`DUREE_CONSEIL_S`) dans ce dernier cas. À chaque tour, la boucle renseigne `tracker.taille_ecran` pour que l'erreur s'affiche en pixels.
 4. **Regard → pixels** : `tracker.gaze` est borné à [0, 1] puis multiplié par la taille de la fenêtre.
 5. **Curseur affiché** : il est lissé par une exponentielle de constante de temps 50 ms (`k = 1 − exp(−dt / 0,05)`), parce que l'écran se rafraîchit plus souvent que la caméra et qu'un curseur qui saute par paliers est désagréable. **La détection, elle, utilise le regard brut** : le lissage d'affichage n'ajoute pas de retard au clic.
 6. **Cible et durée** : `rendu.d.zone_at(gx, gy)` donne la zone visée :
@@ -549,7 +580,7 @@ La boucle tourne tant que `tracker.alive` est vrai (la caméra répond), à `ima
 7. **Clic** (`selecteur.update` renvoie `True`) :
    - un effet « pop » est lancé à l'endroit du regard ;
    - bande : `nav.defiler(±1)` et animation de glissement ;
-   - bouton : point de recalibration envoyé au tracker (section 6.10), puis `executeur.lancer(bouton.etapes)`. Si le bouton ne fait pas de navigation, une bulle affiche son texte. Avec `retour_apres_action` et un sous-menu ouvert, une action `accueil` est mise en file **après** la séquence (le même thread exécute les deux dans l'ordre).
+   - bouton : point de recalibration envoyé au tracker avec son poids (section 6.10 ; aucun si le regard est trop loin du centre de la case), puis `executeur.lancer(bouton.etapes)`. Si le bouton ne fait pas de navigation, une bulle affiche son texte. Avec `retour_apres_action` et un sous-menu ouvert, une action `accueil` est mise en file **après** la séquence (le même thread exécute les deux dans l'ordre).
 8. **Dessin** : `rendu.dessiner(...)` avec la case survolée, la progression, le curseur, l'état du regard, le pop, la couleur de l'anneau et la vignette caméra éventuelle. Le statut « Non calibré · touche C » s'affiche en haut à droite tant qu'il n'y a pas de calibration, et l'alerte de qualité du suivi (`tracker.qualite`, § 7) juste à sa gauche.
 
 À la sortie (Échap, fermeture, caméra perdue), le bloc `finally` ferme le tracker (arrêt du thread, libération de la caméra et de MediaPipe) puis pygame.
@@ -680,8 +711,10 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `reglages.retour_apres_action` | non | | Revenir à l'accueil après une action |
 | `reglages.texte_retour` | ← Retour | | Texte du bouton retour |
 | `reglages.duree_message` | 1,5 s | | Durée d'affichage des bulles |
+| `reglages.tolerance_sortie` | 0,2 s | | Sortie de la cible plus brève sans remise à zéro du chrono (0 à 2 s ; § 8.1) |
 | `avance.camera` | 0 | | Index de la webcam |
 | `avance.resolution_camera` | [640, 480] | | Résolution demandée |
+| `avance.exposition_camera` | 0 | | 0 = auto-exposition ; sinon exposition fixe (unité propre au pilote : V4L2 `AUTO_EXPOSURE=1` puis `EXPOSURE`, DirectShow/MSMF 0,25). Évite la baisse d'images/s quand la lumière baisse. Pris en compte au redémarrage |
 | `avance.afficher_camera` | non | | Vignette debug (touche D) |
 | `avance.images_par_seconde` | 30 | | Cadence de l'interface |
 | `avance.seuil_clignement` | 0,6 | | Seuil de détection des clignements |
@@ -861,5 +894,10 @@ Ces fichiers sont les étapes qui ont mené à `src/eyetracker/`. Ils ne sont pl
 - **Valeurs par défaut incohérentes** : l'en-tête de `config.yaml` affirme que « les valeurs écrites ici SONT les valeurs par défaut », mais plusieurs diffèrent de `DEFAUTS` dans `config.py` (plein écran, bandes, zone morte, recalibration ; tableau § 10.3). Supprimer une ligne du YAML ne redonne donc pas la valeur écrite.
 - **En-tête comptée comme première ligne** : pour `zone_at`, regarder la bande d'en-tête au-dessus d'une case de la première ligne vise cette case.
 - **Erreur inattendue dans une séquence** : une `ErreurAction` interrompt la séquence, mais une autre exception (bug, programme introuvable pour `lancer`…) affiche « Erreur : … » et **laisse continuer** les étapes suivantes.
+- **Décalage après certains clignements** : au banc du 9/12 (13h14, fixation 7), le regard brut lui-même est resté décalé d'environ 250 px pendant 0,7 s après un clignement. `SortieRegard` ne corrige pas ce cas : ce n'est pas une image isolée.
+- **Retard d'une image** : le tampon de `SortieRegard` ajoute ≈ 40 ms au regard, en échange du rejet des images aberrantes avant un clignement.
+- **Exposition fixe non testée** : `avance.exposition_camera` est codée et testée sans caméra, mais pas encore sur une vraie webcam ; l'unité dépend du pilote.
+- **Degrés dans l'application** : la largeur physique de l'écran n'y est pas connue, l'erreur de calibration ne s'affiche donc qu'en pixels (le banc, lui, renseigne `largeur_ecran_cm`).
+- **v2 : `bv`** : la v2 lit `feats[2]` (`fl`) là où elle croit lire `bv` (`feats[3]`). C'est cohérent entre calibration et prédiction ; le corriger invaliderait les calibrations sauvegardées.
 - **Géométrie supposée** : champ de la caméra de 60°, IPD de 6,3 cm, rayon du globe de 1,15 cm, écran dans le plan de la caméra. La calibration en corrige une partie (focale, inclinaison de l'écran, gains), mais une webcam très grand-angle ou un écran très éloigné de la caméra dégradent le résultat.
-- **Tests limités** : `tests/` couvre la configuration, l'analyse des actions, le filtre One Euro, la table AZERTY, le diagnostic de qualité, la sauvegarde de la calibration (trackers construits avec une caméra et un détecteur factices, sans visage) et l'en-tête de l'interface ; pas encore la géométrie v2 ni le suivi sur un vrai visage.
+- **Tests limités** : `tests/` couvre la configuration, l'analyse des actions, le filtre One Euro, la table AZERTY, le diagnostic de qualité, la sortie du regard (clignements, sauts, filtre), le `Selecteur` (tolérance de sortie), le poids de la recalibration au clic, les contrôles de fin de calibration, la sauvegarde de la calibration (trackers construits avec une caméra et un détecteur factices, sans visage) et l'en-tête de l'interface ; pas encore la géométrie v2 ni le suivi sur un vrai visage.

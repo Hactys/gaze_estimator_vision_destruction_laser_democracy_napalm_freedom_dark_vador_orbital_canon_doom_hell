@@ -76,6 +76,16 @@ RECAL_SIGMA = np.array([0.1, 0.2])  # a priori : offset (fraction de fenêtre), 
 EYE_OUTER_SPAN_CM = 9.0
 CAM_HFOV_DEG = 60.0
 
+# Qualité du suivi (tracker.qualite) : seuils des alertes affichées dans l'en-tête de l'interface
+LUMIERE_MIN, LUMIERE_MAX = 45, 225   # luminosité moyenne (0..255) du visage, ou de l'image sans visage
+LUMIERE_TAILLE = (64, 48)            # image réduite sur laquelle la luminosité est mesurée
+QUALITE_PART_TETE = 0.8              # alerte « tête trop tournée » à 80 % de l'angle où la mesure est rejetée
+QUALITE_INSTABLE = 0.05              # médiane des sauts du regard brut d'une image à l'autre (fraction de fenêtre)
+QUALITE_FENETRE = 10                 # images utilisées pour juger l'instabilité
+QUALITE_DELAI_S = 0.6                # un état doit durer ce temps avant d'être affiché (ou effacé)
+QUALITE_VISAGE, QUALITE_TETE = "Visage perdu", "Tête trop tournée"
+QUALITE_SOMBRE, QUALITE_CLAIRE, QUALITE_INSTABLE_TEXTE = "Lumière faible", "Trop de lumière", "Regard instable"
+
 FALLBACK_GAIN_X = 3.0            # mapping approximatif utilisé tant qu'on n'est pas calibré
 FALLBACK_GAIN_Y = 6.0
 
@@ -380,6 +390,61 @@ class Calibration:
         return model, train, cv, self.head_motion()
 
 
+# --- Qualité du suivi -------------------------------------------------------------------------
+def luminosite(image, lm=None):
+    """Luminosité moyenne (0..255) de la boîte du visage (landmarks MediaPipe normalisés), ou de
+    l'image entière sans visage. Mesurée sur une image réduite : coût négligeable."""
+    lw, lh = LUMIERE_TAILLE
+    gris = cv2.cvtColor(cv2.resize(image, (lw, lh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    if lm is not None:
+        def bornes(v, n):  # intervalle de pixels (au moins 1) couvert par les coordonnées v, dans [0, n]
+            a = min(max(int(min(v) * n), 0), n - 1)
+            return a, min(max(math.ceil(max(v) * n), a + 1), n)
+        (x0, x1), (y0, y1) = bornes([p.x for p in lm], lw), bornes([p.y for p in lm], lh)
+        gris = gris[y0:y1, x0:x1]
+    return float(gris.mean())
+
+
+def instabilite(hist, n=QUALITE_FENETRE):
+    """Médiane des sauts entre prédictions brutes successives (les saccades, brèves, sont ignorées)."""
+    pts = list(hist)[-n:]
+    if len(pts) < n:
+        return None
+    return float(np.median(np.linalg.norm(np.diff(np.asarray(pts, dtype=float), axis=0), axis=1)))
+
+
+def diagnostic(visage, lum, angles=None, angles_max=(MAX_YAW_DEG, MAX_PITCH_DEG), instable=None):
+    """Problème principal du suivi pour une image (texte court) ou None si tout va bien.
+    angles = (yaw, pitch) de la tête ; instable = instabilite() ou None (pas calibré)."""
+    if lum < LUMIERE_MIN:
+        return QUALITE_SOMBRE
+    if lum > LUMIERE_MAX:
+        return QUALITE_CLAIRE
+    if not visage:
+        return QUALITE_VISAGE
+    if angles is not None and any(abs(a) > QUALITE_PART_TETE * m for a, m in zip(angles, angles_max)):
+        return QUALITE_TETE
+    if instable is not None and instable > QUALITE_INSTABLE:
+        return QUALITE_INSTABLE_TEXTE
+    return None
+
+
+class Qualite:
+    """Stabilise le diagnostic dans le temps : un état (ou son absence) n'est adopté qu'après
+    `delai` secondes sans changement. Évite le clignotement de l'alerte (et les redessins complets)."""
+
+    def __init__(self, delai=QUALITE_DELAI_S):
+        self.delai = delai
+        self.etat, self._candidat, self._depuis = None, None, None
+
+    def update(self, mesure, now):
+        if mesure != self._candidat:
+            self._candidat, self._depuis = mesure, now
+        if mesure != self.etat and now - self._depuis >= self.delai:
+            self.etat = mesure
+        return self.etat
+
+
 # --- Caméra / modèle --------------------------------------------------------------------------
 def ensure_model():
     if os.path.exists(MODEL_PATH):
@@ -423,6 +488,7 @@ class GazeTracker:
       status   : texte d'état (calibré ou non, erreur de validation...)
       cal      : Calibration en cours ou None
       alive    : False si la caméra a cessé de répondre
+      qualite  : None si le suivi va bien, sinon un texte court (« Visage perdu », « Lumière faible »...)
 
     Les commandes (start_calibration, recenter, reset...) sont mises en file et exécutées par le
     thread du tracker au début du step() suivant : on peut les appeler depuis n'importe quel thread.
@@ -469,6 +535,7 @@ class GazeTracker:
         self.blink_until, self.last_ts, self.fps, self.last_frame = 0.0, -1, 0.0, None
         self.last_valid = None   # instant de la dernière mesure de regard exploitable
         self.head_pose = None    # (yaw, pitch, roll, distance cm approximative) ou None
+        self.qualite, self._qualite = None, Qualite()
         self.frame, self.frame_id, self.now, self.usable = None, 0, time.monotonic(), False
         self.alive = True
         self.start_time = time.monotonic()
@@ -543,6 +610,7 @@ class GazeTracker:
 
         feats, blink = None, 0.0
         self.head_pose = None
+        lum = luminosite(image, result.face_landmarks[0] if result.face_landmarks else None)  # avant annotation
         if result.face_landmarks:
             out = extract_features(result, w, h)
             if out is not None:
@@ -551,7 +619,7 @@ class GazeTracker:
                 dist = EYE_OUTER_SPAN_CM / (2 * math.tan(math.radians(CAM_HFOV_DEG) / 2) * max(feats[9], 1e-3))
                 self.head_pose = (float(feats[5]), float(feats[6]), 0.0, float(dist))
                 if self.annotate:
-                    lines = [f"FPS {self.fps:.0f}", f"blink {blink:.2f} (seuil {self.blink_threshold})",
+                    lines = [f"FPS {self.fps:.0f} | lum {lum:.0f}", f"blink {blink:.2f} (seuil {self.blink_threshold})",
                              f"yaw {feats[5]:+.0f} pitch {feats[6]:+.0f}",
                              f"fx {feats[0]:+.3f} fy {feats[1]:+.3f} bv {feats[3]:+.2f}"]
                     draw_camera_overlay(image, result.face_landmarks[0], w, h, lines)
@@ -582,6 +650,9 @@ class GazeTracker:
                                   self.filters[1](raw[1] + self.offset[1], t)])
             self.last_valid = now
 
+        mesure = diagnostic(feats is not None, lum, None if feats is None else (feats[5], feats[6]),
+                            (MAX_YAW_DEG, MAX_PITCH_DEG), instabilite(self.raw_hist) if self.model is not None else None)
+        self.qualite = self._qualite.update(mesure, now)
         self.frame, self.now, self.usable = image, now, usable
         self.frame_id += 1
         return True

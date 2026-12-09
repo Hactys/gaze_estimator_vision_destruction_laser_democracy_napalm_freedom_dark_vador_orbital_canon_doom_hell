@@ -36,7 +36,8 @@ qu'un `print` : les boutons `touches` et `ecrire` n'ont aucun effet.
 - [ ] Sauvegarder / recharger automatiquement la calibration au lancement
       (`save_calibration` / `load_calibration` existent dans `utils_v2` mais ne sont pas appelés par `main.py --v2`)
 - [ ] Afficher l'erreur de calibration (validation leave-one-out) et proposer de recommencer si elle est mauvaise
-- [ ] Indicateur de qualité du suivi (visage perdu, tête trop tournée, mauvaise lumière)
+- [x] Indicateur de qualité du suivi (visage perdu, tête trop tournée, mauvaise lumière, regard instable) :
+      `tracker.qualite`, affiché dans l'en-tête
 - [x] Mesurer la précision réelle (erreur moyenne en px / degrés) sur un protocole fixe, v1 vs v2 (`eyetracker-banc`, `--comparer`)
 - [ ] Régler les valeurs par défaut (`duree_clic`, filtres, zone morte) avec de vrais tests utilisateurs
 - [ ] Mode "pause" activable au regard (ex. fixer la zone morte longtemps / fermer les yeux) pour éviter les clics involontaires

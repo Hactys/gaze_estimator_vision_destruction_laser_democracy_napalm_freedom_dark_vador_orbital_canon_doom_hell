@@ -138,7 +138,7 @@ class ModeSafe:
 
 class TrackerSouris:
     """Remplace le GazeTracker par la souris (option --souris)."""
-    calibrating, calibrated, alive, status, frame, frame_id = False, True, True, "", None, 0
+    calibrating, calibrated, alive, status, frame, frame_id, qualite = False, True, True, "", None, 0, None
 
     def __init__(self):
         self.gaze = (0.5, 0.5)
@@ -247,7 +247,7 @@ def main():
     surveillant = config.Surveillant(chemin)
     horloge = pygame.time.Clock()
     afficher_camera = cfg.avance.afficher_camera
-    curseur, pop, etait_en_calibration = None, None, False
+    curseur, pop, etait_en_calibration, qualite = None, None, False, None
     print(__doc__)
 
     try:
@@ -405,7 +405,10 @@ def main():
                 boutons = nav.boutons()
 
             statut = None if tracker.calibrated else "Non calibré · touche C"
-            rendu.dessiner(nav.menu, nav.page, nav.npages, boutons, nav.fil(), statut,
+            if tracker.qualite != qualite:
+                qualite = tracker.qualite
+                print(f"[SUIVI] {qualite}" if qualite else "[SUIVI] qualité correcte")
+            rendu.dessiner(nav.menu, nav.page, nav.npages, boutons, nav.fil(), statut, qualite=qualite,
                            survol=cible if duree is not None else None,
                            progression=selecteur.progression(now, duree),
                            curseur=curseur, regard_ok=regard_ok, pop=pop, couleur_anneau=couleur,

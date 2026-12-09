@@ -53,7 +53,8 @@ from mediapipe.tasks.python.vision import FaceLandmarker, FaceLandmarkerOptions,
 from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_FPS, CAM_HEIGHT, CAM_WIDTH, CAL_COLLECT_S,
                    CAL_COLS, CAL_MARGIN, CAL_MIN_POINTS, CAL_MIN_SAMPLES, CAL_ROWS, CAL_SETTLE_S,
                    EYE_A, EYE_B, MODEL_PATH, ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF,
-                   OneEuroFilter, draw_camera_overlay, ensure_model, extract_features, fallback_gaze)
+                   OneEuroFilter, Qualite, diagnostic, draw_camera_overlay, ensure_model, extract_features,
+                   fallback_gaze, instabilite, luminosite)
 
 # --- Réglages géométriques ----------------------------------------------------------------------
 CAM_HFOV_DEG = 60.0     # champ horizontal supposé de la webcam (ajusté en partie par la calibration)
@@ -472,7 +473,7 @@ class Calibration3D:
 class GazeTracker:
     """Webcam + MediaPipe + modèle géométrique 3D. Même interface que utils.GazeTracker.
 
-    Attributs : gaze, frame, frame_id, usable, status, cal, alive (voir utils.GazeTracker), plus
+    Attributs : gaze, frame, frame_id, usable, status, cal, alive, qualite (voir utils.GazeTracker), plus
     head_pose (yaw, pitch, roll, distance cm) et calibration_hint.
     """
 
@@ -510,6 +511,7 @@ class GazeTracker:
         self.cam = None
         self.head, self.model, self.cal = None, None, None
         self.head_pose = None
+        self.qualite, self._qualite = None, Qualite()
         self.status = "NON CALIBRE - appuie sur C"
         self.blink_until, self.last_ts, self.fps, self.last_frame = 0.0, -1, 0.0, None
         self.last_valid = None
@@ -604,6 +606,7 @@ class GazeTracker:
         result = self.landmarker.detect_for_video(mp_image, ts)
 
         feats, blink, lmk, obs = None, 0.0, None, None
+        lum = luminosite(image, result.face_landmarks[0] if result.face_landmarks else None)  # avant annotation
         if result.face_landmarks:
             out = extract_features(result, w, h)
             if out is not None:
@@ -623,7 +626,7 @@ class GazeTracker:
 
         if self.annotate:
             if feats is not None:
-                lines = [f"FPS {self.fps:.0f}", f"blink {blink:.2f} (seuil {self.blink_threshold})"]
+                lines = [f"FPS {self.fps:.0f} | lum {lum:.0f}", f"blink {blink:.2f} (seuil {self.blink_threshold})"]
                 if self.head_pose is not None:
                     yaw, pitch, roll, dist = self.head_pose
                     lines.append(f"tete yaw {yaw:+.0f} pitch {pitch:+.0f} roll {roll:+.0f} {dist:.0f}cm")
@@ -661,6 +664,11 @@ class GazeTracker:
         else:
             usable = False
 
+        angles = self.head_pose[:2] if self.head_pose is not None else (
+            None if feats is None else (feats[5], feats[6]))  # avant calibration : pose donnée par MediaPipe
+        mesure = diagnostic(feats is not None, lum, angles, (MAX_HEAD_ANGLE_DEG, MAX_HEAD_ANGLE_DEG),
+                            instabilite(self.raw_hist) if self.model is not None else None)
+        self.qualite = self._qualite.update(mesure, now)
         self.frame, self.now, self.usable = image, now, usable
         self.frame_id += 1
         return True

@@ -335,7 +335,7 @@ class Rendu:
         return self._survols[k]
 
     # --- fond statique ---
-    def _construire_fond(self, surf_page, page, npages, fil, statut):
+    def _construire_fond(self, surf_page, page, npages, fil, statut, qualite=None):
         f = self.fond
         f.blit(surf_page, (0, 0))
         f.fill(self.t["fond"], (0, 0, self.d.w, self.d.entete))
@@ -357,9 +357,16 @@ class Rendu:
                     pygame.gfxdraw.aacircle(f, x, cy, r, self.accent)
                 else:
                     pygame.gfxdraw.aacircle(f, x, cy, r, self.t["texte_doux"])
+        x = self.d.w - max(self.d.bande, self.d.marge) - self.d.marge  # bord droit du texte, de droite à gauche
         if statut:
             img = self.texte(statut, self.petit, self.t["alerte"])
-            f.blit(img, img.get_rect(midright=(self.d.w - max(self.d.bande, self.d.marge) - self.d.marge, cy)))
+            x = f.blit(img, img.get_rect(midright=(x, cy))).left - self.petit
+        if qualite:  # qualité du suivi : pastille + texte court (« Visage perdu »...)
+            img = self.texte(qualite, self.petit, self.t["alerte"])
+            x = f.blit(img, img.get_rect(midright=(x, cy))).left
+            r = max(3, self.petit // 4)
+            pygame.gfxdraw.filled_circle(f, x - 3 * r, cy, r, self.t["alerte"])
+            pygame.gfxdraw.aacircle(f, x - 3 * r, cy, r, self.t["alerte"])
 
     # --- API ---
     def glisser(self, direction):
@@ -378,16 +385,17 @@ class Rendu:
         self.toast = (surf, rect, time.monotonic())
 
     def dessiner(self, menu, page, npages, boutons, fil, statut, survol, progression, curseur, regard_ok,
-                 pop=None, couleur_anneau=None, camera=None):
-        """Dessine une image. survol = GAUCHE/DROITE/index de case/None ; curseur = (x, y) en pixels."""
+                 pop=None, couleur_anneau=None, camera=None, qualite=None):
+        """Dessine une image. survol = GAUCHE/DROITE/index de case/None ; curseur = (x, y) en pixels ;
+        qualite = alerte de qualité du suivi (texte court) ou None, dans l'en-tête."""
         now = time.monotonic()
         ecran, d = self.ecran, self.d
         self.voile = False
         self.cle_page = (menu, page)
         surf_page = self._page(self.cle_page, boutons)
-        cle = (menu, page, npages, fil, statut)
-        if cle != self.cle_fond:
-            self._construire_fond(surf_page, page, npages, fil, statut)
+        cle = (menu, page, npages, fil, statut, qualite)
+        if cle != self.cle_fond:  # l'alerte de qualité est stabilisée (tracker) : changements rares
+            self._construire_fond(surf_page, page, npages, fil, statut, qualite)
             self.cle_fond, self.tout = cle, True
 
         if self.anim is not None:

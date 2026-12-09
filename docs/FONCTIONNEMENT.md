@@ -478,6 +478,21 @@ Avant d'être borné à 0..1, le regard est comparé à une zone égale à l'éc
 
 `mode_safe: non` désactive ce comportement.
 
+### Qualité du suivi (`tracker.qualite`)
+
+À chaque image, les deux trackers posent un diagnostic (`utils.diagnostic`) et l'exposent dans `tracker.qualite` : `None` si tout va bien, sinon un texte court, par ordre de priorité :
+
+| Texte | Condition (constantes de `utils.py`) |
+| --- | --- |
+| « Lumière faible » / « Trop de lumière » | luminosité moyenne hors de [`LUMIERE_MIN`, `LUMIERE_MAX`] = [45, 225] (sur 255) |
+| « Visage perdu » | MediaPipe ne trouve aucun visage exploitable |
+| « Tête trop tournée » | lacet ou tangage au-delà de `QUALITE_PART_TETE` = 80 % de l'angle où la mesure est rejetée (v1 : 40° / 35°, v2 : 50°) ; l'alerte arrive donc juste **avant** la perte du suivi |
+| « Regard instable » | (calibré seulement) médiane des sauts du regard brut d'une image à l'autre, sur les 10 dernières mesures, au-dessus de 5 % de la fenêtre ; la médiane ignore les saccades, brèves |
+
+- **Luminosité** (`luminosite`) : l'image est réduite à 64×48 et passée en niveaux de gris ; on fait la moyenne sur la boîte englobante des landmarks du visage (un contre-jour donne donc « Lumière faible » même si le fond est clair), ou sur toute l'image quand il n'y a pas de visage. Elle est mesurée avant les annotations de debug ; la vignette caméra (touche D) l'affiche (`lum`).
+- **Stabilisation** (`Qualite`) : un diagnostic n'est adopté qu'après `QUALITE_DELAI_S` = 0,6 s sans changement, et l'alerte ne disparaît qu'après 0,6 s sans problème. Un clignement ou une perte d'une fraction de seconde ne fait donc rien clignoter.
+- L'interface l'affiche dans l'en-tête, à droite (pastille et texte de la couleur `alerte` du thème, à gauche du statut « Non calibré »), et la console l'écrit à chaque changement (`[SUIVI] ...`). `TrackerSouris` a toujours `qualite = None`.
+
 ---
 
 ## 8. Boucle principale (`main.py`)
@@ -522,7 +537,7 @@ La boucle tourne tant que `tracker.alive` est vrai (la caméra répond), à `ima
    - un effet « pop » est lancé à l'endroit du regard ;
    - bande : `nav.defiler(±1)` et animation de glissement ;
    - bouton : point de recalibration envoyé au tracker (section 6.10), puis `executeur.lancer(bouton.etapes)`. Si le bouton ne fait pas de navigation, une bulle affiche son texte. Avec `retour_apres_action` et un sous-menu ouvert, une action `accueil` est mise en file **après** la séquence (le même thread exécute les deux dans l'ordre).
-8. **Dessin** : `rendu.dessiner(...)` avec la case survolée, la progression, le curseur, l'état du regard, le pop, la couleur de l'anneau et la vignette caméra éventuelle. Le statut « Non calibré · touche C » s'affiche en haut à droite tant qu'il n'y a pas de calibration.
+8. **Dessin** : `rendu.dessiner(...)` avec la case survolée, la progression, le curseur, l'état du regard, le pop, la couleur de l'anneau et la vignette caméra éventuelle. Le statut « Non calibré · touche C » s'affiche en haut à droite tant qu'il n'y a pas de calibration, et l'alerte de qualité du suivi (`tracker.qualite`, § 7) juste à sa gauche.
 
 À la sortie (Échap, fermeture, caméra perdue), le bloc `finally` ferme le tracker (arrêt du thread, libération de la caméra et de MediaPipe) puis pygame.
 
@@ -571,7 +586,7 @@ $$
 L'objectif est de redessiner le moins possible :
 
 - **Caches** : polices par taille, textes rendus (400 au plus), icônes redimensionnées, surfaces de page complètes (24 au plus), cartes en état « survolée » (48 au plus).
-- **Fond statique** (`self.fond`) : page courante, en-tête, bandes, zone morte. Il n'est reconstruit que si la clé `(menu, page, nombre de pages, fil, statut)` change.
+- **Fond statique** (`self.fond`) : page courante, en-tête, bandes, zone morte. Il n'est reconstruit que si la clé `(menu, page, nombre de pages, fil, statut, qualité)` change. L'alerte de qualité étant stabilisée par le tracker (0,6 s), elle ne provoque que de rares redessins complets.
 - **Rectangles sales** : à chaque image, on recopie le fond seulement sur les rectangles modifiés à l'image précédente (`self.sales`), on dessine les éléments mobiles (carte survolée, anneau, pop, bulle, vignette, curseur), et `pygame.display.update(rects)` n'envoie à l'écran que ces rectangles. Un `flip()` complet n'a lieu que si tout a changé.
 - **`construire(ecran)`** recalcule la disposition, les tailles (rayon des coins, anneau, texte) et les sprites. Il est appelé au démarrage et à chaque changement de taille de fenêtre.
 
@@ -588,6 +603,7 @@ L'objectif est de redessiner le moins possible :
 | Bulle de message | En bas au centre ; apparition en 0,12 s, disparition sur les 0,3 dernières secondes de `duree_message`. |
 | Curseur | Point blanc avec un halo de la couleur d'accent ; gris sans halo quand le regard est perdu. |
 | Indicateur de pages | Points en haut au centre, le point plein marque la page courante. |
+| Alerte de qualité | En haut à droite : pastille et texte court (« Visage perdu »…) de la couleur `alerte` du thème, dans le fond statique. |
 | Vignette caméra | En bas à gauche, largeur max(160 px, 1/5 de la fenêtre), convertie seulement quand une nouvelle image arrive (`frame_id`). |
 
 ### 9.4 Écran de calibration (`dessiner_calibration`)
@@ -827,6 +843,7 @@ Ces fichiers sont les étapes qui ont mené à `src/eyetracker/`. Ils ne sont pl
 
 - **Clavier non branché** : `touches` et `ecrire` ne font qu'afficher dans la console (§ 11.5). La table AZERTY d'`ecrire` pour uinput est prête (`azerty.py`).
 - **Calibration non conservée** : `save_calibration` / `load_calibration` existent mais ne sont appelées par aucun `main` (§ 6.11).
+- **Seuils de qualité** : les seuils de luminosité et d'instabilité sont des valeurs raisonnables, pas encore réglées avec de vrais utilisateurs.
 - **Valeurs par défaut incohérentes** : l'en-tête de `config.yaml` affirme que « les valeurs écrites ici SONT les valeurs par défaut », mais plusieurs diffèrent de `DEFAUTS` dans `config.py` (plein écran, bandes, zone morte, recalibration ; tableau § 10.3). Supprimer une ligne du YAML ne redonne donc pas la valeur écrite.
 - **En-tête comptée comme première ligne** : pour `zone_at`, regarder la bande d'en-tête au-dessus d'une case de la première ligne vise cette case.
 - **Erreur inattendue dans une séquence** : une `ErreurAction` interrompt la séquence, mais une autre exception (bug, programme introuvable pour `lancer`…) affiche « Erreur : … » et **laisse continuer** les étapes suivantes.

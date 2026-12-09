@@ -72,6 +72,10 @@ RECAL_WINDOW_S = 0.5     # images prises avant l'instant du point
 RECAL_NOISE = 0.03       # bruit typique par échantillon (fraction de fenêtre)
 RECAL_SIGMA = np.array([0.1, 0.2])  # a priori : offset (fraction de fenêtre), gain (sans unité)
 
+# Distance caméra approximative (head_pose) : largeur entre les coins externes des yeux et champ de la webcam
+EYE_OUTER_SPAN_CM = 9.0
+CAM_HFOV_DEG = 60.0
+
 FALLBACK_GAIN_X = 3.0            # mapping approximatif utilisé tant qu'on n'est pas calibré
 FALLBACK_GAIN_Y = 6.0
 
@@ -464,6 +468,7 @@ class GazeTracker:
         self.status = "NON CALIBRE - appuie sur C"
         self.blink_until, self.last_ts, self.fps, self.last_frame = 0.0, -1, 0.0, None
         self.last_valid = None   # instant de la dernière mesure de regard exploitable
+        self.head_pose = None    # (yaw, pitch, roll, distance cm approximative) ou None
         self.frame, self.frame_id, self.now, self.usable = None, 0, time.monotonic(), False
         self.alive = True
         self.start_time = time.monotonic()
@@ -537,10 +542,14 @@ class GazeTracker:
         result = self.landmarker.detect_for_video(mp_image, ts)
 
         feats, blink = None, 0.0
+        self.head_pose = None
         if result.face_landmarks:
             out = extract_features(result, w, h)
             if out is not None:
                 feats, blink = out
+                # distance approximative : largeur apparente des yeux (hs, fraction de l'image), focale supposée
+                dist = EYE_OUTER_SPAN_CM / (2 * math.tan(math.radians(CAM_HFOV_DEG) / 2) * max(feats[9], 1e-3))
+                self.head_pose = (float(feats[5]), float(feats[6]), 0.0, float(dist))
                 if self.annotate:
                     lines = [f"FPS {self.fps:.0f}", f"blink {blink:.2f} (seuil {self.blink_threshold})",
                              f"yaw {feats[5]:+.0f} pitch {feats[6]:+.0f}",

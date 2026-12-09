@@ -13,3 +13,6 @@ dist/
 .pytest_cache/
 .coverage
 htmlcov/
+
+# Résultats du banc de mesure
+resultats_banc/

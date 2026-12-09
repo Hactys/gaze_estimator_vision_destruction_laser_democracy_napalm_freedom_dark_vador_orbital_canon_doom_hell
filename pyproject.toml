@@ -19,10 +19,12 @@ dependencies = [
 [project.optional-dependencies]
 voix = ["piper-tts"]
 raspberry = ["gpiozero"]
+banc = ["matplotlib"]
 dev = ["pytest"]
 
 [project.scripts]
 eyetracker = "eyetracker.main:main"
+eyetracker-banc = "eyetracker.banc.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -1,0 +1,424 @@
+"""Passation du banc de mesure (pygame) et ligne de commande `eyetracker-banc`.
+
+    eyetracker-banc                       # tracker v1, configuration par défaut
+    eyetracker-banc --v2                  # tracker v2
+    eyetracker-banc --ecran-cm 34.5       # largeur physique de l'écran (sinon lue dans l'EDID si possible)
+    eyetracker-banc --distance-cm 60      # distance œil-écran (sinon estimée par le tracker)
+    eyetracker-banc --simulation          # tracker simulé à paramètres connus (démonstration, sans caméra)
+    eyetracker-banc --souris              # la souris remplace le regard (tester le déroulé)
+    eyetracker-banc --analyser resultats_banc/2026-12-09_14h30_v1     # refaire l'analyse / le rapport
+    eyetracker-banc --comparer DOSSIER_V1 DOSSIER_V2                  # tableau comparatif
+
+Déroulé : calibration (touche C de l'application, ≈ 45 s en v1, ≈ 65 s en v2), puis 4 phases de mesure
+(≈ 100 s au total) séparées par des pauses au rythme de l'utilisateur. Résultats dans
+resultats_banc/<date>_<tracker>/ : mesures.csv, session.json, resultats.json, rapport.html.
+"""
+import argparse
+import math
+import sys
+import time
+import webbrowser
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pygame
+import pygame.gfxdraw
+
+from .. import config
+from ..chemins import DOSSIER_CONFIG
+from . import analyse, protocole, rapport, simulation
+
+FPS_SIMULE = 30.0
+
+
+# --- Taille physique de l'écran -----------------------------------------------------------------
+def largeur_ecran_edid(w_px, h_px):
+    """Largeur en cm de l'unique écran branché, lue dans son EDID (Linux). None si ambigu ou incohérent."""
+    trouves = []
+    for c in sorted(Path("/sys/class/drm").glob("card*-*")):
+        try:
+            if (c / "status").read_text().strip() != "connected":
+                continue
+            edid = (c / "edid").read_bytes()
+        except OSError:
+            continue
+        if len(edid) < 128:
+            continue
+        # taille en mm du premier descripteur de timing détaillé, sinon taille en cm de l'en-tête
+        wmm, hmm = edid[66] | ((edid[68] & 0xF0) << 4), edid[67] | ((edid[68] & 0x0F) << 8)
+        if not (wmm and hmm):
+            wmm, hmm = edid[21] * 10, edid[22] * 10
+        if wmm and hmm:
+            trouves.append((c.name.split("-", 1)[1], wmm / 10, hmm / 10))
+    if len(trouves) != 1:
+        return None
+    nom, wcm, hcm = trouves[0]
+    if abs((wcm / hcm) / (w_px / h_px) - 1) > 0.08:  # proportions différentes de l'écran affiché : méfiance
+        return None
+    return wcm, f"EDID de l'écran {nom}"
+
+
+# --- Trackers de substitution -------------------------------------------------------------------
+class TrackerSourisBanc:
+    """La souris remplace le regard (mode synchrone). Sert à vérifier le déroulé du banc."""
+    calibrating, calibrated, alive, status, frame, frame_id, annotate = False, True, True, "souris", None, 0, False
+
+    def __init__(self):
+        self.gaze, self.offset = np.array([0.5, 0.5]), np.zeros(2)
+        self.raw_hist, self.head_pose = deque(maxlen=20), None
+        self.last_valid, self.usable, self.now = None, False, time.monotonic()
+        self._prochain = time.monotonic()
+
+    def step(self):
+        attente = self._prochain - time.monotonic()
+        if attente > 0:
+            time.sleep(attente)
+        self._prochain = max(self._prochain + 1 / FPS_SIMULE, time.monotonic())
+        self.now = time.monotonic()
+        w, h = pygame.display.get_surface().get_size()
+        x, y = pygame.mouse.get_pos()
+        self.usable = bool(pygame.mouse.get_focused())
+        if self.usable:
+            self.gaze = np.array([x / w, y / h])
+            self.raw_hist.append(self.gaze.copy())
+            self.last_valid = self.now
+        self.frame_id += 1
+        return True
+
+    def gaze_fresh(self, max_age):
+        return self.last_valid is not None and time.monotonic() - self.last_valid <= max_age
+
+    def calibration_state(self):
+        return None
+
+    def close(self):
+        pass
+
+    start_calibration = cancel_calibration = recenter = reset = lambda self: None
+
+
+# --- Passation ----------------------------------------------------------------------------------
+class Arret(Exception):
+    """Échap pendant la passation (les mesures déjà faites sont gardées)."""
+
+
+class Passation:
+    def __init__(self, cfg, ecran, tracker, rendu, phases, auto=False):
+        self.auto = auto            # enchaîner sans attendre Espace (tests automatiques)
+        self.cfg, self.ecran, self.tracker, self.rendu, self.phases = cfg, ecran, tracker, rendu, phases
+        self.w, self.h = ecran.get_size()
+        self.t = rendu.t
+        self.lignes = []
+        self.affiches = []          # (phase, essai) dans l'ordre d'affichage, pour dater les mesures
+        self.courant = None         # (phase, essai) affiché
+        self.fond_selection = None
+        if hasattr(tracker, "cible"):  # tracker simulé : il « regarde » la cible affichée
+            tracker.cible = self._cible_vue
+
+    # --- outils ---
+    def _cible_vue(self):
+        if self.courant is None:
+            return protocole.CENTRE, False, "pause"
+        ph, e = self.courant
+        return e.position(time.monotonic()), e.trajectoire is not None, ph.nom
+
+    def _pas(self):
+        """Une image caméra : met à jour le regard. Arrêt si la caméra ne répond plus."""
+        if not self.tracker.step():
+            raise Arret("caméra")
+
+    def _evenements(self):
+        """Touches pressées (liste) ; Échap lève Arret."""
+        touches = []
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                raise Arret("fenêtre fermée")
+            if ev.type == pygame.KEYDOWN:
+                if ev.key == pygame.K_ESCAPE:
+                    raise Arret("Échap")
+                touches.append(ev.key)
+        return touches
+
+    def _texte(self, lignes, titre=None, bas=None):
+        r, ecran = self.rendu, self.ecran
+        ecran.fill(self.t["fond"])
+        y = self.h * 0.28
+        if titre:
+            img = r.texte(titre, round(r.petit * 1.8), self.t["texte"])
+            ecran.blit(img, img.get_rect(midtop=(self.w // 2, y)))
+            y += img.get_height() * 1.8
+        for li in lignes:
+            img = r.texte(li, r.petit, self.t["texte"])
+            ecran.blit(img, img.get_rect(midtop=(self.w // 2, y)))
+            y += img.get_height() * 1.5
+        if bas:
+            img = r.texte(bas, r.petit, self.t["texte_doux"])
+            ecran.blit(img, img.get_rect(midbottom=(self.w // 2, self.h - 2 * r.d.marge)))
+        pygame.display.flip()
+
+    def attendre(self, lignes, titre=None, bas="Espace : continuer   ·   Échap : arrêter", touches=(pygame.K_SPACE,)):
+        """Écran d'information ; le tracker continue de tourner (filtre et caméra restent « chauds »)."""
+        self.courant = None
+        self._texte(lignes, titre, bas)
+        if self.auto:
+            self._pas()
+            return touches[0]
+        while True:
+            self._pas()
+            for k in self._evenements():
+                if k in touches:
+                    return k
+
+    def _cible(self, x, y, croix=False):
+        R = max(9, round(0.013 * self.h))
+        x, y = round(x), round(y)
+        pygame.gfxdraw.filled_circle(self.ecran, x, y, R, self.rendu.accent)
+        pygame.gfxdraw.aacircle(self.ecran, x, y, R, self.rendu.accent)
+        pygame.gfxdraw.filled_circle(self.ecran, x, y, max(2, R // 4), self.t["fond"])
+        if croix:
+            L = 3 * R
+            pygame.draw.line(self.ecran, self.t["texte"], (x - L, y), (x - R - 3, y), 2)
+            pygame.draw.line(self.ecran, self.t["texte"], (x + R + 3, y), (x + L, y), 2)
+            pygame.draw.line(self.ecran, self.t["texte"], (x, y - L), (x, y - R - 3), 2)
+            pygame.draw.line(self.ecran, self.t["texte"], (x, y + R + 3), (x, y + L), 2)
+
+    def _fond_selection(self):
+        """Découpage réel de l'interface (cases, bandes, zone morte), dessiné une fois."""
+        if self.fond_selection is None:
+            d = self.rendu.d
+            s = pygame.Surface((self.w, self.h)).convert()
+            s.fill(self.t["fond"])
+            for rc in list(d.cartes) + list(d.bandes.values()):
+                pygame.draw.rect(s, self.t["carte"], rc, border_radius=d.marge)
+                pygame.draw.rect(s, self.t["contour"], rc, width=2, border_radius=d.marge)
+            if d.a > 0 and d.b > 0:
+                pygame.draw.polygon(s, self.t["morte"], d.contour_zone_morte(d.marge))
+            self.fond_selection = s
+        return self.fond_selection
+
+    def _enregistrer(self):
+        tr = self.tracker
+        if not self.affiches:
+            return
+        # la mesure appartient à l'essai affiché au moment de la prise de vue
+        ph, e = self.affiches[-1]
+        for ph_i, e_i in reversed(self.affiches):
+            if e_i.debut <= tr.now:
+                ph, e = ph_i, e_i
+                break
+        else:
+            return
+        if tr.now > e.debut + e.duree + 0.2:
+            return
+        valide = tr.last_valid is not None and tr.last_valid == tr.now
+        brut = (np.asarray(tr.raw_hist[-1]) + tr.offset) if valide and tr.raw_hist else None
+        self.lignes.append(simulation.ligne(tr.now, ph.nom, e.index, valide, tr.gaze, brut,
+                                            getattr(tr, "head_pose", None)))
+
+    # --- étapes ---
+    def calibrer(self):
+        from ..main import afficher_consigne
+        tr = self.tracker
+        while True:
+            tr.start_calibration()
+            self._pas()
+            while tr.calibrating:
+                self._pas()
+                for ev in pygame.event.get():
+                    if ev.type == pygame.QUIT or (ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE):
+                        tr.cancel_calibration()
+                        self._pas()
+                        raise Arret("calibration annulée")
+                self.rendu.dessiner_calibration(tr.calibration_state())
+                afficher_consigne(self.rendu, getattr(tr, "calibration_hint", None))
+            if tr.calibrated:
+                return tr.status
+            self.attendre(["La calibration a échoué (visage perdu, trop de clignements ?).",
+                               "Vérifie l'éclairage et ta position, puis recommence."],
+                              "Calibration échouée", "C : recommencer   ·   Échap : quitter", touches=(pygame.K_c,))
+
+    def phase(self, ph, k, n):
+        self.attendre(ph.consigne, f"Phase {k}/{n} — {ph.titre}  ({ph.duree:.0f} s)")
+        for e in ph.essais:
+            e.debut = None
+            fin = None
+            while fin is None or time.monotonic() < fin:
+                self._pas()
+                self._enregistrer()
+                self._evenements()
+                now = time.monotonic()
+                # dessin de l'image courante
+                if ph.nom == "selection":
+                    self.ecran.blit(self._fond_selection(), (0, 0))
+                else:
+                    self.ecran.fill(self.t["fond"])
+                if e.debut is not None:
+                    x, y = e.position(now)
+                else:
+                    x, y = e.cible or protocole.position_trajectoire(e.trajectoire, 0.0)
+                self._cible(x * self.w, y * self.h, croix=ph.nom == "selection")
+                if ph.nom == "tete":
+                    img = self.rendu.texte("Yeux sur le point · tourne lentement la tête", self.rendu.petit,
+                                           self.t["texte_doux"])
+                    self.ecran.blit(img, img.get_rect(midtop=(self.w // 2, self.rendu.d.marge)))
+                pygame.display.flip()
+                if e.debut is None:     # première image de l'essai : c'est l'instant d'apparition réel
+                    e.debut = time.monotonic()
+                    fin = e.debut + e.duree
+                    self.courant = (ph, e)
+                    self.affiches.append((ph, e))
+        self.courant = None
+
+
+def _creer_tracker(args, cfg):
+    if args.simulation:
+        return simulation.TrackerSimule(graine=int(time.time()), min_cutoff=cfg.avance.filtre_stabilite,
+                                        beta=cfg.avance.filtre_reactivite), "simulation"
+    if args.souris:
+        return TrackerSourisBanc(), "souris"
+    from ..main import creer_tracker
+    return creer_tracker(cfg.avance, args.v2), "v2" if args.v2 else "v1"
+
+
+def passation(args):
+    chemin = args.config or config.chercher(DOSSIER_CONFIG)
+    try:
+        cfg = config.charger(chemin)
+    except config.ErreurConfig as e:
+        print(e)
+        sys.exit(1)
+
+    pygame.init()
+    pygame.display.set_caption("Eye Tracker — banc de mesure")
+    ecran_ref = pygame.display.get_desktop_sizes()[0]
+    if args.fenetre:
+        ecran = pygame.display.set_mode(tuple(int(v) for v in cfg.ecran.taille_fenetre))
+    else:
+        ecran = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    w, h = ecran.get_size()
+
+    from ..interface import Rendu
+    rendu = Rendu(cfg)
+    rendu.construire(ecran)
+    rendu.ecran.fill(rendu.t["fond"])
+    img = rendu.texte("Chargement du tracker…", rendu.petit, rendu.t["texte"])
+    ecran.blit(img, img.get_rect(center=(w // 2, h // 2)))
+    pygame.display.flip()
+
+    # taille physique (ramenée à la fenêtre si elle n'occupe pas tout l'écran)
+    largeur_cm, source = args.ecran_cm, "option --ecran-cm"
+    if largeur_cm is None:
+        edid = largeur_ecran_edid(*ecran_ref)
+        if edid:
+            largeur_cm, source = edid
+    if largeur_cm is not None:
+        largeur_cm *= w / ecran_ref[0]
+
+    tracker, nom = _creer_tracker(args, cfg)
+    if not args.souris:
+        pygame.mouse.set_visible(False)
+    params_disp = protocole.params_disposition(cfg.ecran)
+    phases = protocole.construire(w, h, params_disp, cfg.reglages.duree_clic)
+    date = datetime.now()
+    session = protocole.nouvelle_session(
+        phases, w, h, params_disp, cfg.reglages.duree_clic, cfg.avance.delai_perte_regard, nom,
+        largeur_cm=largeur_cm, source_largeur=source if largeur_cm else None, distance_cm=args.distance_cm,
+        filtres=dict(min_cutoff=cfg.avance.filtre_stabilite, beta=cfg.avance.filtre_reactivite),
+        date=date.strftime("%Y-%m-%d %H:%M"))
+    dossier = Path(args.sortie) / f"{date.strftime('%Y-%m-%d_%Hh%M')}_{nom}"
+
+    p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto)
+    calib = "calibration " + ("≈ 65 s" if args.v2 else "≈ 45 s") if nom in ("v1", "v2") else "pas de calibration"
+    try:
+        p.attendre([
+            "Ce banc mesure la précision et la réactivité de l'eye tracker.",
+            f"Déroulé : {calib}, puis 4 courtes phases ({protocole.duree_totale(phases):.0f} s de mesures en tout),",
+            "séparées par des pauses : tu reprends quand tu veux avec Espace.",
+            "Installe-toi comme pour une utilisation normale, et regarde chaque point sans le quitter des yeux.",
+            "Le curseur n'est pas affiché : c'est voulu, il ne faut pas le suivre."],
+            "Banc de mesure de l'eye tracker", "Espace : commencer   ·   Échap : quitter")
+        if nom in ("v1", "v2"):
+            session["calibration"] = p.calibrer()
+        for k, ph in enumerate(phases, 1):
+            p.phase(ph, k, len(phases))
+    except Arret as e:
+        session["interrompu"] = True
+        print(f"Passation interrompue ({e}).")
+    finally:
+        tracker.close()
+
+    if not p.lignes:
+        pygame.quit()
+        print("Aucune mesure enregistrée.")
+        return
+    session["phases"] = [dict(nom=ph.nom, titre=ph.titre, consigne=ph.consigne,
+                              essais=[e.vers_dict() for e in ph.essais]) for ph in phases]
+    analyse.enregistrer(dossier, session, p.lignes)
+    p._texte(["Analyse des mesures…"], "Terminé")
+    r, u = rapport.generer(dossier, session, p.lignes, figures=not args.sans_figures)
+    s = r["synthese"]
+    lignes = [s["verdict"], ""] + [f"{c['critere']} : {c['valeur']} ({c['libelle']})" for c in s["criteres"]]
+    lignes += ["", f"Rapport : {dossier / 'rapport.html'}"]
+    try:
+        p.attendre(lignes, "Résultats", "Espace ou Échap : quitter")
+    except Arret:
+        pass
+    pygame.quit()
+    afficher_resume(r, dossier)
+    if not args.sans_ouvrir:
+        webbrowser.open((dossier / "rapport.html").resolve().as_uri())
+
+
+def afficher_resume(r, dossier):
+    s = r["synthese"]
+    print("\n" + s["verdict"])
+    for c in s["criteres"]:
+        print(f"  [{c['libelle']:>11}] {c['critere']} : {c['valeur']}")
+    for c in s["conclusions"]:
+        print("  - " + c)
+    for c in s["limites"]:
+        print("  ! " + c)
+    print(f"\nRésultats : {dossier}/ (rapport.html, resultats.json, mesures.csv)")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="eyetracker-banc", description="Banc de mesure de l'eye tracker.")
+    ap.add_argument("config", nargs="?", help="fichier de configuration (défaut : config/config.yaml)")
+    ap.add_argument("--v2", action="store_true", help="tracker v2 (modèle 3D)")
+    ap.add_argument("--souris", action="store_true", help="la souris remplace le regard")
+    ap.add_argument("--simulation", action="store_true", help="tracker simulé à paramètres connus")
+    ap.add_argument("--ecran-cm", type=float, help="largeur physique de l'écran en cm")
+    ap.add_argument("--distance-cm", type=float, help="distance œil-écran en cm")
+    ap.add_argument("--sortie", default="resultats_banc", help="dossier des résultats (défaut : resultats_banc)")
+    ap.add_argument("--fenetre", action="store_true", help="fenêtre au lieu du plein écran")
+    ap.add_argument("--sans-figures", action="store_true", help="rapport sans figures (plus rapide)")
+    ap.add_argument("--sans-ouvrir", action="store_true", help="ne pas ouvrir le rapport dans le navigateur")
+    ap.add_argument("--analyser", metavar="DOSSIER", help="refaire l'analyse d'une passation enregistrée")
+    ap.add_argument("--comparer", nargs="+", metavar="DOSSIER", help="comparer plusieurs passations")
+    ap.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+
+    if args.analyser:
+        session, lignes = analyse.charger(args.analyser)
+        if args.ecran_cm:
+            session["ecran"].update(largeur_cm=args.ecran_cm, source_largeur="option --ecran-cm")
+        if args.distance_cm:
+            session["distance_cm"] = args.distance_cm
+        r, _ = rapport.generer(args.analyser, session, lignes, figures=not args.sans_figures)
+        afficher_resume(r, Path(args.analyser))
+        return
+    if args.comparer:
+        sortie = Path(args.sortie) / "comparaison.html"
+        sortie.parent.mkdir(parents=True, exist_ok=True)
+        rapport.comparer(args.comparer, sortie)
+        print(f"Comparaison : {sortie}")
+        if not args.sans_ouvrir:
+            webbrowser.open(sortie.resolve().as_uri())
+        return
+    passation(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -140,3 +140,13 @@ def test_gros_biais_fait_echouer_les_clics(simulation):
     assert r["selection"]["taux"] < 0.7
     assert r["synthese"]["niveau_global"] == 3
     assert r["grille_actuelle"]["dans_la_case"] < 0.5
+
+
+def test_enregistrement_et_rapport(simulation, tmp_path):
+    from eyetracker.banc import rapport
+    r, _, session, lignes = passer(simulation)
+    analyse.enregistrer(tmp_path, session, lignes)
+    session2, lignes2 = analyse.charger(tmp_path)
+    r2, _ = rapport.generer(tmp_path, session2, lignes2, figures=False)
+    assert (tmp_path / "rapport.html").exists() and (tmp_path / "resultats.json").exists()
+    assert r2["fixation"]["exactitude_moyenne"] == pytest.approx(r["fixation"]["exactitude_moyenne"], rel=1e-4)

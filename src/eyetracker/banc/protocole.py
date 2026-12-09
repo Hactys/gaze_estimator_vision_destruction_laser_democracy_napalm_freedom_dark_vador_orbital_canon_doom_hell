@@ -1,16 +1,21 @@
 """Protocole du banc de mesure : enchaînement des essais, trajectoires des cibles, unités physiques.
 
-Le protocole est volontairement court (≈ 100 s de mesures, hors calibration et pauses) mais chaque
+Le protocole est volontairement court (≈ 110 s de mesures, hors calibration et pauses) mais chaque
 phase alimente plusieurs analyses :
 
   1. fixation  : 15 cibles fixes (dont le centre au début, au milieu et à la fin)
                  -> exactitude, stabilité, taille de cible fiable, dérive, ET réactivité (chaque
                     changement de cible est un échelon : latence, temps de montée, dépassement) ;
   2. poursuite : une cible en mouvement lent (Lissajous) puis rapide (cercle)
-                 -> retard du système, gain, erreur en mouvement ;
-  3. tete      : fixer le centre en bougeant la tête -> robustesse aux mouvements de tête ;
-  4. selection : fixer le centre des vraies cases de l'interface -> taux de clics réussis avec la
-                 durée de fixation configurée (rejoué hors ligne avec le Selecteur de l'application).
+                 -> gain, erreur en mouvement, estimation du retard ;
+  3. tete      : fixer le centre en tournant la tête, guidé par un repère « nez » qui parcourt les
+                 bords de l'écran -> robustesse aux mouvements de tête (px par degré de rotation) ;
+  4. selection : fixer le centre des vraies cases de l'interface (20 essais) -> clics réussis,
+                 omissions et mauvaises cases avec la durée de fixation configurée (rejoué hors
+                 ligne avec le Selecteur de l'application, sans et avec recalibration au clic).
+
+L'ordre des cibles et la durée des fixations sont tirés au hasard à chaque passation (graine
+enregistrée dans session.json) : l'utilisateur ne peut pas anticiper les sauts.
 
 Hypothèse de base du banc : pendant la fenêtre de mesure, l'utilisateur regarde vraiment la cible.
 Les fenêtres excluent le début de chaque essai (saccade, convergence du filtre) pour la rendre crédible.
@@ -38,17 +43,30 @@ POURSUITE_EXCLUSION = 0.6      # s après le départ : amorce de la poursuite oc
 # amplitudes en fraction de la hauteur pour y, de la largeur pour x (le cercle est corrigé du rapport w/h)
 # (le sens de parcours est tiré au hasard à chaque passation)
 POURSUITES = [
-    dict(nom="lente (Lissajous)", amplitude=(0.35, 0.30), freq=(0.1, 0.2), phase=(0.0, 0.0), duree=10.0),
-    dict(nom="rapide (cercle)", amplitude=(None, 0.28), freq=(0.4, 0.4), phase=(math.pi / 2, 0.0), duree=6.0),
+    dict(nom="lente (Lissajous)", amplitude=(0.35, 0.30), freq=(0.2, 0.3), phase=(0.0, 0.0), duree=7.0),
+    dict(nom="rapide (cercle)", amplitude=(None, 0.28), freq=(0.4, 0.4), phase=(math.pi / 2, 0.0), duree=5.0),
 ]
 
 # --- Tête ---------------------------------------------------------------------------------------
-TETE_DUREE = 10.0
-TETE_EXCLUSION = 1.0
+# Les yeux restent sur le point central ; un repère « nez » parcourt l'écran et l'utilisateur pointe
+# le nez dessus. Nez au bord de l'écran ≈ ±15–20° en yaw (écran de 30–35 cm à 40–60 cm), ±10–12° en
+# pitch : l'amplitude ne dépend plus de l'utilisateur. Images clés (t en s, x, y normalisés).
+TETE_EXCLUSION = 1.0           # s : repère au centre, pose de repos
+TETE_BORD = 0.03               # position du repère au bord de l'écran
+TETE_GUIDE = [(0.0, 0.5, 0.5), (1.0, 0.5, 0.5), (2.8, 1 - TETE_BORD, 0.5), (6.4, TETE_BORD, 0.5),
+              (8.2, 0.5, 0.5), (9.4, 0.5, TETE_BORD), (11.8, 0.5, 1 - TETE_BORD), (13.0, 0.5, 0.5)]
+TETE_DUREE = TETE_GUIDE[-1][0]
 
 # --- Sélection ----------------------------------------------------------------------------------
-SELECTION_MARGE = 1.3          # s ajoutées à duree_clic : temps d'aller sur la case + déclenchement
-SELECTION_REPETITIONS = 2      # chaque case est visée 2 fois (les bandes une fois)
+# Chaque essai s'arrête SELECTION_APRES s après le déclenchement du clic (Selecteur rejoué en direct
+# pendant la passation), et au plus tard duree_clic + SELECTION_MARGE_MAX s après l'apparition de la
+# croix (les clics réussis des passations réelles prennent 2,3 à 3,2 s pour une fixation de 2 s).
+# On garde ainsi la durée de fixation réelle de l'application tout en faisant 20 essais.
+SELECTION_ESSAIS = 20          # bandes de défilement 2 fois chacune, les cases se partagent le reste
+SELECTION_BANDES = 2
+SELECTION_MARGE_MAX = 1.5      # s ajoutées à duree_clic : durée maximale d'un essai
+SELECTION_APRES = 0.3          # s enregistrées après le déclenchement
+SELECTION_TYPIQUE = 0.7        # s ajoutées à duree_clic pour un essai typique (durée prévue)
 
 
 @dataclass
@@ -61,6 +79,8 @@ class Essai:
     zone: object = None             # sélection : index de case ou "gauche" / "droite"
     exclusion: float = 0.0          # s exclues au début pour les mesures « en régime établi »
     debut: float | None = None      # instant réel d'apparition (renseigné pendant la passation)
+    guide: list | None = None       # tête : images clés (t, x, y) du repère « nez »
+    fin: float | None = None        # instant réel de fin (sélection : peut précéder debut + duree)
 
     def position(self, t):
         """Position (x, y) normalisée de la cible à l'instant absolu t."""
@@ -77,7 +97,8 @@ class Essai:
         for k in ("cible",):
             if d.get(k) is not None:
                 d[k] = tuple(d[k])
-        return cls(**d)
+        connus = cls.__dataclass_fields__
+        return cls(**{k: v for k, v in d.items() if k in connus})
 
 
 @dataclass
@@ -89,7 +110,14 @@ class Phase:
 
     @property
     def duree(self):
+        """Durée maximale (s)."""
         return sum(e.duree for e in self.essais)
+
+    def duree_prevue(self, duree_clic=None):
+        """Durée attendue (s) : les essais de sélection s'arrêtent peu après le clic."""
+        if self.nom != "selection" or duree_clic is None:
+            return self.duree
+        return sum(min(e.duree, duree_clic + SELECTION_TYPIQUE) for e in self.essais)
 
 
 def position_trajectoire(tr, dt):
@@ -98,6 +126,17 @@ def position_trajectoire(tr, dt):
     (cx, cy), (ax, ay), (fx, fy), (px, py) = tr["centre"], tr["amplitude"], tr["freq"], tr["phase"]
     return (cx + ax * math.sin(2 * math.pi * fx * u + px),
             cy + ay * math.sin(2 * math.pi * fy * u + py))
+
+
+def position_guide(guide, dt):
+    """Position (x, y) du repère « nez » dt secondes après le début de l'essai (interpolation linéaire)."""
+    if dt <= guide[0][0]:
+        return tuple(guide[0][1:])
+    for (t0, x0, y0), (t1, x1, y1) in zip(guide, guide[1:]):
+        if dt <= t1:
+            a = (dt - t0) / (t1 - t0) if t1 > t0 else 1.0
+            return x0 + a * (x1 - x0), y0 + a * (y1 - y0)
+    return tuple(guide[-1][1:])
 
 
 def vitesse_trajectoire(tr, dt):
@@ -140,6 +179,20 @@ def nouvelle_graine():
     return random.SystemRandom().randrange(2 ** 31)
 
 
+def _cibles_selection(d, w, h, rng):
+    """SELECTION_ESSAIS cibles : chaque bande SELECTION_BANDES fois, les cases se partagent le reste
+    (aussi également que possible), dans un ordre aléatoire sans deux fois la même zone de suite."""
+    cartes = [(i, (r.centerx / w, r.centery / h)) for i, r in enumerate(d.cartes)]
+    bandes = [(k, (r.centerx / w, r.centery / h)) for k, r in d.bandes.items()] * SELECTION_BANDES
+    n_cases = max(SELECTION_ESSAIS - len(bandes), len(cartes))
+    cases = []
+    while len(cases) < n_cases:
+        tour = list(cartes)
+        rng.shuffle(tour)
+        cases += tour[:n_cases - len(cases)]
+    return _melanger_sans_repetition(cases + bandes, rng, cle=lambda c: c[0])
+
+
 def construire(w, h, params_disp, duree_clic, graine=None):
     """Liste des phases du protocole pour une fenêtre de w x h pixels.
     graine : ordre et rythme des cibles (None : tirée au hasard ; voir nouvelle_graine)."""
@@ -171,28 +224,32 @@ def construire(w, h, params_disp, duree_clic, graine=None):
         pou.essais.append(Essai("poursuite", i, POURSUITE_DEPART + p["duree"], trajectoire=tr,
                                 exclusion=POURSUITE_DEPART + POURSUITE_EXCLUSION))
 
-    # 3. tête
+    # 3. tête, guidée par le repère « nez »
     tete = Phase("tete", "Mouvements de tête", [
-        "Garde les yeux sur le point central pendant 10 secondes,",
-        "et pendant ce temps tourne LENTEMENT la tête : gauche-droite, haut-bas,",
-        "puis avance et recule un peu (amplitude naturelle, comme quand on bouge sur sa chaise)."])
-    tete.essais = [Essai("tete", 0, TETE_DUREE, cible=CENTRE, exclusion=TETE_EXCLUSION)]
+        f"Garde les yeux sur le point central pendant {TETE_DUREE:.0f} secondes.",
+        "Un cercle « nez » va parcourir les bords de l'écran : tourne LENTEMENT la tête pour pointer",
+        "ton nez vers ce cercle (gauche-droite, puis haut-bas), sans quitter le point des yeux."])
+    tete.essais = [Essai("tete", 0, TETE_DUREE, cible=CENTRE, exclusion=TETE_EXCLUSION,
+                         guide=[list(k) for k in TETE_GUIDE])]
 
     # 4. sélection : centre des vraies cases (et des bandes de défilement)
     d = disposition(w, h, params_disp)
-    cibles = [(i, (r.centerx / w, r.centery / h)) for i, r in enumerate(d.cartes)] * SELECTION_REPETITIONS
-    cibles += [(k, (r.centerx / w, r.centery / h)) for k, r in d.bandes.items()]
-    _melanger_sans_repetition(cibles, rng, cle=lambda c: c[0])
+    cibles = _cibles_selection(d, w, h, rng)
     sel = Phase("selection", "Sélection", [
         "Les cases de l'interface s'affichent. Une croix indique la case à « cliquer » :",
-        f"regarde la croix jusqu'à ce qu'elle se déplace (≈ {duree_clic + SELECTION_MARGE:.1f} s par case).",
+        f"regarde la croix jusqu'à ce qu'elle se déplace (≈ {duree_clic + SELECTION_TYPIQUE:.1f} s par case).",
         "C'est le test le plus proche de l'usage réel."])
-    sel.essais = [Essai("selection", i, duree_clic + SELECTION_MARGE, cible=p, zone=z)
+    sel.essais = [Essai("selection", i, duree_clic + SELECTION_MARGE_MAX, cible=p, zone=z)
                   for i, (z, p) in enumerate(cibles)]
     return [fix, pou, tete, sel]
 
 
-def duree_totale(phases):
+def duree_totale(phases, duree_clic=None):
+    """Durée attendue des mesures (s), hors calibration et pauses. Sans duree_clic : durée maximale."""
+    return sum(p.duree_prevue(duree_clic) for p in phases)
+
+
+def duree_max(phases):
     return sum(p.duree for p in phases)
 
 
@@ -241,11 +298,15 @@ class Unites:
 
 
 def nouvelle_session(phases, w, h, params_disp, duree_clic, delai_perte_regard, tracker, largeur_cm=None,
-                     source_largeur=None, distance_cm=None, filtres=None, date=None, graine=None):
-    """Description d'une passation (enregistrée dans session.json, relue par l'analyse)."""
-    return dict(version=1, tracker=tracker, date=date, graine=graine,
+                     source_largeur=None, distance_cm=None, filtres=None, date=None, graine=None, selection=None,
+                     safe=None, recalibration=None):
+    """Description d'une passation (enregistrée dans session.json, relue par l'analyse).
+    selection : paramètres du Selecteur (ex. période de grâce) ; safe : mode safe (actif, zone, délai) ;
+    recalibration : paramètres de la recalibration au clic (pour le rejeu hors ligne)."""
+    return dict(version=2, tracker=tracker, date=date, graine=graine,
                 ecran=dict(w=w, h=h, largeur_cm=largeur_cm, source_largeur=source_largeur),
                 distance_cm=distance_cm, disposition=params_disp, duree_clic=duree_clic,
-                delai_perte_regard=delai_perte_regard, filtres=filtres or {}, calibration=None, interrompu=False,
+                delai_perte_regard=delai_perte_regard, filtres=filtres or {}, selection=selection or {},
+                safe=safe, recalibration=recalibration or {}, calibration=None, interrompu=False,
                 phases=[dict(nom=p.nom, titre=p.titre, consigne=p.consigne, essais=[e.vers_dict() for e in p.essais])
                         for p in phases])

@@ -4,9 +4,12 @@ le retard... injectés) et à essayer le banc sans caméra (eyetracker-banc --si
 Modèle :
   * œil « humain » : saccade vers chaque nouvelle cible après une latence de ~200 ms (durée ~50 ms),
     poursuite sans retard d'une cible mobile une fois rattrapée, micro-mouvements de fixation ;
-  * tracker : retard de traitement fixe, biais affine + légère distorsion quadratique, erreur
-    proportionnelle à la rotation de la tête, bruit blanc + dérive lente (AR(1)), pertes (clignements),
-    puis le même filtre One Euro que l'application.
+  * tracker : retard de traitement fixe (`latence` : de la prise de vue à la sortie du regard, exposé
+    comme tracker.t_capture), biais affine + légère distorsion quadratique, erreur proportionnelle à
+    la rotation de la tête, bruit blanc + dérive lente (AR(1)), clignements (image aberrante juste
+    avant la coupure, comme la paupière qui se ferme sans atteindre le seuil ; une partie peut ne pas
+    être détectée du tout : pic de quelques images sans coupure), puis le même filtre One Euro que
+    l'application.
 """
 import math
 import random
@@ -22,7 +25,12 @@ class ModeleSimule:
     def __init__(self, graine=0, biais=(0.012, -0.018), gain=(0.06, -0.04), courbure=0.05,
                  bruit=(0.006, 0.009), bruit_lent=0.004, latence=0.07, latence_saccade=0.2,
                  duree_saccade=0.05, taux_clignement=0.2, duree_perte=0.25, erreur_tete=0.0012,
+                 aberration=0.25, non_detectes=0.0, latence_affichage=0.012, derive=(0.0, 0.0),
                  min_cutoff=0.6, beta=3.0):
+        """aberration : décalage vertical (fraction de la hauteur) de l'image qui précède chaque coupure ;
+        non_detectes : part des clignements non détectés (2 images aberrantes, pas de coupure) ;
+        latence_affichage : de la sortie du regard à l'affichage (s) ; derive : biais ajouté par
+        minute (fraction de la fenêtre, x et y)."""
         from ..utils import ONE_EURO_D_CUTOFF, OneEuroFilter  # import tardif : MediaPipe
         self.rng = random.Random(graine)
         self.np_rng = np.random.default_rng(graine)
@@ -30,6 +38,10 @@ class ModeleSimule:
         self.bruit, self.bruit_lent = np.array(bruit), bruit_lent
         self.latence, self.latence_saccade, self.duree_saccade = latence, latence_saccade, duree_saccade
         self.taux_clignement, self.duree_perte, self.erreur_tete = taux_clignement, duree_perte, erreur_tete
+        self.aberration, self.non_detectes = aberration, non_detectes
+        self.latence_affichage, self.derive = latence_affichage, np.array(derive)
+        self.pic, self.perte_prevue, self.t0 = 0, 0.0, None
+        self.clignements = []        # (t, détecté) : vérité terrain pour les tests
         self.filtres = [OneEuroFilter(min_cutoff, beta, ONE_EURO_D_CUTOFF) for _ in range(2)]
         self.oeil = None
         self.saccade = None          # (début, fin, départ, arrivée)
@@ -83,9 +95,21 @@ class ModeleSimule:
         yaw, pitch, dist = self._tete(t, phase)
         dt = 1 / 30 if self.t_prec is None else max(t - self.t_prec, 1e-3)
         self.t_prec = t
-        if t >= self.perte_jusqua and self.rng.random() < self.taux_clignement * dt:
-            self.perte_jusqua = t + self.duree_perte * self.rng.uniform(0.7, 1.4)
-        if t < self.perte_jusqua:
+        if self.t0 is None:
+            self.t0 = t
+        if t >= self.perte_jusqua and self.pic == 0 and self.rng.random() < self.taux_clignement * dt:
+            detecte = self.rng.random() >= self.non_detectes
+            self.clignements.append((t, detecte))
+            self.pic = (1 if self.aberration else 0) if detecte else 2
+            self.perte_prevue = self.duree_perte * self.rng.uniform(0.7, 1.4) if detecte else 0.0
+            if self.pic == 0:
+                self.perte_jusqua = t + self.perte_prevue
+        aberrant = self.pic > 0
+        if aberrant:  # la paupière se ferme : image encore acceptée, mais regard faux
+            self.pic -= 1
+            if self.pic == 0 and self.perte_prevue:
+                self.perte_jusqua = t + 1e-6 + self.perte_prevue
+        if t < self.perte_jusqua and not aberrant:
             return False, None, None, (yaw, pitch, dist)
         e = self._oeil_retarde(t)
         c = e - 0.5
@@ -93,14 +117,17 @@ class ModeleSimule:
         self.lent = a * self.lent + math.sqrt(1 - a * a) * self.np_rng.normal(0, self.bruit_lent, 2)
         brut = (e + self.biais + self.gain * c + self.courbure * c * c * np.array([1, 1])
                 + self.erreur_tete * np.array([yaw, pitch])
-                + self.lent + self.np_rng.normal(0, 1, 2) * self.bruit)
+                + self.lent + self.np_rng.normal(0, 1, 2) * self.bruit + self.derive * (t - self.t0) / 60)
+        if aberrant:
+            brut[1] += self.aberration or 0.3
         filtre = np.array([self.filtres[k](brut[k], t) for k in range(2)])
         return True, filtre, brut, (yaw, pitch, dist)
 
 
 def simuler(phases, modele=None, fps=30.0, pause=2.0, graine=0):
     """Passation complète simulée hors ligne (sans pygame, en accéléré).
-    Retourne les lignes de mesures (même format que l'application) ; renseigne essai.debut."""
+    Retourne les lignes de mesures (même format que l'application) ; renseigne essai.debut et essai.fin.
+    Horodatage : prise de vue à t − latence, regard disponible à t, affiché à t + latence_affichage."""
     modele = modele or ModeleSimule(graine=graine)
     rng = random.Random(graine + 1)
     lignes, t = [], 10.0
@@ -115,21 +142,28 @@ def simuler(phases, modele=None, fps=30.0, pause=2.0, graine=0):
             while t < e.debut + e.duree:
                 pos = e.position(t)
                 ok, g, r, (yaw, pitch, dist) = modele.mesurer(t, pos, e.trajectoire is not None, ph.nom)
-                lignes.append(ligne(t, ph.nom, e.index, ok, g, r, (yaw, pitch, 0.0, dist)))
+                lignes.append(ligne(t, ph.nom, e.index, ok, g, r, (yaw, pitch, 0.0, dist),
+                                    t_capture=t - modele.latence if ok else None, t_sortie=t,
+                                    t_affiche=t + modele.latence_affichage))
                 t += (1 / fps) * rng.uniform(0.9, 1.1)
+            e.fin = t
             derniere = e.position(t)
     return lignes
 
 
-def ligne(t, phase, essai, valide, gaze, brut, tete):
-    """Une ligne du fichier de mesures."""
+def ligne(t, phase, essai, valide, gaze, brut, tete, t_capture=None, t_sortie=None, t_affiche=None):
+    """Une ligne du fichier de mesures. t_capture : prise de vue de l'image dont vient le regard ;
+    t_sortie : regard disponible pour l'interface ; t_affiche : image affichée (time.monotonic)."""
     nan = float("nan")
     gx, gy = (float(gaze[0]), float(gaze[1])) if valide else (nan, nan)
     rx, ry = (float(brut[0]), float(brut[1])) if valide and brut is not None else (nan, nan)
     yaw, pitch, dist = (float(tete[0]), float(tete[1]), float(tete[3]) if tete[3] is not None else nan) \
         if tete is not None else (nan, nan, nan)
+    def temps(x):
+        return float(x) if x is not None else nan
     return dict(t=t, phase=phase, essai=essai, valide=int(bool(valide)), gx=gx, gy=gy, rx=rx, ry=ry,
-                yaw=yaw, pitch=pitch, dist=dist)
+                yaw=yaw, pitch=pitch, dist=dist, t_capture=temps(t_capture), t_sortie=temps(t_sortie),
+                t_affiche=temps(t_affiche))
 
 
 class TrackerSimule:
@@ -143,6 +177,7 @@ class TrackerSimule:
         self.gaze, self.offset = np.array([0.5, 0.5]), np.zeros(2)
         self.raw_hist = deque(maxlen=20)
         self.last_valid, self.usable, self.head_pose = None, False, None
+        self.t_capture = None        # prise de vue de l'image dont vient le regard courant
         self.now, self.fps, self._prochain = time.monotonic(), fps, time.monotonic()
 
     def step(self):
@@ -158,6 +193,7 @@ class TrackerSimule:
             self.gaze = g
             self.raw_hist.append(r)
             self.last_valid = self.now
+            self.t_capture = self.now - self.modele.latence
         self.frame_id += 1
         return True
 

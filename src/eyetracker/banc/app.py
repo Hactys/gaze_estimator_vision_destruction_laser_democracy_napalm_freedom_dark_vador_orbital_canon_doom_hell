@@ -10,7 +10,8 @@
     eyetracker-banc --comparer DOSSIER_V1 DOSSIER_V2                  # tableau comparatif
 
 Déroulé : calibration (touche C de l'application, ≈ 45 s en v1, ≈ 65 s en v2), puis 4 phases de mesure
-(≈ 100 s au total) séparées par des pauses au rythme de l'utilisateur. Résultats dans
+(≈ 110 s au total, 130 s au plus) séparées par des pauses au rythme de l'utilisateur. L'ordre et le
+rythme des cibles sont tirés au hasard (graine enregistrée). Résultats dans
 resultats_banc/<date>_<tracker>/ : mesures.csv, session.json, resultats.json, rapport.html.
 """
 import argparse
@@ -99,14 +100,37 @@ class TrackerSourisBanc:
     start_calibration = cancel_calibration = recenter = reset = lambda self: None
 
 
+# --- Paramètres de l'application enregistrés dans la session (lus de façon tolérante) -------------
+def params_selection(cfg):
+    """Période de grâce du Selecteur (reglages.tolerance_sortie, ou toute clé « grace » / « tolerance »)."""
+    for section in ("reglages", "avance"):
+        sec = getattr(cfg, section, None)
+        for k, v in (vars(sec).items() if sec is not None else ()):
+            if ("grace" in k or "tolerance" in k) and isinstance(v, (int, float)) and not isinstance(v, bool):
+                return dict(grace=float(v), cle=f"{section}.{k}")
+    return {}
+
+
+def params_safe(cfg):
+    av = cfg.avance
+    if not hasattr(av, "mode_safe"):
+        return None
+    return dict(actif=bool(av.mode_safe), zone=getattr(av, "zone_safe", 110), delai=getattr(av, "delai_safe", 0.3))
+
+
+def params_recalibration(cfg):
+    return {k: v for k, v in vars(cfg.avance).items() if k.startswith("recalibration")}
+
+
 # --- Passation ----------------------------------------------------------------------------------
 class Arret(Exception):
     """Échap pendant la passation (les mesures déjà faites sont gardées)."""
 
 
 class Passation:
-    def __init__(self, cfg, ecran, tracker, rendu, phases, auto=False):
+    def __init__(self, cfg, ecran, tracker, rendu, phases, auto=False, session=None):
         self.auto = auto            # enchaîner sans attendre Espace (tests automatiques)
+        self.session = session or {}
         self.cfg, self.ecran, self.tracker, self.rendu, self.phases = cfg, ecran, tracker, rendu, phases
         self.w, self.h = ecran.get_size()
         self.t = rendu.t
@@ -210,12 +234,15 @@ class Passation:
                 break
         else:
             return
-        if tr.now > e.debut + e.duree + 0.2:
+        if tr.now > (e.fin or e.debut + e.duree) + 0.2:
             return
         valide = tr.last_valid is not None and tr.last_valid == tr.now
         brut = (np.asarray(tr.raw_hist[-1]) + tr.offset) if valide and tr.raw_hist else None
+        # t_capture : prise de vue de l'image dont vient le regard (trackers récents) ; t_sortie : maintenant
         self.lignes.append(simulation.ligne(tr.now, ph.nom, e.index, valide, tr.gaze, brut,
-                                            getattr(tr, "head_pose", None)))
+                                            getattr(tr, "head_pose", None), t_capture=getattr(tr, "t_capture", None),
+                                            t_sortie=time.monotonic()))
+        return self.lignes[-1]
 
     # --- étapes ---
     def calibrer(self):
@@ -239,15 +266,43 @@ class Passation:
                                "Vérifie l'éclairage et ta position, puis recommence."],
                               "Calibration échouée", "C : recommencer   ·   Échap : quitter", touches=(pygame.K_c,))
 
+    def _guide(self, x, y):
+        """Repère « nez » de la phase tête : anneau creux, à viser avec le nez (pas avec les yeux)."""
+        R = max(20, round(0.035 * self.h))
+        x, y = round(x), round(y)
+        for k in range(3):
+            pygame.gfxdraw.aacircle(self.ecran, x, y, R - k, self.t["texte"])
+        img = self.rendu.texte("nez", self.rendu.petit, self.t["texte_doux"])
+        self.ecran.blit(img, img.get_rect(midtop=(x, min(y + R + 4, self.h - img.get_height()))))
+
+    def _selection_directe(self, e):
+        """Logique de sélection de l'application pendant l'essai : l'essai s'arrête peu après le clic."""
+        grace, safe = analyse.params_selection(self.session)
+        sd = analyse.SelectionDirecte(self.rendu.d, self.session.get("duree_clic", 2.0),
+                                      self.session.get("delai_perte_regard", 0.5), grace, safe)
+        tr = self.tracker
+        if tr.last_valid is not None:
+            sd.amorcer(tr.last_valid, tr.gaze)
+        return sd
+
     def phase(self, ph, k, n):
-        self.attendre(ph.consigne, f"Phase {k}/{n} — {ph.titre}  ({ph.duree:.0f} s)")
+        duree = ph.duree_prevue(self.session.get("duree_clic"))
+        self.attendre(ph.consigne, f"Phase {k}/{n} — {ph.titre}  (≈ {duree:.0f} s)")
         for e in ph.essais:
-            e.debut = None
+            e.debut, e.fin = None, None
             fin = None
+            sd = None
             while fin is None or time.monotonic() < fin:
                 self._pas()
-                self._enregistrer()
+                ligne = self._enregistrer()
                 self._evenements()
+                tr = self.tracker
+                if sd is not None and tr.now >= e.debut:
+                    valide = tr.last_valid is not None and tr.last_valid == tr.now
+                    _, clic = sd.pas(tr.now, valide, tr.gaze)
+                    if clic:  # clic déclenché : encore SELECTION_APRES s de mesures, puis essai suivant
+                        fin = min(fin, time.monotonic() + protocole.SELECTION_APRES)
+                        sd = None
                 now = time.monotonic()
                 # dessin de l'image courante
                 if ph.nom == "selection":
@@ -260,15 +315,23 @@ class Passation:
                     x, y = e.cible or protocole.position_trajectoire(e.trajectoire, 0.0)
                 self._cible(x * self.w, y * self.h, croix=ph.nom == "selection")
                 if ph.nom == "tete":
-                    img = self.rendu.texte("Yeux sur le point · tourne lentement la tête", self.rendu.petit,
+                    if e.guide is not None:
+                        gx, gy = protocole.position_guide(e.guide, now - e.debut if e.debut is not None else 0.0)
+                        self._guide(gx * self.w, gy * self.h)
+                    img = self.rendu.texte("Yeux sur le point · pointe le nez vers le cercle", self.rendu.petit,
                                            self.t["texte_doux"])
                     self.ecran.blit(img, img.get_rect(midtop=(self.w // 2, self.rendu.d.marge)))
                 pygame.display.flip()
+                if ligne is not None:   # instant où l'image calculée avec ce regard est affichée
+                    ligne["t_affiche"] = time.monotonic()
                 if e.debut is None:     # première image de l'essai : c'est l'instant d'apparition réel
                     e.debut = time.monotonic()
                     fin = e.debut + e.duree
                     self.courant = (ph, e)
                     self.affiches.append((ph, e))
+                    if ph.nom == "selection":
+                        sd = self._selection_directe(e)
+            e.fin = time.monotonic()
         self.courant = None
 
 
@@ -327,15 +390,17 @@ def passation(args):
         phases, w, h, params_disp, cfg.reglages.duree_clic, cfg.avance.delai_perte_regard, nom,
         largeur_cm=largeur_cm, source_largeur=source if largeur_cm else None, distance_cm=args.distance_cm,
         filtres=dict(min_cutoff=cfg.avance.filtre_stabilite, beta=cfg.avance.filtre_reactivite),
-        date=date.strftime("%Y-%m-%d %H:%M"), graine=graine)
+        date=date.strftime("%Y-%m-%d %H:%M"), graine=graine, selection=params_selection(cfg), safe=params_safe(cfg),
+        recalibration=params_recalibration(cfg))
     dossier = Path(args.sortie) / f"{date.strftime('%Y-%m-%d_%Hh%M')}_{nom}"
 
-    p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto)
+    p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto, session=session)
     calib = "calibration " + ("≈ 65 s" if args.v2 else "≈ 45 s") if nom in ("v1", "v2") else "pas de calibration"
     try:
         p.attendre([
             "Ce banc mesure la précision et la réactivité de l'eye tracker.",
-            f"Déroulé : {calib}, puis 4 courtes phases ({protocole.duree_totale(phases):.0f} s de mesures en tout),",
+            f"Déroulé : {calib}, puis 4 courtes phases (≈ {protocole.duree_totale(phases, cfg.reglages.duree_clic):.0f} s "
+            "de mesures en tout),",
             "séparées par des pauses : tu reprends quand tu veux avec Espace.",
             "Installe-toi comme pour une utilisation normale, et regarde chaque point sans le quitter des yeux.",
             "Le curseur n'est pas affiché : c'est voulu, il ne faut pas le suivre."],

@@ -6,10 +6,17 @@ Vocabulaire (usage courant en oculométrie, cf. Holmqvist et al., « Eye Trackin
     (écart-type spatial, RMS échantillon à échantillon, aire de l'ellipse BCEA à 68 %) ;
   * perte de données : part des images sans mesure exploitable (visage perdu, clignement...).
 
+Clignements : chaque coupure du regard est entourée d'images fausses (la paupière qui se ferme
+avant que le clignement soit détecté, puis le filtre qui a absorbé cette image et met 300 à 400 ms
+à revenir). Ces fenêtres sont repérées (ainsi que les pics brefs sans coupure : clignements non
+détectés) et exclues des mesures d'exactitude, de stabilité, de réactivité et de tête ; elles sont
+comptées à part. Les clics, eux, sont rejoués sur toutes les mesures, comme dans l'application.
+
 Tout est calculé en pixels, puis converti en cm et en degrés d'angle visuel quand la taille de
 l'écran et la distance de l'utilisateur sont connues.
 """
 import csv
+import inspect
 import json
 import math
 from pathlib import Path
@@ -26,16 +33,40 @@ RETARDS = np.arange(-0.10, 0.801, 0.005)  # s : retards testés pour la poursuit
 GRILLES = [(1, 2), (2, 2), (2, 3), (3, 3), (3, 4), (4, 4), (4, 5), (5, 6)]
 BOOTSTRAP = 2000
 
+# clignements (voir docs/analyse_banc_2026-12-09.md § 5.1)
+CLIGNEMENT_AVANT = 0.1        # s avant une coupure : image(s) aberrante(s), paupière qui se ferme
+CLIGNEMENT_APRES = 0.4        # s après le retour du regard : le filtre a absorbé l'image aberrante
+PIC_SEUIL = 0.12              # écart (fraction de min(w, h)) d'une image à ses voisines : pic
+PIC_VOISINS = 3               # images de chaque côté pour juger d'un pic
+FIX_MIN_IMAGES = 6            # images propres minimum pour exploiter une fixation
+
+# tête : en dessous de cette amplitude (5–95 %, en degrés) la pente est trop mal déterminée
+TETE_AMPLITUDE_MIN = 8.0
+
+# rejeu de la sélection avec recalibration au clic (approximation de ce que fait le tracker)
+REJEU_PART_CENTRE = 0.5       # défaut de avance.recalibration_part_centre
+REJEU_ECART_PLEIN, REJEU_ECART_MAX = 0.5, 0.9   # si main.poids_recalibration n'existe pas : écart au
+#   centre de la case (fraction de la demi-case) jusqu'auquel le clic compte pleinement / au-delà duquel il est ignoré
+SELECTION_ETABLISSEMENT = 0.9  # s : début d'un essai de sélection exclu de la dérive
+
+# quantiles 97,5 % de la loi de Student (intervalle de confiance des pentes)
+_STUDENT = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160,
+            2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056,
+            2.052, 2.048, 2.045, 2.042]
+
 
 # --- Entrées / sorties --------------------------------------------------------------------------
-COLONNES = ["t", "phase", "essai", "valide", "gx", "gy", "rx", "ry", "yaw", "pitch", "dist"]
+# t_capture : prise de vue de l'image dont vient le regard ; t_sortie : regard disponible pour
+# l'interface ; t_affiche : image affichée (absentes des passations antérieures à décembre 2026)
+COLONNES = ["t", "phase", "essai", "valide", "gx", "gy", "rx", "ry", "yaw", "pitch", "dist",
+            "t_capture", "t_sortie", "t_affiche"]
 
 
 def enregistrer(dossier, session, lignes):
     dossier = Path(dossier)
     dossier.mkdir(parents=True, exist_ok=True)
     with open(dossier / "mesures.csv", "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=COLONNES)
+        w = csv.DictWriter(f, fieldnames=COLONNES, extrasaction="ignore", restval="nan")
         w.writeheader()
         for li in lignes:
             w.writerow({k: (f"{v:.6f}" if isinstance(v, float) else v) for k, v in li.items()})
@@ -46,9 +77,16 @@ def charger(dossier):
     dossier = Path(dossier)
     session = json.loads((dossier / "session.json").read_text())
     with open(dossier / "mesures.csv", newline="") as f:
-        lignes = [{k: (v if k == "phase" else (int(v) if k in ("essai", "valide") else float(v)))
-                   for k, v in li.items()} for li in csv.DictReader(f)]
+        lignes = [{k: (v if k == "phase" else (int(v) if k in ("essai", "valide") else _flottant(v)))
+                   for k, v in li.items() if k is not None} for li in csv.DictReader(f)]
     return session, lignes
+
+
+def _flottant(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return float("nan")
 
 
 def phases_session(session):
@@ -83,6 +121,26 @@ def wilson(k, n, z=1.96):
     c = (p + z * z / (2 * n)) / (1 + z * z / n)
     d = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
     return max(0.0, c - d), min(1.0, c + d)
+
+
+def student(ddl):
+    """Quantile 97,5 % de la loi de Student à ddl degrés de liberté."""
+    if ddl < 1:
+        return float("nan")
+    return _STUDENT[ddl - 1] if ddl <= len(_STUDENT) else 1.96 + 2.5 / ddl
+
+
+def regression(x, y):
+    """Moindres carrés y = x @ coef. Retourne (coef, demi-largeur de l'IC95 de chaque coefficient)."""
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    n, k = x.shape
+    coef, *_ = np.linalg.lstsq(x, y, rcond=None)
+    if n <= k:
+        return coef, np.full(k, float("nan"))
+    res = y - x @ coef
+    s2 = float(res @ res) / (n - k)
+    cov = s2 * np.linalg.pinv(x.T @ x)
+    return coef, student(n - k) * np.sqrt(np.maximum(np.diag(cov), 0))
 
 
 def premier_passage(t, s, seuil):
@@ -144,59 +202,153 @@ class Donnees:
         self.yaw = np.array([li["yaw"] for li in lignes], dtype=float)
         self.pitch = np.array([li["pitch"] for li in lignes], dtype=float)
         self.dist = np.array([li["dist"] for li in lignes], dtype=float)
+        nan = float("nan")
+        for k in ("t_capture", "t_sortie", "t_affiche"):  # absentes des anciennes passations
+            setattr(self, k, np.array([li.get(k, nan) for li in lignes], dtype=float))
         self.valide &= np.all(np.isfinite(self.g), axis=1)
         self.brut_ok = self.valide & np.all(np.isfinite(self.r), axis=1)
+        self.w, self.h = w, h
+        self.evenements = detecter_clignements(self, w, h)
+        self.fenetre = np.zeros(len(self.t), dtype=bool)   # image dans une fenêtre de clignement
+        for ev in self.evenements:
+            self.fenetre |= (self.t >= ev["debut"]) & (self.t <= ev["fin"])
+        self.propre = self.valide & ~self.fenetre
+        self.brut_propre = self.brut_ok & ~self.fenetre
 
     def masque(self, phase, essai=None):
         m = self.phase == phase
         return m if essai is None else m & (self.essai == essai)
 
 
+def detecter_clignements(d, w, h):
+    """Fenêtres de clignement : coupures du regard (avec CLIGNEMENT_AVANT avant et CLIGNEMENT_APRES
+    après), et pics brefs sans coupure (clignements non détectés : une ou deux images loin de leurs
+    voisines, qui, elles, sont d'accord entre elles). Les pics ne sont pas cherchés pendant la phase
+    « tête », où l'erreur varie vite et légitimement avec la rotation : y exclure des images retirerait
+    surtout les poses extrêmes, qui déterminent la pente. Retourne une liste triée d'évènements."""
+    seuil = PIC_SEUIL * min(w, h)
+    pos = np.where(np.isfinite(d.r).all(axis=1)[:, None], d.r, d.g)   # brut si possible
+    evs = []
+    n = len(d.t)
+    i = 0
+    while i < n:      # coupures : suites d'images sans regard, entre deux images valides
+        if d.valide[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and not d.valide[j]:
+            j += 1
+        if i > 0 and j < n and d.phase[i - 1] == d.phase[j]:
+            avant = pos[i - 2:i] if i >= 2 else pos[:0]
+            apres = pos[j:j + 2]
+            evs.append(dict(type="coupure" if d.t[j] - d.t[i] < 1.0 else "perte", debut=float(d.t[i] - CLIGNEMENT_AVANT),
+                            fin=float(d.t[j] + CLIGNEMENT_APRES), duree=float(d.t[j] - d.t[i]),
+                            phase=str(d.phase[i]), essai=int(d.essai[i]),
+                            saut_avant=float(np.linalg.norm(avant[1] - avant[0])) if len(avant) == 2 else float("nan"),
+                            saut_apres=float(np.linalg.norm(apres[1] - apres[0])) if len(apres) == 2 else float("nan")))
+        i = j
+    idx = np.nonzero(d.valide)[0]       # pics : sur les images valides consécutives
+    for k in range(PIC_VOISINS, len(idx) - PIC_VOISINS):
+        i = idx[k]
+        g, dr = idx[k - PIC_VOISINS:k], idx[k + 1:k + 1 + PIC_VOISINS]
+        if d.t[dr[-1]] - d.t[g[0]] > 0.6 or d.phase[g[0]] != d.phase[dr[-1]] or d.phase[i] == "tete":
+            continue
+        mg, md = np.median(pos[g], axis=0), np.median(pos[dr], axis=0)
+        if np.linalg.norm(mg - md) < 2 * seuil and np.linalg.norm(pos[i] - (mg + md) / 2) > seuil:
+            evs.append(dict(type="pic", debut=float(d.t[i] - CLIGNEMENT_AVANT), fin=float(d.t[i] + CLIGNEMENT_APRES),
+                            duree=0.0, phase=str(d.phase[i]), essai=int(d.essai[i]),
+                            saut_avant=float(np.linalg.norm(pos[i] - mg)), saut_apres=float("nan")))
+    evs.sort(key=lambda e: e["debut"])
+    fusion = []           # fenêtres qui se chevauchent : un seul évènement (la coupure l'emporte sur le pic)
+    for ev in evs:
+        if fusion and ev["debut"] <= fusion[-1]["fin"]:
+            prec = fusion[-1]
+            if ev["type"] != "pic" and prec["type"] == "pic":
+                fusion[-1] = dict(ev, debut=prec["debut"], fin=max(prec["fin"], ev["fin"]))
+            else:
+                prec["fin"] = max(prec["fin"], ev["fin"])
+            continue
+        fusion.append(ev)
+    return fusion
+
+
 # --- Analyses par phase -------------------------------------------------------------------------
-def analyser_fixations(d, essais, w, h, u):
-    ech = np.array([w, h], dtype=float)
-    par_essai, erreurs_vec, erreurs_brutes = [], [], []
-    for e in essais:
-        m = d.masque("fixation", e.index)
-        fen = m & (d.t >= e.debut + e.exclusion)
-        ok = fen & d.valide
-        cible = np.array(e.cible) * ech
-        res = dict(index=e.index, cible=list(e.cible), cible_px=cible.tolist(), debut=e.debut,
-                   n=int(fen.sum()), n_valides=int(ok.sum()))
-        res["perte"] = 1 - res["n_valides"] / res["n"] if res["n"] else 1.0
-        if ok.sum() >= 8:
-            pts, brut = d.g[ok], d.r[ok & d.brut_ok]
-            moy = pts.mean(axis=0)
-            ev = pts - cible
-            erreurs_vec.append(ev)
-            erreurs_brutes.append(np.linalg.norm(brut - cible, axis=1) if len(brut) else np.empty(0))
-            res.update(
-                moyenne=moy.tolist(), biais=(moy - cible).tolist(), exactitude=float(np.linalg.norm(moy - cible)),
+def _stats_points(pts, brut, cible):
+    """Exactitude et stabilité d'un nuage de mesures (px) autour d'une cible."""
+    moy = pts.mean(axis=0)
+    ev = pts - cible
+    return dict(moyenne=moy.tolist(), biais=(moy - cible).tolist(), exactitude=float(np.linalg.norm(moy - cible)),
                 erreur_mediane=float(np.median(np.linalg.norm(ev, axis=1))),
                 r95=float(np.percentile(np.linalg.norm(ev, axis=1), 95)),
                 sd=float(math.sqrt(pts.var(axis=0).sum())), sd_xy=pts.std(axis=0).tolist(),
-                s2s=rms_s2s(pts), s2s_brut=rms_s2s(brut), sd_brut=float(math.sqrt(brut.var(axis=0).sum()))
-                if len(brut) > 3 else float("nan"),
+                s2s=rms_s2s(pts), s2s_brut=rms_s2s(brut),
+                sd_brut=float(math.sqrt(brut.var(axis=0).sum())) if len(brut) > 3 else float("nan"),
                 bcea=bcea(pts), ellipse=ellipse_covariance(pts))
+
+
+def _moy(vals):
+    v = [x for x in vals if x is not None and np.isfinite(x)]
+    return float(np.mean(v)) if v else float("nan")
+
+
+def _med(vals):
+    v = [x for x in vals if x is not None and np.isfinite(x)]
+    return float(np.median(v)) if v else float("nan")
+
+
+def analyser_fixations(d, essais, w, h, u):
+    """Exactitude et stabilité par cible, calculées sans les fenêtres de clignement (« propres ») et,
+    pour comparaison, avec (« avec clignements »). Moyennes et médianes sur les cibles."""
+    ech = np.array([w, h], dtype=float)
+    par_essai, erreurs_vec, erreurs_brutes, erreurs_avec = [], [], [], []
+    for e in essais:
+        m = d.masque("fixation", e.index)
+        fen = m & (d.t >= e.debut + e.exclusion)
+        ok, tout = fen & d.propre, fen & d.valide
+        cible = np.array(e.cible) * ech
+        res = dict(index=e.index, cible=list(e.cible), cible_px=cible.tolist(), debut=e.debut,
+                   n=int(fen.sum()), n_valides=int(tout.sum()), n_clignement=int((tout & d.fenetre).sum()))
+        res["perte"] = 1 - res["n_valides"] / res["n"] if res["n"] else 1.0
+        res["clignement"] = res["n_clignement"] > 0
+        if ok.sum() >= FIX_MIN_IMAGES:
+            pts, brut = d.g[ok], d.r[ok & d.brut_ok]
+            erreurs_vec.append(pts - cible)
+            erreurs_brutes.append(np.linalg.norm(brut - cible, axis=1) if len(brut) else np.empty(0))
+            res.update(_stats_points(pts, brut, cible))
+            res["t_milieu"] = float(np.median(d.t[ok]))
+            if res["clignement"] and tout.sum() >= FIX_MIN_IMAGES:
+                avec = _stats_points(d.g[tout], d.r[tout & d.brut_ok], cible)
+                res["avec"] = {k: avec[k] for k in ("exactitude", "sd", "s2s", "r95")}
+            erreurs_avec.append(d.g[tout] - cible)
         par_essai.append(res)
 
     ok = [r for r in par_essai if "exactitude" in r]
-    out = dict(essais=par_essai, n_essais=len(par_essai), n_exploitables=len(ok))
+    out = dict(essais=par_essai, n_essais=len(par_essai), n_exploitables=len(ok),
+               touchees=[r["index"] for r in par_essai if r["clignement"]])
     if not ok:
         return out
     exa = np.array([r["exactitude"] for r in ok])
     sd = np.array([r["sd"] for r in ok])
+
+    def avec(r, k):
+        return r.get("avec", r)[k]
     out.update(
         exactitude_moyenne=float(exa.mean()), exactitude_mediane=float(np.median(exa)),
         exactitude_max=float(exa.max()), exactitude_ic95=bootstrap_moyenne(exa),
         exactitude_x=float(np.mean([abs(r["biais"][0]) for r in ok])),
         exactitude_y=float(np.mean([abs(r["biais"][1]) for r in ok])),
         biais_global=np.mean([r["biais"] for r in ok], axis=0).tolist(),
-        sd_moyenne=float(sd.mean()), sd_ic95=bootstrap_moyenne(sd),
-        s2s_moyen=float(np.nanmean([r["s2s"] for r in ok])),
-        s2s_brut_moyen=float(np.nanmean([r["s2s_brut"] for r in ok])),
-        sd_brut_moyenne=float(np.nanmean([r["sd_brut"] for r in ok])),
-        bcea_moyenne=float(np.nanmean([r["bcea"] for r in ok])),
+        sd_moyenne=float(sd.mean()), sd_mediane=float(np.median(sd)), sd_ic95=bootstrap_moyenne(sd),
+        s2s_moyen=_moy([r["s2s"] for r in ok]), s2s_median=_med([r["s2s"] for r in ok]),
+        s2s_brut_moyen=_moy([r["s2s_brut"] for r in ok]),
+        sd_brut_moyenne=_moy([r["sd_brut"] for r in ok]),
+        bcea_moyenne=_moy([r["bcea"] for r in ok]),
+        # mêmes indicateurs en gardant les images des fenêtres de clignement
+        avec_clignements=dict(
+            exactitude_moyenne=_moy([avec(r, "exactitude") for r in ok]),
+            exactitude_mediane=_med([avec(r, "exactitude") for r in ok]),
+            sd_moyenne=_moy([avec(r, "sd") for r in ok]), sd_mediane=_med([avec(r, "sd") for r in ok]),
+            s2s_moyen=_moy([avec(r, "s2s") for r in ok]), s2s_median=_med([avec(r, "s2s") for r in ok])),
     )
 
     # erreur selon la région de l'écran
@@ -212,7 +364,8 @@ def analyser_fixations(d, essais, w, h, u):
     regions = {}
     for r in ok:
         regions.setdefault(region(r["cible"]), []).append(r["exactitude"])
-    out["regions"] = {k: dict(n=len(v), exactitude=float(np.mean(v))) for k, v in regions.items()}
+    out["regions"] = {k: dict(n=len(v), exactitude=float(np.mean(v)), mediane=float(np.median(v)))
+                      for k, v in regions.items()}
 
     # décomposition de l'erreur (validation croisée « un essai laissé de côté », cibles distinctes)
     cibles = np.array([r["cible_px"] for r in ok])
@@ -226,10 +379,9 @@ def analyser_fixations(d, essais, w, h, u):
         if len({tuple(c) for c in cibles[autres]}) >= 4:
             f = ajuster_affine(moyennes[autres], cibles[autres])
             sans_affine.append(np.linalg.norm(f(moyennes[i])[0] - cibles[i]))
-    dispersion = float(np.mean(np.concatenate([np.linalg.norm(d.g[(d.masque("fixation", r["index"]))
-                                                                    & (d.t >= r["debut"] + protocole.FIX_ETABLISSEMENT)
-                                                                    & d.valide] - np.array(r["moyenne"]), axis=1)
-                                               for r in ok])))
+    dispersion = float(np.mean(np.concatenate([np.linalg.norm(
+        d.g[d.masque("fixation", r["index"]) & (d.t >= r["debut"] + protocole_exclusion(essais, r["index"]))
+            & d.propre] - np.array(r["moyenne"]), axis=1) for r in ok])))
     out["decomposition"] = dict(
         totale=float(exa.mean()), apres_recentrage=float(np.mean(sans_decalage)),
         apres_affine=float(np.mean(sans_affine)) if sans_affine else float("nan"),
@@ -239,26 +391,79 @@ def analyser_fixations(d, essais, w, h, u):
     ev = np.vstack(erreurs_vec)
     e = np.linalg.norm(ev, axis=1)
     out["rayons"] = {f"r{q}": float(np.percentile(e, q)) for q in (50, 68, 90, 95, 99)}
+    ea = np.linalg.norm(np.vstack(erreurs_avec), axis=1)
+    out["rayons_avec_clignements"] = {f"r{q}": float(np.percentile(ea, q)) for q in (95, 99)}
     out["rayon95_pire_cible"] = float(max(r["r95"] for r in ok))
     eb = np.concatenate(erreurs_brutes) if erreurs_brutes else np.empty(0)
     out["rayons_brut"] = {f"r{q}": float(np.percentile(eb, q)) for q in (50, 95)} if len(eb) else {}
     out["_erreurs_vec"] = ev          # pour les figures et la simulation de grilles (non sauvegardé)
     out["_erreurs_brutes"] = eb
+    out["_erreurs_avec"] = ea
 
-    # dérive : passages successifs au centre
+    # passages successifs au centre (information ; la dérive est estimée par régression, voir analyser_derive)
     centre = [r for r in ok if r["cible"] == list(CENTRE)]
     if len(centre) >= 2:
-        b0, b1 = np.array(centre[0]["biais"]), np.array(centre[-1]["biais"])
-        dt = (centre[-1]["debut"] - centre[0]["debut"]) / 60
-        out["derive"] = dict(passages=[dict(t=(r["debut"] - centre[0]["debut"]), biais=r["biais"],
-                                            exactitude=r["exactitude"]) for r in centre],
-                             deplacement=float(np.linalg.norm(b1 - b0)),
-                             vitesse_par_min=float(np.linalg.norm(b1 - b0) / dt) if dt > 0 else float("nan"))
+        out["passages_centre"] = [dict(t=(r["debut"] - centre[0]["debut"]), biais=r["biais"],
+                                       exactitude=r["exactitude"]) for r in centre]
 
-    # essais douteux : dispersion anormale (l'utilisateur a peut-être quitté la cible des yeux)
+    # essais douteux : dispersion anormale même sans les clignements (regard probablement ailleurs)
     med_sd = float(np.median(sd))
     out["douteux"] = [r["index"] for r in ok if r["sd"] > 3 * med_sd and r["sd"] > 0.01 * u.diag]
     return out
+
+
+def protocole_exclusion(essais, index):
+    for e in essais:
+        if e.index == index:
+            return e.exclusion
+    return protocole.FIX_ETABLISSEMENT
+
+
+def analyser_derive(d, fix, sel_essais, w, h):
+    """Dérive sur toutes les fixations, et pour information sur la seule phase de fixations."""
+    out = _derive(d, fix, sel_essais, w, h)
+    seule = _derive(d, fix, [], w, h)
+    if out and seule:
+        out["fixations_seules"] = {k: v for k, v in seule.items() if not k.startswith("_")}
+    return out
+
+
+def _derive(d, fix, sel_essais, w, h):
+    """Dérive : régression du biais (x, y) de toutes les fixations (cibles fixes ET essais de sélection,
+    hors début d'essai et fenêtres de clignement) sur le temps. Les termes de position de la cible
+    absorbent une déformation linéaire de l'écran, pour ne pas la confondre avec le temps."""
+    ech = np.array([w, h], dtype=float)
+    pts = [(r["t_milieu"], np.array(r["biais"]), np.array(r["cible"]), "fixation")
+           for r in fix.get("essais", []) if "biais" in r and "t_milieu" in r]
+    for e in sel_essais:
+        fin = e.fin if e.fin is not None else e.debut + e.duree
+        m = d.masque("selection", e.index) & d.propre & (d.t >= e.debut + SELECTION_ETABLISSEMENT) & (d.t <= fin)
+        if m.sum() >= FIX_MIN_IMAGES:
+            pts.append((float(np.median(d.t[m])), d.g[m].mean(axis=0) - np.array(e.cible) * ech,
+                        np.array(e.cible), "selection"))
+    if len(pts) < 6:
+        return {}
+    pts.sort(key=lambda p: p[0])
+    t0 = pts[0][0]
+    t = np.array([(p[0] - t0) / 60 for p in pts])          # minutes
+    biais = np.array([p[1] for p in pts])
+    cib = np.array([p[2] for p in pts]) - 0.5
+    x = np.column_stack([np.ones(len(t)), t, cib])
+    if np.linalg.matrix_rank(x) < x.shape[1]:
+        x = x[:, :2]
+    pentes, ic, ajuste = [], [], np.empty_like(biais)
+    for k in range(2):
+        coef, demi = regression(x, biais[:, k])
+        pentes.append(float(coef[1]))
+        ic.append([float(coef[1] - demi[1]), float(coef[1] + demi[1])])
+        ajuste[:, k] = biais[:, k] - x[:, 2:] @ coef[2:]     # biais ramené au centre de l'écran (figure)
+    pente = np.array(pentes)
+    duree = float(t[-1] - t[0])
+    significative = any(lo > 0 or hi < 0 for lo, hi in ic)
+    return dict(n=len(pts), n_selection=sum(p[3] == "selection" for p in pts), duree_min=duree,
+                pente=pentes, pente_ic95=ic, vitesse_par_min=float(np.linalg.norm(pente)),
+                deplacement=float(np.linalg.norm(pente) * duree), significative=significative,
+                _t=t, _biais=ajuste, _type=[p[3] for p in pts])
 
 
 def grilles(ev, w, h, largeur_bande, marge):
@@ -280,7 +485,7 @@ def analyser_echelons(d, essais, w, h):
     grille_t = np.arange(-0.1, 1.6, 0.01)
     for prec, e in zip(essais, essais[1:]):
         r = dict(index=e.index)
-        for nom, pts, ok in (("filtre", d.g, d.valide), ("brut", d.r, d.brut_ok)):
+        for nom, pts, ok in (("filtre", d.g, d.propre), ("brut", d.r, d.brut_propre)):
             m_prec = d.masque("fixation", prec.index) & ok & (d.t >= e.debut - FENETRE_DEPART)
             m_fin = d.masque("fixation", e.index) & ok & (d.t >= e.debut + e.exclusion)
             m_cur = (d.masque("fixation", e.index) | d.masque("fixation", prec.index)) & ok & (d.t >= e.debut - 0.1)
@@ -345,7 +550,7 @@ def analyser_poursuite(d, essais, w, h, u):
     for e in essais:
         tr = e.trajectoire
         m = d.masque("poursuite", e.index) & (d.t >= e.debut + e.exclusion)
-        ok = m & d.valide
+        ok = m & d.propre
         r = dict(index=e.index, nom=tr["nom"], n=int(m.sum()), n_valides=int(ok.sum()))
         r["perte"] = 1 - r["n_valides"] / r["n"] if r["n"] else 1.0
         if ok.sum() < 20:
@@ -367,7 +572,7 @@ def analyser_poursuite(d, essais, w, h, u):
             c = cib_tau[:, k] - cib_tau[:, k].mean()
             gains.append(float((c @ (pts[:, k] - pts[:, k].mean())) / (c @ c)) if c @ c > 1e-9 else float("nan"))
         r["gain"] = gains
-        okb = ok & d.brut_ok
+        okb = ok & d.brut_propre
         if okb.sum() >= 20:
             r["retard_brut"], _ = _retard_optimal(d.t[okb], d.r[okb], tr, e.debut, w, h)
         r["_t"], r["_mesure"], r["_cible"] = t - e.debut, pts, cible
@@ -383,13 +588,15 @@ def analyser_poursuite(d, essais, w, h, u):
     return out
 
 
-def analyser_tete(d, essais, w, h, fix):
+def analyser_tete(d, essais, w, h, fix, u):
+    """Robustesse aux mouvements de tête : pente (px de déplacement du regard mesuré par degré de rotation),
+    comparée à l'erreur qu'on aurait sans aucune compensation (1° de rotation ≈ 1° d'angle visuel)."""
     if not essais:
         return {}
     e = essais[0]
     m = d.masque("tete", e.index) & (d.t >= e.debut + e.exclusion)
-    ok = m & d.valide
-    out = dict(n=int(m.sum()), n_valides=int(ok.sum()))
+    ok = m & d.propre
+    out = dict(n=int(m.sum()), n_valides=int((m & d.valide).sum()), guidee=e.guide is not None)
     out["perte"] = 1 - out["n_valides"] / out["n"] if out["n"] else 1.0
     if ok.sum() < 20:
         return out
@@ -402,11 +609,21 @@ def analyser_tete(d, essais, w, h, fix):
     ref = []
     for r in fix.get("essais", []):
         if r["cible"] == list(CENTRE) and "moyenne" in r:
-            mm = d.masque("fixation", r["index"]) & (d.t >= r["debut"] + protocole.FIX_ETABLISSEMENT) & d.valide
+            mm = d.masque("fixation", r["index"]) & (d.t >= r["debut"] + protocole.FIX_ETABLISSEMENT) & d.propre
             ref.append(np.linalg.norm(d.g[mm] - np.array(r["cible_px"]), axis=1))
     if ref:
         out["erreur_reference"] = float(np.concatenate(ref).mean())
         out["rapport"] = out["erreur_moyenne"] / max(out["erreur_reference"], 1e-6)
+    px_deg = u.px_depuis_deg(1.0)
+    if px_deg:
+        out["px_par_degre"] = float(px_deg)
+    if e.guide is not None and u.angulaire:  # amplitude visée : nez pointé sur les bords de l'écran
+        xs, ys = [k[1] for k in e.guide], [k[2] for k in e.guide]
+        larg, haut = u.w / u.px_par_cm, u.h / u.px_par_cm
+        out["amplitude_visee_yaw"] = math.degrees(math.atan((max(xs) - 0.5) * larg / u.distance_cm)
+                                                  + math.atan((0.5 - min(xs)) * larg / u.distance_cm))
+        out["amplitude_visee_pitch"] = math.degrees(math.atan((max(ys) - 0.5) * haut / u.distance_cm)
+                                                    + math.atan((0.5 - min(ys)) * haut / u.distance_cm))
     yaw, pitch, dist = d.yaw[ok], d.pitch[ok], d.dist[ok]
     if np.isfinite(yaw).sum() > 10:
         fy = np.isfinite(yaw) & np.isfinite(pitch)
@@ -418,67 +635,216 @@ def analyser_tete(d, essais, w, h, fix):
         coef, *_ = np.linalg.lstsq(a, d.g[ok][fy] - cible, rcond=None)
         out["pente_yaw"] = float(np.linalg.norm(coef[1]))
         out["pente_pitch"] = float(np.linalg.norm(coef[2]))
+        res = d.g[ok][fy] - cible - a @ coef
+        out["erreur_residuelle"] = float(np.mean(np.linalg.norm(res, axis=1)))  # ce que la tête n'explique pas
+        fiables = {}
+        for axe in ("yaw", "pitch"):
+            fiables[axe] = out[f"amplitude_{axe}"] >= TETE_AMPLITUDE_MIN
+            if px_deg:
+                out[f"rapport_{axe}"] = out[f"pente_{axe}"] / px_deg   # 0 : compensé ; 1 : pas compensé
+        out["axes_fiables"] = [k for k, v in fiables.items() if v]
+        if px_deg and out["axes_fiables"]:
+            out["rapport_pente"] = float(max(out[f"rapport_{k}"] for k in out["axes_fiables"]))
         fd = np.isfinite(dist)
         if fd.sum() > 10:
             out["amplitude_distance"] = float(np.percentile(dist[fd], 95) - np.percentile(dist[fd], 5))
+        # pour la figure : résidu partiel (effet de l'autre angle retiré), projeté sur la direction du coefficient
+        e0 = d.g[ok][fy] - cible - coef[0]
+        for k, axe, autre in ((1, "yaw", 2), (2, "pitch", 1)):
+            unite = coef[k] / max(np.linalg.norm(coef[k]), 1e-9)
+            out[f"_proj_{axe}"] = (a[:, k], (e0 - np.outer(a[:, autre], coef[autre])) @ unite)
         out["_yaw"], out["_pitch"], out["_dist"] = yaw, pitch, dist
     out["_t"], out["_err"] = d.t[ok] - e.debut, err
     return out
 
 
-def analyser_selection(d, essais, w, h, session):
-    """Rejoue le regard enregistré dans la logique de sélection de l'application (Selecteur)."""
-    from ..interface import DROITE, GAUCHE, MORTE
+def _param_grace(cls):
+    """Nom du paramètre « période de grâce » du constructeur du Selecteur, s'il existe : un paramètre dont
+    le nom contient « grace », sinon l'unique paramètre optionnel. None si le constructeur n'en a pas."""
+    try:
+        params = [p for p in inspect.signature(cls).parameters.values()
+                  if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)]
+    except (TypeError, ValueError):
+        return None
+    noms = [p.name for p in params if "grace" in p.name.lower() or "grâce" in p.name.lower()]
+    if noms:
+        return noms[0]
+    if len(params) == 1 and params[0].default is not inspect.Parameter.empty:
+        return params[0].name
+    return None
+
+
+def creer_selecteur(grace=None):
+    """main.Selecteur, avec la période de grâce de la configuration si le Selecteur en accepte une."""
     from ..main import Selecteur
-    disp = protocole.disposition(w, h, session["disposition"])
-    duree_clic = session["duree_clic"]
-    delai = session["delai_perte_regard"]
+    nom = _param_grace(Selecteur) if grace is not None else None
+    return Selecteur(**{nom: grace}) if nom else Selecteur()
+
+
+class SelectionDirecte:
+    """Logique de sélection de l'application (main.py) pour un essai : regard -> zone visée (zone morte,
+    perte du regard, mode safe) -> Selecteur. Sert au rejeu hors ligne ET à la passation (fin d'essai)."""
+
+    def __init__(self, disp, duree_clic, delai_perte, grace=None, safe=None):
+        from ..interface import DROITE, GAUCHE, MORTE
+        from ..main import ModeSafe
+        self.disp, self.duree_clic, self.delai = disp, duree_clic, delai_perte
+        self.bandes, self.morte = (GAUCHE, DROITE), MORTE
+        self.sel = creer_selecteur(grace)
+        self.safe = ModeSafe() if safe and safe.get("actif") else None
+        self.zone_safe = (safe or {}).get("zone", 110)
+        self.delai_safe = (safe or {}).get("delai", 0.3)
+        self.dernier_valide, self.regard = None, None
+
+    def amorcer(self, t, regard):
+        """Dernier regard valide avant le début de l'essai (le Selecteur repart de zéro)."""
+        self.dernier_valide, self.regard = t, np.asarray(regard, dtype=float)
+
+    def pas(self, t, valide, regard):
+        """regard : (x, y) normalisé. Retourne (zone visée ou None, True si un clic se déclenche)."""
+        if valide:
+            self.dernier_valide, self.regard = t, np.asarray(regard, dtype=float)
+        ok = self.dernier_valide is not None and t - self.dernier_valide <= self.delai
+        hors = False
+        if self.safe is not None and self.regard is not None:
+            hors = self.safe.update(self.regard, t, self.zone_safe, self.delai_safe)
+            if self.safe.actif:
+                self.sel.reset()
+                return None, False
+        cible, duree = None, None
+        if ok and not hors:
+            w, h = self.disp.w, self.disp.h
+            gx = min(max(self.regard[0], 0.0), 1.0) * (w - 1)
+            gy = min(max(self.regard[1], 0.0), 1.0) * (h - 1)
+            cible = self.disp.zone_at(gx, gy)
+            if cible != self.morte:
+                duree = self.duree_clic
+        return cible, bool(self.sel.update(cible, t, duree, repeter=cible in self.bandes))
+
+
+def poids_recalibration(regard, case):
+    """Poids (0 à 1) d'un clic pour la recalibration : celui de l'application (main.poids_recalibration)
+    s'il existe, sinon une rampe sur l'écart au centre de la case (fraction de la demi-case)."""
+    from .. import main
+    f = getattr(main, "poids_recalibration", None)
+    if f is not None:
+        return float(f(regard, case))
+    ecart = max(abs(regard[0] - case.centerx) / max(case.w / 2, 1), abs(regard[1] - case.centery) / max(case.h / 2, 1))
+    return min(max((REJEU_ECART_MAX - ecart) / (REJEU_ECART_MAX - REJEU_ECART_PLEIN), 0.0), 1.0)
+
+
+def params_selection(session):
+    """(période de grâce, paramètres du mode safe) enregistrés dans la session (None si absents)."""
+    sel = session.get("selection") or {}
+    return sel.get("grace"), session.get("safe")
+
+
+VARIANTES = {
+    "sans": "tel qu'enregistré (sans correction)",
+    "recentrage": "après un recentrage (Espace) au début",
+    "recalibration": "avec recalibration au clic",
+}
+
+
+def _rejouer(d, essais, w, h, session, disp, variante, decalage0=None):
+    """Rejoue tous les essais dans l'ordre avec une variante de correction du regard :
+    sans : regard enregistré ; recentrage : décalage constant decalage0 ;
+    recalibration : décalage mis à jour à chaque clic sur une case (approximation de la recalibration
+    au clic de l'application : on corrige la part `part_centre` de l'écart entre le regard au moment du
+    clic et le centre de la case, sauf si ce regard est loin du centre de la case)."""
+    from ..interface import DROITE, GAUCHE
+    duree_clic, delai = session["duree_clic"], session["delai_perte_regard"]
+    grace, safe = params_selection(session)
+    recal = session.get("recalibration") or {}
+    part = recal.get("recalibration_part_centre", REJEU_PART_CENTRE)
+    fenetre = recal.get("recalibration_fenetre", 0.5)
+    ech = np.array([w, h], dtype=float)
+    decalage = np.zeros(2) if decalage0 is None else np.asarray(decalage0, dtype=float)
     res = []
     for e in essais:
         m = d.masque("selection", e.index)
         idx = np.nonzero(m)[0]
-        sel = Selecteur()
-        dernier_valide, regard = None, None
+        sel = SelectionDirecte(disp, duree_clic, delai, grace, safe)
         avant = np.nonzero((d.t < e.debut) & d.valide)[0]
         if len(avant):
-            dernier_valide, regard = d.t[avant[-1]], d.g[avant[-1]]
-        declenche, dans_case, total = None, 0, 0
+            sel.amorcer(d.t[avant[-1]], d.g[avant[-1]] / ech + decalage)
+        declenche, dans_case, total, recents = None, 0, 0, []
         for i in idx:
             t = d.t[i]
-            if d.valide[i]:
-                dernier_valide, regard = t, d.g[i]
-            ok = dernier_valide is not None and t - dernier_valide <= delai
-            cible, duree = None, None
-            if ok:
-                gx = min(max(regard[0] / w, 0.0), 1.0) * (w - 1)
-                gy = min(max(regard[1] / h, 0.0), 1.0) * (h - 1)
-                cible = disp.zone_at(gx, gy)
-                if cible != MORTE:
-                    duree = duree_clic
-                if t - e.debut >= 0.5:
-                    total += 1
-                    dans_case += cible == e.zone
-            elif t - e.debut >= 0.5:
+            regard = d.g[i] / ech + decalage if d.valide[i] else None
+            if regard is not None:
+                recents.append((t, regard))
+            cible, clic = sel.pas(t, bool(d.valide[i]), regard)
+            if t - e.debut >= 0.5:
                 total += 1
-            if declenche is None and sel.update(cible, t, duree, repeter=cible in (GAUCHE, DROITE)):
+                dans_case += cible == e.zone
+            if declenche is None and clic:
                 declenche = (cible, t - e.debut)
+                if variante == "recalibration" and cible not in (GAUCHE, DROITE, None):
+                    vus = [g for ts, g in recents if t - fenetre <= ts <= t]
+                    if len(vus) >= 3:
+                        regard_clic = np.mean(vus, axis=0)
+                        rc = disp.cartes[cible]
+                        centre = np.array([rc.centerx, rc.centery]) / ech
+                        poids = poids_recalibration(regard_clic * ech, rc)
+                        decalage = decalage + poids * part * (centre - regard_clic)
         r = dict(index=e.index, zone=e.zone, debut=e.debut,
                  part_dans_case=dans_case / total if total else float("nan"))
         if declenche is None:
-            r["resultat"], r["zone_declenchee"], r["temps"] = "aucun", None, float("nan")
+            fin = e.fin if e.fin is not None else e.debut + e.duree
+            tronque = fin < e.debut + e.duree - 0.05      # essai arrêté tôt (clic en direct) : on ne sait pas
+            r["resultat"] = "indéterminé" if tronque else "aucun"
+            r["zone_declenchee"], r["temps"] = None, float("nan")
         else:
             r["zone_declenchee"], r["temps"] = declenche
             r["resultat"] = "réussi" if declenche[0] == e.zone else "erreur"
+        r["decalage"] = (decalage * ech).tolist()
         res.append(r)
-    n = len(res)
+    return res
+
+
+def _resume_selection(res, duree_clic):
+    n = sum(r["resultat"] != "indéterminé" for r in res)
     k = sum(r["resultat"] == "réussi" for r in res)
+    err = sum(r["resultat"] == "erreur" for r in res)
+    aucun = sum(r["resultat"] == "aucun" for r in res)
     temps = [r["temps"] for r in res if r["resultat"] == "réussi"]
-    return dict(essais=res, n=n, reussis=k, erreurs=sum(r["resultat"] == "erreur" for r in res),
-                aucun=sum(r["resultat"] == "aucun" for r in res), taux=k / n if n else float("nan"),
-                ic95=wilson(k, n), temps_median=float(np.median(temps)) if temps else float("nan"),
-                surcout=float(np.median(temps)) - duree_clic if temps else float("nan"),
-                duree_clic=duree_clic, part_dans_case=float(np.nanmean([r["part_dans_case"] for r in res]))
-                if res else float("nan"))
+    return dict(n=n, reussis=k, erreurs=err, aucun=aucun,
+                indetermines=sum(r["resultat"] == "indéterminé" for r in res),
+                taux=k / n if n else float("nan"), ic95=wilson(k, n),
+                taux_erreurs=err / n if n else float("nan"), ic95_erreurs=wilson(err, n),
+                taux_aucun=aucun / n if n else float("nan"), ic95_aucun=wilson(aucun, n),
+                temps_median=float(np.median(temps)) if temps else float("nan"),
+                surcout=float(np.median(temps)) - duree_clic if temps else float("nan"))
+
+
+def analyser_selection(d, essais, w, h, session, fix=None):
+    """Rejoue le regard enregistré dans la logique de sélection de l'application (Selecteur, zone morte,
+    perte du regard, mode safe et période de grâce si la session les décrit), sans correction puis
+    avec un recentrage initial et avec la recalibration au clic (approximée hors ligne)."""
+    disp = protocole.disposition(w, h, session["disposition"])
+    duree_clic = session["duree_clic"]
+    base = _rejouer(d, essais, w, h, session, disp, "sans")
+    out = dict(essais=base, duree_clic=duree_clic, **_resume_selection(base, duree_clic))
+    out["part_dans_case"] = float(np.nanmean([r["part_dans_case"] for r in base])) if base else float("nan")
+    grace, safe = params_selection(session)
+    out["grace"] = getattr(creer_selecteur(grace), "grace", None)     # valeur réellement utilisée
+    out["grace_source"] = "session" if grace is not None else "défaut du Selecteur"
+    out["safe"] = bool(safe and safe.get("actif"))
+    variantes = {"sans": {k: v for k, v in out.items() if k not in ("essais",)}}
+    # recentrage : l'utilisateur regarde le centre au début (1re fixation) et appuie sur Espace
+    premier = next((r for r in (fix or {}).get("essais", []) if r["cible"] == list(CENTRE) and "biais" in r), None)
+    if premier is not None:
+        dec = -np.array(premier["biais"]) / np.array([w, h])
+        rec = _rejouer(d, essais, w, h, session, disp, "recentrage", dec)
+        variantes["recentrage"] = _resume_selection(rec, duree_clic)
+    rec = _rejouer(d, essais, w, h, session, disp, "recalibration")
+    variantes["recalibration"] = _resume_selection(rec, duree_clic)
+    variantes["recalibration"]["decalage_final"] = rec[-1]["decalage"] if rec else [0.0, 0.0]
+    for r, rr in zip(base, rec):
+        r["resultat_recalibration"] = rr["resultat"]
+    out["variantes"] = variantes
+    return out
 
 
 def analyser_signal(d, phases):
@@ -505,6 +871,51 @@ def analyser_signal(d, phases):
             debut = None
     out["nb_trous"] = len(trous)
     out["trou_max"] = float(max(trous)) if trous else 0.0
+
+    # clignements : coupures brèves et pics sans coupure (fenêtres exclues des mesures de fixation)
+    evs = d.evenements
+    coupures = [e for e in evs if e["type"] == "coupure"]
+    duree_min = sum(e.duree for ph in phases for e in ph.essais if e.debut is not None) / 60
+    sauts = [e["saut_avant"] for e in coupures if np.isfinite(e["saut_avant"])]
+    seuil = PIC_SEUIL * min(d.w, d.h)
+    out["clignements"] = dict(
+        coupures=len(coupures), pics=sum(e["type"] == "pic" for e in evs),
+        pertes_longues=sum(e["type"] == "perte" for e in evs),
+        par_minute=(len(coupures) + sum(e["type"] == "pic" for e in evs)) / duree_min if duree_min > 0 else float("nan"),
+        part_images=float(d.fenetre.mean()) if len(d.fenetre) else 0.0,
+        saut_avant_median=float(np.median(sauts)) if sauts else float("nan"),
+        sauts_avant=sum(s > seuil for s in sauts),
+        sauts_apres=sum(e["saut_apres"] > seuil for e in coupures if np.isfinite(e["saut_apres"])),
+        seuil_saut=seuil)
+    out["evenements"] = evs
+    return out
+
+
+def analyser_latence(d, ech, pou):
+    """Latence mesurée directement : de la prise de vue (t_capture, fourni par le tracker) à la sortie
+    du regard (t_sortie) et à l'affichage de l'image suivante (t_affiche), plus le retard du filtre
+    (différence filtrée − brute sur les sauts de cible). Vide pour les anciennes passations."""
+    out = {}
+    ok = d.valide & np.isfinite(d.t_capture)
+    if ok.sum() >= 10:
+        tc = d.t_capture[ok]
+        nouv = np.r_[True, np.abs(np.diff(tc)) > 1e-6]     # la même image n'est comptée qu'une fois
+        for nom, col in (("pipeline", d.t_affiche), ("traitement", d.t_sortie)):
+            v = (col[ok] - tc)[nouv]
+            v = v[np.isfinite(v)]
+            if len(v) >= 10:
+                out[nom] = float(np.median(v))
+                out[f"{nom}_p95"] = float(np.percentile(v, 95))
+        out["n"] = int(nouv.sum())
+    filtre = ech.get("retard_filtre", float("nan"))
+    source = "sauts de cible (t50 filtré − brut)"
+    if not np.isfinite(filtre) and np.isfinite(pou.get("retard_brut", float("nan"))):
+        filtre, source = pou["retard"] - pou["retard_brut"], "poursuite (filtré − brut)"
+    if np.isfinite(filtre):
+        out["filtre"], out["source_filtre"] = float(max(filtre, 0.0)), source
+    base = out.get("pipeline", out.get("traitement"))
+    if base is not None and "filtre" in out:
+        out["totale"] = base + out["filtre"]
     return out
 
 
@@ -523,12 +934,13 @@ def _niveau(valeur, seuils, inverse=False):
 
 def synthese(r, u):
     """Verdicts par critère et texte de conclusion sur la confiance à accorder au dispositif."""
-    fix, ech, pou, tete, sel, sig = (r.get(k, {}) for k in ("fixation", "echelons", "poursuite", "tete",
-                                                            "selection", "signal"))
+    fix, ech, pou, tete, sel, sig, lat, der = (r.get(k, {}) for k in ("fixation", "echelons", "poursuite", "tete",
+                                                                       "selection", "signal", "latence", "derive"))
+    cl = sig.get("clignements", {})
     crit = []
 
-    def ajoute(nom, valeur_txt, niveau, explication):
-        crit.append(dict(critere=nom, valeur=valeur_txt, niveau=niveau,
+    def ajoute(nom, valeur_txt, niveau, explication, critique=False):
+        crit.append(dict(critere=nom, valeur=valeur_txt, niveau=niveau, critique=critique,
                          libelle=NIVEAUX[niveau] if niveau is not None else "non mesuré", explication=explication))
 
     if "exactitude_moyenne" in fix:
@@ -540,56 +952,87 @@ def synthese(r, u):
             niv = _niveau(e / u.diag * 100, [2, 4, 7])
             ref = "en % de la diagonale : <2 % excellent, <4 % bon, <7 % moyen"
         ic = fix["exactitude_ic95"]
-        ajoute("Exactitude (écart moyen à la cible)", f"{u.texte(e)}  (IC95 {ic[0]:.0f}–{ic[1]:.0f} px)", niv, ref)
+        ajoute("Exactitude (écart moyen à la cible)", f"{u.texte(e)}  (IC95 {ic[0]:.0f}–{ic[1]:.0f} px)", niv,
+               f"médiane par cible {u.texte(fix['exactitude_mediane'])}, hors clignements ; {ref}", critique=True)
     if "sd_moyenne" in fix:
-        s = fix["sd_moyenne"]
-        niv = _niveau(u.deg(s), [0.3, 0.7, 1.5]) if u.angulaire else _niveau(s / u.diag * 100, [0.5, 1.2, 2.5])
-        ajoute("Stabilité en fixation (écart-type)", u.texte(s), niv,
-               f"bruit brut (avant filtre) : {u.texte(fix.get('sd_brut_moyenne', float('nan')))}")
-    if "retard" in pou:
+        s_ = fix["sd_moyenne"]
+        niv = _niveau(u.deg(s_), [0.3, 0.7, 1.5]) if u.angulaire else _niveau(s_ / u.diag * 100, [0.5, 1.2, 2.5])
+        av = fix.get("avec_clignements", {})
+        ajoute("Stabilité en fixation (écart-type)", u.texte(s_), niv,
+               f"hors fenêtres de clignement ; médiane par cible {u.texte(fix.get('sd_mediane'))}, "
+               f"avec les clignements {u.texte(av.get('sd_moyenne'))} ; bruit brut (avant filtre) "
+               f"{u.texte(fix.get('sd_brut_moyenne', float('nan')))}")
+    if "totale" in lat:
+        niv = _niveau(lat["totale"], [0.10, 0.15, 0.25])
+        ajoute("Réactivité (latence mesurée)", f"{lat['totale'] * 1000:.0f} ms", niv,
+               f"prise de vue → affichage {lat.get('pipeline', lat.get('traitement', float('nan'))) * 1000:.0f} ms "
+               f"+ filtre {lat['filtre'] * 1000:.0f} ms ; arrivée à 90 % d'un saut de cible "
+               f"{ech.get('filtre', {}).get('t90', float('nan')) * 1000:.0f} ms (latence saccadique humaine comprise)")
+    elif "retard" in pou:
         niv = _niveau(pou["retard"], [0.10, 0.20, 0.35])
-        ajoute("Réactivité (retard en poursuite)", f"{pou['retard'] * 1000:.0f} ms", niv,
-               f"dont filtre ≈ {max(0, pou['retard'] - pou.get('retard_brut', 0)) * 1000:.0f} ms ; "
-               f"temps pour atteindre 90 % d'un saut : {ech.get('filtre', {}).get('t90', float('nan')) * 1000:.0f} ms "
-               "(latence saccadique humaine ≈ 200 ms comprise)")
-    if "rapport" in tete:
-        niv = _niveau(tete["rapport"], [1.3, 1.8, 2.5])
+        ajoute("Réactivité (estimée en poursuite)", f"{pou['retard'] * 1000:.0f} ms", niv,
+               "latence non enregistrée par cette passation : estimation par la poursuite, qui mélange le "
+               f"retard du système et celui de l'œil (peu fiable) ; dont filtre ≈ {lat.get('filtre', 0) * 1000:.0f} ms")
+    if "rapport_pente" in tete:
+        rp = tete["rapport_pente"]
+        niv = _niveau(rp, [0.25, 0.5, 1.0])
+        txt = " / ".join(f"{k} {tete[f'pente_{k}']:.0f} px/°" for k in ("yaw", "pitch"))
+        expl = (f"sans compensation, 1° de rotation ≈ {tete['px_par_degre']:.0f} px : "
+                + ", ".join(f"{k} ×{tete[f'rapport_{k}']:.1f}" for k in ("yaw", "pitch")) + " "
+                + ("(<1 : compensé en partie, >1 : amplifié)" if rp < 1 else "(≥1 : mouvement de tête non compensé, voire amplifié)")
+                + f" ; amplitude réalisée yaw {tete['amplitude_yaw']:.0f}°, pitch {tete['amplitude_pitch']:.0f}°")
+        manque = [k for k in ("yaw", "pitch") if k not in tete["axes_fiables"]]
+        if manque:
+            expl += f" ({', '.join(manque)} : amplitude trop faible, non noté)"
+        if "rapport" in tete:
+            expl += f" ; erreur ×{tete['rapport']:.1f} par rapport à la tête immobile"
+        ajoute("Robustesse aux mouvements de tête", txt, niv, expl)
+    elif "rapport" in tete:
         amp = tete.get("amplitude_yaw")
-        expl = f"erreur ×{tete['rapport']:.1f} par rapport à la tête immobile"
-        if amp is not None:
-            expl += f" (amplitude réalisée : yaw {amp:.0f}°, pitch {tete.get('amplitude_pitch', 0):.0f}°)"
-            if amp < 8:
-                expl += " — mouvement trop faible pour conclure"
-        ajoute("Robustesse aux mouvements de tête", u.texte(tete["erreur_moyenne"]), niv, expl)
+        expl = f"erreur ×{tete['rapport']:.1f} par rapport à la tête immobile (taille d'écran ou distance inconnue : " \
+               "pas de pente en px/° comparable)"
+        if amp is not None and max(amp, tete.get("amplitude_pitch", 0)) < TETE_AMPLITUDE_MIN:
+            expl += " — mouvement trop faible pour conclure"
+        ajoute("Robustesse aux mouvements de tête", u.texte(tete["erreur_moyenne"]),
+               _niveau(tete["rapport"], [1.3, 1.8, 2.5]), expl)
     if "perte_globale" in sig:
         p = sig["perte_globale"] * 100
-        ajoute("Perte de données", f"{p:.1f} %", _niveau(p, [3, 8, 15]),
-               f"{sig.get('frequence', float('nan')):.0f} mesures/s, plus longue interruption "
-               f"{sig.get('trou_max', 0) * 1000:.0f} ms")
+        expl = (f"{sig.get('frequence', float('nan')):.0f} mesures/s, plus longue interruption "
+                f"{sig.get('trou_max', 0) * 1000:.0f} ms")
+        if cl:
+            expl += (f" ; {cl['coupures']} clignement(s) détecté(s) et {cl['pics']} non détecté(s), "
+                     f"{cl['part_images'] * 100:.0f} % des images dans une fenêtre de clignement")
+        ajoute("Perte de données", f"{p:.1f} %", _niveau(p, [3, 8, 15]), expl)
     if sel.get("n"):
-        ic = sel["ic95"]
-        niv = _niveau(sel["taux"], [0.99, 0.95, 0.85], inverse=True)
-        if sel["erreurs"] and niv is not None:
-            niv = max(niv, 1)
-        ajoute("Clics par fixation réussis", f"{sel['reussis']}/{sel['n']} ({sel['taux'] * 100:.0f} %)", niv,
-               f"IC95 {ic[0] * 100:.0f}–{ic[1] * 100:.0f} % ; {sel['erreurs']} mauvaise(s) case(s), "
-               f"{sel['aucun']} non déclenché(s) ; temps médian {sel['temps_median']:.2f} s "
-               f"(durée de fixation {sel['duree_clic']:.1f} s)")
+        n = sel["n"]
+        # une mauvaise case déclenche une action non voulue : bien plus grave qu'une omission
+        niv = _niveau(sel["taux_erreurs"], [1e-9, 0.02, 0.05])
+        ic = sel["ic95_erreurs"]
+        ajoute("Clics : mauvaise case (action non voulue)", f"{sel['erreurs']}/{n}", niv,
+               f"IC95 {ic[0] * 100:.0f}–{ic[1] * 100:.0f} % ; 0 attendu, une seule est déjà gênante", critique=True)
+        niv = _niveau(sel["taux_aucun"], [0.05, 0.10, 0.30])
+        ic = sel["ic95_aucun"]
+        expl = (f"IC95 {ic[0] * 100:.0f}–{ic[1] * 100:.0f} % ; sans conséquence, il faut refixer ; "
+                f"{sel['reussis']}/{n} réussis, temps médian {sel['temps_median']:.2f} s "
+                f"(durée de fixation {sel['duree_clic']:.1f} s)")
+        if sel.get("indetermines"):
+            expl += f" ; {sel['indetermines']} indéterminé(s)"
+        ajoute("Clics : omissions (rien ne se déclenche)", f"{sel['aucun']}/{n}", niv, expl, critique=True)
     if "grilles" in r and r["grilles"]:
         actuelle = r.get("grille_actuelle")
         if actuelle is not None:
             niv = _niveau(actuelle["dans_la_case"], [0.99, 0.95, 0.85], inverse=True)
             ajoute(f"Marge de la grille actuelle ({actuelle['grille']})",
                    f"{actuelle['dans_la_case'] * 100:.1f} % des mesures dans la bonne case", niv,
-                   "erreurs mesurées en fixation replacées au centre de chaque case")
+                   "erreurs mesurées en fixation (hors clignements) replacées au centre de chaque case", critique=True)
 
     # --- texte de conclusion ---
     lignes = []
     if "rayons" in fix:
         r95 = fix["rayons"]["r95"]
-        lignes.append(f"95 % des mesures tombent à moins de {u.texte(r95)} du point réellement regardé : "
-                      f"une cible doit mesurer au moins ≈ {u.texte(2 * r95)} de diamètre pour être visée de façon "
-                      f"fiable (99 % : {u.texte(2 * fix['rayons']['r99'])}).")
+        lignes.append(f"95 % des mesures tombent à moins de {u.texte(r95)} du point réellement regardé (hors "
+                      f"clignements) : une cible doit mesurer au moins ≈ {u.texte(2 * r95)} de diamètre pour être "
+                      f"visée de façon fiable (99 % : {u.texte(2 * fix['rayons']['r99'])}).")
     if r.get("grille_recommandee"):
         lignes.append(f"Grille la plus fine où ≥ 95 % des mesures restent dans la bonne case : "
                       f"{r['grille_recommandee']} (zone centrale, bandes de défilement exclues).")
@@ -612,22 +1055,30 @@ def synthese(r, u):
         if "coins" in reg and "centre" in reg and reg["coins"]["exactitude"] > 1.8 * reg["centre"]["exactitude"]:
             lignes.append(f"L'exactitude se dégrade nettement dans les coins ({u.texte(reg['coins']['exactitude'])} "
                           f"contre {u.texte(reg['centre']['exactitude'])} au centre) : éviter d'y placer des cibles petites.")
-    if fix.get("derive") and np.isfinite(fix["derive"].get("vitesse_par_min", float("nan"))):
-        dv = fix["derive"]
-        if dv["deplacement"] > max(0.6 * fix.get("exactitude_moyenne", 0), 0.01 * u.diag):
-            lignes.append(f"Dérive notable au cours de la séance : le centre s'est déplacé de {u.texte(dv['deplacement'])} "
-                          f"en {dv['passages'][-1]['t'] / 60:.1f} min — la recalibration au clic est utile.")
+    av = fix.get("avec_clignements", {})
+    if cl and fix.get("sd_moyenne") and av.get("sd_moyenne", 0) > 1.3 * fix["sd_moyenne"]:
+        lignes.append(f"Les clignements dégradent nettement la stabilité : écart-type {u.texte(av['sd_moyenne'])} avec "
+                      f"leurs fenêtres contre {u.texte(fix['sd_moyenne'])} sans ; {cl['sauts_avant']} coupure(s) sur "
+                      f"{cl['coupures']} précédée(s) d'une image aberrante. Le tracker gagnerait à jeter l'image qui "
+                      "précède un clignement et à réinitialiser son filtre après une coupure.")
+    if der.get("significative") and der["deplacement"] > max(0.5 * fix.get("exactitude_moyenne", 0), 0.01 * u.diag):
+        lignes.append(f"Dérive au cours de la séance : le biais se déplace de {u.texte(der['vitesse_par_min'])} par "
+                      f"minute (régression sur {der['n']} fixations, pente non nulle à 95 %), soit "
+                      f"{u.texte(der['deplacement'])} en {der['duree_min']:.1f} min — la recalibration au clic est utile.")
     if sel.get("n"):
-        lo = sel["ic95"][0]
         if sel["taux"] == 1:
             lignes.append(f"Tous les clics simulés ont réussi ; avec {sel['n']} essais, on peut seulement affirmer "
-                          f"(à 95 %) que le taux réel dépasse {lo * 100:.0f} %.")
+                          f"(à 95 %) que le taux réel dépasse {sel['ic95'][0] * 100:.0f} %.")
         else:
-            lignes.append(f"Taux de clics réussis : {sel['taux'] * 100:.0f} % (le taux réel est, à 95 %, entre "
-                          f"{sel['ic95'][0] * 100:.0f} et {sel['ic95'][1] * 100:.0f} %).")
+            lignes.append(f"Clics réussis : {sel['reussis']}/{sel['n']} ({sel['erreurs']} mauvaise(s) case(s), "
+                          f"{sel['aucun']} omission(s)) ; le taux réel de réussite est, à 95 %, entre "
+                          f"{sel['ic95'][0] * 100:.0f} et {sel['ic95'][1] * 100:.0f} %.")
+        rc = sel.get("variantes", {}).get("recalibration")
+        if rc and rc["n"]:
+            lignes.append(f"Avec la recalibration au clic (rejouée hors ligne, approximation) : {rc['reussis']}/{rc['n']} "
+                          f"réussis, {rc['erreurs']} mauvaise(s) case(s), {rc['aucun']} omission(s).")
     niveaux = [c["niveau"] for c in crit if c["niveau"] is not None]
-    critiques = [c["niveau"] for c in crit if c["niveau"] is not None
-                 and c["critere"].startswith(("Clics", "Marge", "Exactitude"))]
+    critiques = [c["niveau"] for c in crit if c["niveau"] is not None and c["critique"]]
     global_niv = max(critiques) if critiques else (max(niveaux) if niveaux else None)
     verdict = {0: "Confiance élevée : le dispositif est fiable pour cette interface et cet utilisateur.",
                1: "Confiance bonne : utilisable au quotidien, quelques erreurs ponctuelles possibles.",
@@ -637,12 +1088,31 @@ def synthese(r, u):
                   "(recalibrer, améliorer l'éclairage, agrandir les cibles)."}.get(global_niv, "Mesures insuffisantes.")
 
     # fiabilité de la mesure elle-même
-    limites = []
+    limites = ["Une seule passation d'un seul utilisateur, dans un éclairage et à un moment donnés : répéter la "
+               "mesure (plusieurs passations, ordre des trackers alterné) avant de conclure à une différence."]
+    src = r.get("unites", {}).get("source_distance") or ""
+    if u.angulaire and not src.startswith("option"):
+        limites.append(f"Distance œil–écran estimée par le tracker ({r['unites']['distance_cm']:.0f} cm, approximative) : "
+                       "les valeurs en degrés et les pentes de tête en dépendent (option --distance-cm).")
     if fix.get("douteux"):
-        limites.append(f"{len(fix['douteux'])} fixation(s) à dispersion anormale (n° {', '.join(map(str, fix['douteux']))}) : "
-                       "l'utilisateur a peut-être quitté la cible des yeux ; elles sont gardées dans les calculs.")
+        limites.append(f"{len(fix['douteux'])} fixation(s) restent très dispersées même sans les clignements "
+                       f"(n° {', '.join(map(str, fix['douteux']))}) : l'utilisateur a peut-être quitté la cible des "
+                       "yeux ; elles sont gardées dans les calculs.")
+    if tete and "amplitude_yaw" in tete and len(tete.get("axes_fiables", [])) < 2:
+        limites.append(f"Mouvements de tête trop faibles sur un axe (< {TETE_AMPLITUDE_MIN:.0f}°) : la pente "
+                       "correspondante n'est pas notée.")
+    if tete and not tete.get("guidee", True):
+        limites.append("Phase « tête » non guidée (ancienne passation) : l'amplitude des mouvements dépend de "
+                       "l'utilisateur.")
+    if r.get("graine") is None:
+        limites.append("Ordre et rythme des cibles fixes (ancienne passation) : l'utilisateur a pu anticiper les sauts.")
+    if not lat.get("pipeline") and not lat.get("traitement"):
+        limites.append("Latence non mesurée directement (pas d'horodatage de capture) : la réactivité est estimée "
+                       "par la poursuite, peu fiable.")
     if sig.get("perte_globale", 0) > 0.15:
         limites.append("Perte de données élevée : les moyennes reposent sur moins de mesures que prévu.")
+    if sel.get("n") and sel["n"] < 15:
+        limites.append(f"Seulement {sel['n']} essais de clic : intervalles de confiance très larges.")
     if r.get("interrompu"):
         limites.append("Passation interrompue avant la fin : certaines phases manquent.")
     if not u.physique:
@@ -673,9 +1143,11 @@ def analyser(session, lignes):
     r["fixation"] = analyser_fixations(d, par_nom.get("fixation", []), w, h, u)
     r["echelons"] = analyser_echelons(d, par_nom.get("fixation", []), w, h)
     r["poursuite"] = analyser_poursuite(d, par_nom.get("poursuite", []), w, h, u)
-    r["tete"] = analyser_tete(d, par_nom.get("tete", []), w, h, r["fixation"])
+    r["tete"] = analyser_tete(d, par_nom.get("tete", []), w, h, r["fixation"], u)
+    r["latence"] = analyser_latence(d, r["echelons"], r["poursuite"])
+    r["derive"] = analyser_derive(d, r["fixation"], par_nom.get("selection", []), w, h)
     if par_nom.get("selection"):
-        r["selection"] = analyser_selection(d, par_nom["selection"], w, h, session)
+        r["selection"] = analyser_selection(d, par_nom["selection"], w, h, session, r["fixation"])
     if "_erreurs_vec" in r["fixation"]:
         disp = protocole.disposition(w, h, session["disposition"])
         r["grilles"] = grilles(r["fixation"]["_erreurs_vec"], w, h, disp.bande, disp.marge)

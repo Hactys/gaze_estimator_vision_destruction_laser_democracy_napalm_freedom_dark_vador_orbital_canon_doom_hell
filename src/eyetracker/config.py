@@ -41,6 +41,7 @@ DEFAUTS = {
     "avance": {
         "camera": 0,
         "resolution_camera": [640, 480],
+        "exposition_camera": 0,
         "afficher_camera": False,
         "images_par_seconde": 30,
         "seuil_clignement": 0.6,
@@ -80,6 +81,7 @@ BORNES = {
     "ecran.taille_texte": (30, 300),
     "reglages.duree_clic": (0.2, 30),
     "reglages.duree_message": (0, 30),
+    "avance.exposition_camera": (-20, 10000),
     "avance.images_par_seconde": (5, 120),
     "avance.seuil_clignement": (0, 1),
     "avance.filtre_stabilite": (0.01, 10),

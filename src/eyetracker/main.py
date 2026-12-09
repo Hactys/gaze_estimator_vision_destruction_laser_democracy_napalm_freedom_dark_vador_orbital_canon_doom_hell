@@ -201,7 +201,8 @@ def creer_tracker(av, v2, fichier=None):
                        beta=av.filtre_reactivite, annotate=av.afficher_camera,
                        recal_weight=av.recalibration_poids, recal_decay=av.recalibration_oubli,
                        recal_max_points=int(av.recalibration_points_max),
-                       recal_window_s=av.recalibration_fenetre, calibration_file=fichier)
+                       recal_window_s=av.recalibration_fenetre, calibration_file=fichier,
+                       exposure=av.exposition_camera)
 
 
 def creer_rendu(cfg, ecran, tracker):
@@ -328,8 +329,10 @@ def main():
                     afficher_camera = cfg.avance.afficher_camera
                     tracker.annotate = afficher_camera
                 if (cfg.avance.camera != ancienne.avance.camera
-                        or cfg.avance.resolution_camera != ancienne.avance.resolution_camera):
-                    print("[CONFIG] camera / resolution_camera : relancer le programme pour les appliquer.")
+                        or cfg.avance.resolution_camera != ancienne.avance.resolution_camera
+                        or cfg.avance.exposition_camera != ancienne.avance.exposition_camera):
+                    print("[CONFIG] camera / resolution_camera / exposition_camera : relancer le programme "
+                          "pour les appliquer.")
                 appliquer_au_tracker(tracker, cfg.avance, fichier_calibration(cfg.avance, v2))
                 rendu = creer_rendu(cfg, ecran, tracker)
                 lignes, colonnes = cfg.ecran.grille

@@ -524,6 +524,39 @@ def ensure_model():
     print("Terminé.")
 
 
+def fixer_exposition(cap, valeur):
+    """Désactive l'auto-exposition de la webcam et fixe la durée d'exposition. L'auto-exposition
+    baisse la cadence quand la lumière baisse (20 images/s au lieu de 25-30). L'unité dépend du
+    pilote : V4L2 (Linux, Raspberry Pi) en 1/10 000 s (ex. 150 = 15 ms ; rester sous 33 ms pour
+    30 images/s), DirectShow / MSMF (Windows) en log2 de secondes (ex. -5 = 1/32 s). Retourne True
+    si le pilote a accepté."""
+    try:
+        backend = cap.getBackendName()
+    except (AttributeError, cv2.error):
+        backend = ""
+    manuel = 0.25 if backend in ("DSHOW", "MSMF") else 1  # valeur « exposition manuelle » de CAP_PROP_AUTO_EXPOSURE
+    ok = bool(cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, manuel)) and bool(cap.set(cv2.CAP_PROP_EXPOSURE, valeur))
+    if ok:
+        print(f"[CAMERA] exposition fixee a {valeur} (auto-exposition desactivee)")
+    else:
+        print("[CAMERA] exposition manuelle refusee par le pilote : auto-exposition conservee")
+    return ok
+
+
+def ouvrir_camera(cam_index, resolution, exposition=0):
+    """Ouvre la webcam (trackers v1 et v2). exposition : 0 = automatique, sinon voir fixer_exposition."""
+    cap = cv2.VideoCapture(cam_index)
+    if not cap.isOpened():
+        raise SystemExit(f"Impossible d'ouvrir la webcam (index {cam_index}).")
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, resolution[0])
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, resolution[1])
+    cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    if exposition:
+        fixer_exposition(cap, exposition)
+    return cap
+
+
 def draw_camera_overlay(image, lm, w, h, lines):
     # Tous les landmarks du visage (478 avec les iris), en petits points discrets.
     for p in lm:
@@ -537,6 +570,21 @@ def draw_camera_overlay(image, lm, w, h, lines):
             cv2.circle(image, (int(lm[eye[k]].x * w), int(lm[eye[k]].y * h)), 2, (255, 128, 0), -1)
     for n, text in enumerate(lines):
         cv2.putText(image, text, (10, 25 + 22 * n), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1)
+
+
+def creer_detecteur():
+    """FaceLandmarker MediaPipe (trackers v1 et v2)."""
+    options = FaceLandmarkerOptions(
+        base_options=BaseOptions(model_asset_path=MODEL_PATH),
+        running_mode=RunningMode.VIDEO,
+        num_faces=1,  # le lissage temporel interne de MediaPipe n'est actif qu'avec 1 seul visage
+        min_face_detection_confidence=0.5,
+        min_face_presence_confidence=0.5,
+        min_tracking_confidence=0.5,
+        output_face_blendshapes=True,
+        output_facial_transformation_matrixes=True,
+    )
+    return FaceLandmarker.create_from_options(options)
 
 
 class GazeTracker:
@@ -567,26 +615,10 @@ class GazeTracker:
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False,
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
-                 recal_window_s=RECAL_WINDOW_S, calibration_file=None):
+                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0):
         ensure_model()
-        options = FaceLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=MODEL_PATH),
-            running_mode=RunningMode.VIDEO,
-            num_faces=1,  # le lissage temporel interne de MediaPipe n'est actif qu'avec 1 seul visage
-            min_face_detection_confidence=0.5,
-            min_face_presence_confidence=0.5,
-            min_tracking_confidence=0.5,
-            output_face_blendshapes=True,
-            output_facial_transformation_matrixes=True,
-        )
-        self.cap = cv2.VideoCapture(cam_index)
-        if not self.cap.isOpened():
-            raise SystemExit(f"Impossible d'ouvrir la webcam (index {cam_index}).")
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, resolution[0])
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, resolution[1])
-        self.cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
-        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        self.landmarker = FaceLandmarker.create_from_options(options)
+        self.cap = ouvrir_camera(cam_index, resolution, exposure)
+        self.landmarker = creer_detecteur()
         self.cam_index, self.resolution = cam_index, tuple(int(v) for v in resolution)
         self.calibration_file = calibration_file
 

@@ -34,6 +34,7 @@ duree_message = 1.5
 [avance]
 camera = 0
 resolution_camera = [640, 480]
+exposition_camera = 0              # 0 = automatique, sinon exposition fixe (unité du pilote, ex : 150 sous Linux)
 afficher_camera = false
 images_par_seconde = 30
 seuil_clignement = 0.6

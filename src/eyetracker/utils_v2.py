@@ -48,15 +48,13 @@ from collections import deque
 import cv2
 import mediapipe as mp
 import numpy as np
-from mediapipe.tasks.python import BaseOptions
-from mediapipe.tasks.python.vision import FaceLandmarker, FaceLandmarkerOptions, RunningMode
 
-from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_FPS, CAM_HEIGHT, CAM_WIDTH, CAL_COLLECT_S,
-                   CAL_COLS, CAL_MARGIN, CAL_MIN_POINTS, CAL_MIN_SAMPLES, CAL_ROWS, CAL_SETTLE_S,
-                   EYE_A, EYE_B, MODEL_PATH, ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF,
-                   ErreurCalibration, OneEuroFilter, Qualite, diagnostic, draw_camera_overlay, ecrire_calibration,
-                   ensure_model, extract_features, fallback_gaze, instabilite, lire_calibration, luminosite,
-                   supprimer_calibration)
+from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_HEIGHT, CAM_WIDTH, CAL_COLLECT_S, CAL_COLS,
+                    CAL_MARGIN, CAL_MIN_POINTS, CAL_MIN_SAMPLES, CAL_ROWS, CAL_SETTLE_S, EYE_A, EYE_B,
+                    ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF, ErreurCalibration,
+                    OneEuroFilter, Qualite, creer_detecteur, diagnostic, draw_camera_overlay,
+                    ecrire_calibration, ensure_model, extract_features, fallback_gaze, instabilite,
+                    lire_calibration, luminosite, ouvrir_camera, supprimer_calibration)
 
 # --- Réglages géométriques ----------------------------------------------------------------------
 CAM_HFOV_DEG = 60.0     # champ horizontal supposé de la webcam (ajusté en partie par la calibration)
@@ -482,26 +480,10 @@ class GazeTracker:
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False, head_phase=True,
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
-                 recal_window_s=RECAL_WINDOW_S, calibration_file=None):
+                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0):
         ensure_model()
-        options = FaceLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=MODEL_PATH),
-            running_mode=RunningMode.VIDEO,
-            num_faces=1,
-            min_face_detection_confidence=0.5,
-            min_face_presence_confidence=0.5,
-            min_tracking_confidence=0.5,
-            output_face_blendshapes=True,
-            output_facial_transformation_matrixes=True,
-        )
-        self.cap = cv2.VideoCapture(cam_index)
-        if not self.cap.isOpened():
-            raise SystemExit(f"Impossible d'ouvrir la webcam (index {cam_index}).")
-        self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, resolution[0])
-        self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, resolution[1])
-        self.cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
-        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        self.landmarker = FaceLandmarker.create_from_options(options)
+        self.cap = ouvrir_camera(cam_index, resolution, exposure)
+        self.landmarker = creer_detecteur()
         self.cam_index, self.resolution = cam_index, tuple(int(v) for v in resolution)
         self.calibration_file = calibration_file
 

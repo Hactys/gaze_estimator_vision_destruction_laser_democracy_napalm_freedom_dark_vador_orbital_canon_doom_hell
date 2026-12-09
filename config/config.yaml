@@ -39,6 +39,9 @@ reglages:
 avance:
   camera: 0                      # numéro de la webcam
   resolution_camera: [640, 480]  # plus bas = plus rapide, plus haut = plus précis
+  exposition_camera: 0           # 0 = automatique. Sinon exposition fixe (évite la baisse d'images/s quand la
+                                 # lumière baisse) ; unité du pilote : Linux / Raspberry Pi en 1/10 000 s
+                                 # (ex : 150 = 15 ms), Windows en log2 de secondes (ex : -5). Pris au redémarrage.
   afficher_camera: non           # vignette caméra en bas à gauche (touche D)
   images_par_seconde: 30         # fréquence de rafraîchissement de l'interface
   seuil_clignement: 0.6          # 0 à 1 : au-dessus, on considère que l'œil est fermé

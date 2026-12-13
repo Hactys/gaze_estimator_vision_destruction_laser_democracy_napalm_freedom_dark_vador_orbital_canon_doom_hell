@@ -20,7 +20,10 @@ dependencies = [
 voix = ["piper-tts"]
 raspberry = ["gpiozero"]
 banc = ["matplotlib"]
-dev = ["pytest"]
+dev = [
+    "pytest", 
+    "pytest-cov"
+]
 
 [project.scripts]
 eyetracker = "eyetracker.main:main"

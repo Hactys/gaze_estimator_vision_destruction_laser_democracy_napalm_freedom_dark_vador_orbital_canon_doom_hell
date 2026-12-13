@@ -6,6 +6,8 @@
     eyetracker-banc --distance-cm 60      # distance œil-écran (sinon estimée par le tracker)
     eyetracker-banc --simulation          # tracker simulé à paramètres connus (démonstration, sans caméra)
     eyetracker-banc --souris              # la souris remplace le regard (tester le déroulé)
+    eyetracker-banc --etapes poursuite    # une seule étape ; plusieurs : --etapes fixation,tete
+                                          # (fixation, poursuite, selection, tete ; toujours dans cet ordre)
     eyetracker-banc --analyser resultats_banc/2026-12-09_14h30_v1     # refaire l'analyse / le rapport
     eyetracker-banc --comparer DOSSIER_V1 DOSSIER_V2                  # tableau comparatif
 
@@ -13,6 +15,8 @@ Déroulé : calibration (touche C de l'application, ≈ 45 s en v1, ≈ 65 s en 
 (≈ 110 s au total, 130 s au plus) séparées par des pauses au rythme de l'utilisateur. L'ordre et le
 rythme des cibles sont tirés au hasard (graine enregistrée). Résultats dans
 resultats_banc/<date>_<tracker>/ : mesures.csv, session.json, resultats.json, rapport.html.
+Avec --etapes, seules les étapes choisies sont passées (la calibration reste faite) : leurs cibles sont
+les mêmes que dans le protocole complet de même graine, et le rapport signale la passation partielle.
 """
 import argparse
 import math
@@ -358,6 +362,20 @@ def _creer_tracker(args, cfg):
     return creer_tracker(cfg.avance, args.v2), "v2" if args.v2 else "v1"
 
 
+def _phases_en_texte(phases):
+    if len(phases) == 1:
+        return f"une seule phase ({phases[0].titre.lower()})"
+    return f"{len(phases)} courtes phases"
+
+
+def _etapes(texte):
+    """Type argparse de --etapes : le message de lire_etapes est repris tel quel."""
+    try:
+        return protocole.lire_etapes(texte)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
 def passation(args):
     chemin = args.config or config.chercher(DOSSIER_CONFIG)
     try:
@@ -401,14 +419,16 @@ def passation(args):
         pygame.mouse.set_visible(False)
     params_disp = protocole.params_disposition(cfg.ecran)
     graine = protocole.nouvelle_graine() if args.graine is None else args.graine
-    phases = protocole.construire(w, h, params_disp, cfg.reglages.duree_clic, graine=graine)
+    etapes = None if args.etapes is None or len(args.etapes) == len(protocole.ETAPES) else args.etapes
+    phases = protocole.selectionner(protocole.construire(w, h, params_disp, cfg.reglages.duree_clic, graine=graine),
+                                    etapes)
     date = datetime.now()
     session = protocole.nouvelle_session(
         phases, w, h, params_disp, cfg.reglages.duree_clic, cfg.avance.delai_perte_regard, nom,
         largeur_cm=largeur_cm, source_largeur=source if largeur_cm else None, distance_cm=args.distance_cm,
         filtres=dict(min_cutoff=cfg.avance.filtre_stabilite, beta=cfg.avance.filtre_reactivite),
         date=date.strftime("%Y-%m-%d %H:%M"), graine=graine, selection=params_selection(cfg), safe=params_safe(cfg),
-        recalibration=params_recalibration(cfg))
+        recalibration=params_recalibration(cfg), etapes=etapes)
     dossier = Path(args.sortie) / f"{date.strftime('%Y-%m-%d_%Hh%M')}_{nom}"
 
     p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto, session=session)
@@ -416,8 +436,8 @@ def passation(args):
     try:
         p.attendre([
             "Ce banc mesure la précision et la réactivité de l'eye tracker.",
-            f"Déroulé : {calib}, puis 4 courtes phases (≈ {protocole.duree_totale(phases, cfg.reglages.duree_clic):.0f} s "
-            "de mesures en tout),",
+            f"Déroulé : {calib}, puis {_phases_en_texte(phases)} "
+            f"(≈ {protocole.duree_totale(phases, cfg.reglages.duree_clic):.0f} s de mesures en tout),",
             "séparées par des pauses : tu reprends quand tu veux avec Espace.",
             "Installe-toi comme pour une utilisation normale, et regarde chaque point sans le quitter des yeux.",
             "Le curseur n'est pas affiché : c'est voulu, il ne faut pas le suivre."],
@@ -481,6 +501,8 @@ def main(argv=None):
     ap.add_argument("--analyser", metavar="DOSSIER", help="refaire l'analyse d'une passation enregistrée")
     ap.add_argument("--comparer", nargs="+", metavar="DOSSIER", help="comparer plusieurs passations")
     ap.add_argument("--graine", type=int, help="graine de l'ordre et du rythme des cibles (défaut : au hasard)")
+    ap.add_argument("--etapes", type=_etapes, metavar="NOM[,NOM...]",
+                    help="ne passer que ces étapes : fixation, poursuite, selection, tete (défaut : toutes)")
     ap.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 

@@ -192,3 +192,46 @@ def test_unites_angulaires():
     assert u.texte(40, decimales=2) == f"40 px · 1.00 cm · {u.deg(40):.2f}°"
     assert u.deg(40) == pytest.approx(1.0, rel=1e-3)                  # 1 cm à 57,3 cm ≈ 1°
     assert u.deg(u.px_depuis_deg(10.0)) == pytest.approx(10.0)
+
+
+# --- sous-ensemble des étapes ---------------------------------------------------------------------
+def test_etapes_dans_l_ordre_de_construire():
+    assert protocole.ETAPES == tuple(p.nom for p in phases())
+
+
+@pytest.mark.parametrize("texte, attendu", [
+    ("fixation", ["fixation"]),
+    ("tete,fixation", ["fixation", "tete"]),                    # remis dans l'ordre du protocole
+    (" Sélection , TÊTE ", ["selection", "tete"]),              # accents, majuscules et espaces tolérés
+    ("poursuite,poursuite", ["poursuite"]),                     # doublon ignoré
+    ("fixation,poursuite,selection,tete", list(protocole.ETAPES)),
+])
+def test_lire_etapes(texte, attendu):
+    assert protocole.lire_etapes(texte) == attendu
+
+
+@pytest.mark.parametrize("texte", ["", " , ", "fixation,calibration", "tetes"])
+def test_lire_etapes_invalides(texte):
+    with pytest.raises(ValueError, match="fixation, poursuite, selection, tete"):
+        protocole.lire_etapes(texte)
+
+
+def test_selectionner_garde_les_memes_essais_que_le_protocole_complet():
+    complet = phases(graine=7)
+    partiel = protocole.selectionner(phases(graine=7), ["poursuite", "tete"])
+    assert [p.nom for p in partiel] == ["poursuite", "tete"]
+    for p in partiel:                                           # même graine : mêmes cibles, même rythme
+        ref = next(c for c in complet if c.nom == p.nom)
+        assert [e.vers_dict() for e in p.essais] == [e.vers_dict() for e in ref.essais]
+
+
+def test_selectionner_sans_etapes_garde_tout():
+    assert [p.nom for p in protocole.selectionner(phases(), None)] == list(protocole.ETAPES)
+
+
+def test_session_enregistre_les_etapes():
+    ph = protocole.selectionner(phases(), ["fixation"])
+    s = protocole.nouvelle_session(ph, W, H, DISP, 2.0, 0.5, "v1", etapes=["fixation"])
+    assert s["etapes"] == ["fixation"] and [p["nom"] for p in s["phases"]] == ["fixation"]
+    assert protocole.nouvelle_session(phases(), W, H, DISP, 2.0, 0.5, "v1")["etapes"] is None
+    json.dumps(s)

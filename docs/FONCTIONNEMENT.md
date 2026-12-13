@@ -903,7 +903,10 @@ eyetracker-banc --graine 1234                    # rejouer un ordre de cibles do
 eyetracker-banc --analyser resultats_banc/<passation>
 eyetracker-banc --comparer resultats_banc/<a> resultats_banc/<b>
 eyetracker-banc --simulation                     # tracker simulé aux défauts connus, sans caméra
+eyetracker-banc --etapes poursuite               # une seule étape ; plusieurs : --etapes fixation,tete
 ```
+
+**Passer une partie du banc** (`--etapes`) : les noms possibles sont `fixation`, `poursuite`, `selection` et `tete`, séparés par des virgules. Les accents et les majuscules sont acceptés, un nom inconnu est refusé avec la liste des noms possibles (`protocole.lire_etapes`). Les étapes choisies sont toujours jouées dans l'ordre du protocole, et la calibration reste faite. `protocole.selectionner` construit le protocole complet, puis le filtre : avec la même `--graine`, une étape a exactement les mêmes cibles et le même rythme que dans une passation complète. `session.json` enregistre la liste dans `etapes` (`null` pour un banc complet, ou si les quatre étapes sont demandées). L'analyse ne calcule que les métriques des étapes présentes, et le rapport ajoute aux limites « Passation partielle (étapes : …) » : le verdict ne porte que sur les critères mesurés.
 
 ### 12.1 Modules
 

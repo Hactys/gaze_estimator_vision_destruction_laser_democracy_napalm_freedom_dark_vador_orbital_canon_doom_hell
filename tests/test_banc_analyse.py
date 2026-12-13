@@ -821,3 +821,34 @@ def test_synthese_reactivite_estimee_en_poursuite():
     (c,) = s["criteres"]
     assert c["critere"] == "Réactivité (estimée en poursuite)" and c["niveau"] == 2
     assert "dont filtre ≈ 50 ms" in c["explication"]
+
+
+# --- passation partielle (option --etapes) --------------------------------------------------------
+def _session_partielle(etapes):
+    W, H = 1920, 1080
+    disp = {"grille": [2, 2], "largeur_bandes": 12, "zone_morte": {"largeur": 30, "hauteur": 40,
+                                                                   "aplatissement_haut": 0}}
+    ph = protocole.selectionner(protocole.construire(W, H, disp, 2.0, graine=1), etapes)
+    lignes = sim.simuler(ph, sim.ModeleSimule(graine=1))
+    return protocole.nouvelle_session(ph, W, H, disp, 2.0, 0.5, "simulation", largeur_cm=34.5, graine=1,
+                                      etapes=etapes), lignes
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_passation_partielle_signalee_dans_les_limites():
+    pytest.importorskip("mediapipe")
+    session, lignes = _session_partielle(["poursuite"])
+    r, _ = analyse.analyser(session, lignes)
+    limites = " ".join(r["synthese"]["limites"])
+    assert "Passation partielle" in limites and "poursuite" in limites
+    assert r["etapes"] == ["poursuite"]
+    for c in r["synthese"]["criteres"]:                        # sans fixations : pas de « nan ms » affiché
+        assert "nan" not in c["explication"]
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_passation_complete_sans_limite_partielle():
+    pytest.importorskip("mediapipe")
+    session, lignes = _session_partielle(None)
+    r, _ = analyse.analyser(session, lignes)
+    assert not any("partielle" in li for li in r["synthese"]["limites"])

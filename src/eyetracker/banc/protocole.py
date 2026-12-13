@@ -22,6 +22,7 @@ Les fenêtres excluent le début de chaque essai (saccade, convergence du filtre
 """
 import math
 import random
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from types import SimpleNamespace
 
@@ -244,6 +245,38 @@ def construire(w, h, params_disp, duree_clic, graine=None):
     return [fix, pou, sel, tete]  # la tête en dernier : ses mouvements ne déplacent pas la pose des autres phases
 
 
+# --- Sous-ensemble des étapes (option --etapes) -----------------------------------------------------
+ETAPES = ("fixation", "poursuite", "selection", "tete")   # noms des phases, dans l'ordre de construire
+
+
+def _sans_accents(texte):
+    return "".join(c for c in unicodedata.normalize("NFD", texte) if unicodedata.category(c) != "Mn")
+
+
+def lire_etapes(texte):
+    """« tete,fixation » -> ["fixation", "tete"] : noms séparés par des virgules (accents et majuscules
+    tolérés), remis dans l'ordre du protocole, sans doublon. ValueError si un nom est inconnu ou si
+    la liste est vide."""
+    noms = [_sans_accents(n.strip()).lower() for n in texte.split(",")]
+    noms = [n for n in noms if n]
+    valides = ", ".join(ETAPES)
+    inconnus = [n for n in noms if n not in ETAPES]
+    if inconnus:
+        raise ValueError(f"étape inconnue : {', '.join(inconnus)} (étapes possibles : {valides})")
+    if not noms:
+        raise ValueError(f"aucune étape donnée (étapes possibles : {valides})")
+    return [e for e in ETAPES if e in noms]
+
+
+def selectionner(phases, etapes):
+    """Ne garde que les phases nommées dans etapes (None : toutes). Les phases sont construites en
+    entier avant d'être filtrées : avec la même graine, une étape a les mêmes cibles et le même
+    rythme que dans le protocole complet, ce qui permet de comparer les passations."""
+    if etapes is None:
+        return list(phases)
+    return [p for p in phases if p.nom in etapes]
+
+
 def duree_totale(phases, duree_clic=None):
     """Durée attendue des mesures (s), hors calibration et pauses. Sans duree_clic : durée maximale."""
     return sum(p.duree_prevue(duree_clic) for p in phases)
@@ -299,11 +332,12 @@ class Unites:
 
 def nouvelle_session(phases, w, h, params_disp, duree_clic, delai_perte_regard, tracker, largeur_cm=None,
                      source_largeur=None, distance_cm=None, filtres=None, date=None, graine=None, selection=None,
-                     safe=None, recalibration=None):
+                     safe=None, recalibration=None, etapes=None):
     """Description d'une passation (enregistrée dans session.json, relue par l'analyse).
     selection : paramètres du Selecteur (ex. période de grâce) ; safe : mode safe (actif, zone, délai) ;
-    recalibration : paramètres de la recalibration au clic (pour le rejeu hors ligne)."""
-    return dict(version=2, tracker=tracker, date=date, graine=graine,
+    recalibration : paramètres de la recalibration au clic (pour le rejeu hors ligne) ;
+    etapes : sous-ensemble des étapes passées (option --etapes), None pour le protocole complet."""
+    return dict(version=2, tracker=tracker, date=date, graine=graine, etapes=etapes,
                 ecran=dict(w=w, h=h, largeur_cm=largeur_cm, source_largeur=source_largeur),
                 distance_cm=distance_cm, disposition=params_disp, duree_clic=duree_clic,
                 delai_perte_regard=delai_perte_regard, filtres=filtres or {}, selection=selection or {},

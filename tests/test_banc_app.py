@@ -376,3 +376,37 @@ def test_passation_simulee_complete_en_accelere(tmp_path, monkeypatch, capsys, s
     assert all(e["debut"] is not None for p in session["phases"] for e in p["essais"])
     assert lignes and {li["phase"] for li in lignes} == {"fixation", "selection"}
     assert "Résultats" in capsys.readouterr().out
+
+
+# --- option --etapes ------------------------------------------------------------------------------
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_passation_simulee_d_une_seule_etape(tmp_path, monkeypatch, capsys, sans_navigateur):
+    pytest.importorskip("mediapipe")
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+    vrai = protocole.construire
+
+    def court(w, h, disp, duree_clic, graine=None):
+        phases = vrai(w, h, disp, duree_clic, graine=graine)
+        for p in phases:
+            p.essais = p.essais[:2]
+            for e in p.essais:
+                e.duree = 0.3
+        return phases
+    monkeypatch.setattr(protocole, "construire", court)
+    app.main([str(tmp_path / "absent.yaml"), "--simulation", "--fenetre", "--auto", "--sans-figures", "--sans-ouvrir",
+              "--graine", "5", "--etapes", "tête,fixation", "--sortie", str(tmp_path / "res")])
+    (dossier,) = (tmp_path / "res").iterdir()
+    session, lignes = analyse.charger(dossier)
+    assert [p["nom"] for p in session["phases"]] == ["fixation", "tete"]    # ordre du protocole
+    assert session["etapes"] == ["fixation", "tete"] and not session["interrompu"]
+    assert {li["phase"] for li in lignes} == {"fixation", "tete"}
+    res = json.loads((dossier / "resultats.json").read_text())
+    assert any("Passation partielle" in li for li in res["synthese"]["limites"])
+
+
+def test_etapes_invalides_refusees(capsys):
+    with pytest.raises(SystemExit) as e:
+        app.main(["--simulation", "--etapes", "fixation,calibration"])
+    assert e.value.code == 2
+    assert "calibration" in capsys.readouterr().err

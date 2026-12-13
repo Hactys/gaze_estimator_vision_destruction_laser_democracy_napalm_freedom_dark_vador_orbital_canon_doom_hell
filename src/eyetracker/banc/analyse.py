@@ -966,8 +966,9 @@ def synthese(r, u):
         niv = _niveau(lat["totale"], [0.10, 0.15, 0.25])
         ajoute("Réactivité (latence mesurée)", f"{lat['totale'] * 1000:.0f} ms", niv,
                f"prise de vue → affichage {lat.get('pipeline', lat.get('traitement', float('nan'))) * 1000:.0f} ms "
-               f"+ filtre {lat['filtre'] * 1000:.0f} ms ; arrivée à 90 % d'un saut de cible "
-               f"{ech.get('filtre', {}).get('t90', float('nan')) * 1000:.0f} ms (latence saccadique humaine comprise)")
+               f"+ filtre {lat['filtre'] * 1000:.0f} ms"
+               + (f" ; arrivée à 90 % d'un saut de cible {t90 * 1000:.0f} ms (latence saccadique humaine comprise)"
+                  if math.isfinite(t90 := _flottant(ech.get("filtre", {}).get("t90"))) else ""))
     elif "retard" in pou:
         niv = _niveau(pou["retard"], [0.10, 0.20, 0.35])
         ajoute("Réactivité (estimée en poursuite)", f"{pou['retard'] * 1000:.0f} ms", niv,
@@ -1115,6 +1116,9 @@ def synthese(r, u):
         limites.append(f"Seulement {sel['n']} essais de clic : intervalles de confiance très larges.")
     if r.get("interrompu"):
         limites.append("Passation interrompue avant la fin : certaines phases manquent.")
+    if r.get("etapes"):
+        limites.append(f"Passation partielle (étapes : {', '.join(r['etapes'])}) : le verdict ne porte que sur "
+                       "les critères mesurés par ces étapes.")
     if not u.physique:
         limites.append("Taille physique de l'écran inconnue : résultats en pixels seulement (option --ecran-cm).")
     return dict(criteres=crit, conclusions=lignes, verdict=verdict, niveau_global=global_niv, limites=limites)
@@ -1135,7 +1139,7 @@ def analyser(session, lignes):
     u = Unites(w, h, session["ecran"].get("largeur_cm"), distance)
 
     r = dict(tracker=session.get("tracker"), date=session.get("date"), interrompu=session.get("interrompu", False),
-             graine=session.get("graine"),
+             graine=session.get("graine"), etapes=session.get("etapes"),
              unites=dict(px_par_cm=u.px_par_cm, distance_cm=distance, source_distance=source if distance else None,
                          largeur_cm=session["ecran"].get("largeur_cm"),
                          source_ecran=session["ecran"].get("source_largeur")))

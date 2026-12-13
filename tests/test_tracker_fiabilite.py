@@ -213,3 +213,73 @@ def test_fixer_exposition():
     utils.fixer_exposition(cap, -5)
     assert cap.reglages[cv2.CAP_PROP_AUTO_EXPOSURE] == 0.25
     assert not utils.fixer_exposition(Cap("V4L2", accepte=False), 150)
+
+
+# --- cycle de vie : thread de fond, caméra, modèle MediaPipe ------------------------------------------
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_thread_s_arrete_quand_la_camera_ne_repond_plus(faux_tracker, version):
+    t = faux_tracker(version)
+    lectures = iter([True] * 3 + [False])
+    lire = t.cap.read
+    t.cap.read = lambda: lire() if next(lectures) else (False, None)
+    with t.start() as tr:
+        tr._thread.join(timeout=5)
+        assert not tr._thread.is_alive()
+        assert not tr.alive and tr.frame_id == 3
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_close_arrete_le_thread(faux_tracker, version):
+    t = faux_tracker(version).start()
+    t.close()
+    assert not t._thread.is_alive() and t.alive
+
+
+@pytest.mark.parametrize("module", [utils, utils_v2])
+def test_horodatage_strictement_croissant(faux_tracker, monkeypatch, module):
+    """MediaPipe exige des timestamps strictement croissants, même si l'horloge n'a pas avancé."""
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: 5.0))
+    t = faux_tracker("v2" if module is utils_v2 else "v1")
+    vus = []
+    t.landmarker.detect_for_video = lambda image, ts: vus.append(ts) or SimpleNamespace(
+        face_landmarks=[], face_blendshapes=[], facial_transformation_matrixes=[])
+    for _ in range(3):
+        t.step()
+    assert vus == [0, 1, 2]
+    assert not t.gaze_fresh(10.0)                     # aucune mesure : jamais « frais »
+
+
+def test_ouvrir_camera(monkeypatch):
+    import cv2
+
+    class Fermee:
+        def __init__(self, index):
+            pass
+
+        def isOpened(self):
+            return False
+    monkeypatch.setattr(cv2, "VideoCapture", Fermee)
+    with pytest.raises(SystemExit, match="index 3"):
+        utils.ouvrir_camera(3, (640, 480))
+
+
+def test_exposition_demandee_au_lancement(faux_tracker, capsys):
+    t = faux_tracker("v1", exposure=150)              # la fausse caméra n'a pas getBackendName
+    assert "exposition fixee a 150" in capsys.readouterr().out
+    t.close()
+
+
+def test_ensure_model_telecharge_une_seule_fois(monkeypatch, tmp_path):
+    chemin = tmp_path / "modeles" / "face_landmarker.task"
+    monkeypatch.setattr(utils, "MODEL_PATH", str(chemin))
+    appels = []
+
+    def telecharger(url, dest):
+        appels.append(url)
+        with open(dest, "wb") as f:
+            f.write(b"modele")
+    monkeypatch.setattr(utils.urllib.request, "urlretrieve", telecharger)
+    utils.ensure_model()
+    utils.ensure_model()
+    assert appels == [utils.MODEL_URL] and chemin.read_bytes() == b"modele"
+    assert not (tmp_path / "modeles" / "face_landmarker.task.part").exists()

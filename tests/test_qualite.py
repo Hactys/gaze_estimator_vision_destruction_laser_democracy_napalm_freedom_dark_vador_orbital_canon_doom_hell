@@ -93,3 +93,44 @@ def test_tracker_souris_compatible():
     pytest.importorskip("pygame")
     from eyetracker.main import TrackerSouris
     assert TrackerSouris().qualite is None
+
+
+def test_diagnostic_seuils_stricts():
+    from eyetracker.utils import LUMIERE_MAX, LUMIERE_MIN, QUALITE_INSTABLE, QUALITE_PART_TETE
+    assert diagnostic(True, LUMIERE_MIN, (0, 0)) is None
+    assert diagnostic(True, LUMIERE_MAX, (0, 0)) is None
+    assert diagnostic(True, 120, (QUALITE_PART_TETE * 40, 0), (40, 35)) is None
+    assert diagnostic(True, 120, (0, 0), instable=QUALITE_INSTABLE) is None
+    assert diagnostic(True, 120, None, instable=None) is None   # pas d'angles connus
+
+
+def test_qualite_bref_retour_a_la_normale_ignore():
+    q = Qualite(delai=0.5)
+    q.update(QUALITE_VISAGE, 0.0)
+    assert q.update(QUALITE_VISAGE, 0.6) == QUALITE_VISAGE
+    assert q.update(None, 0.7) == QUALITE_VISAGE
+    assert q.update(QUALITE_VISAGE, 0.8) == QUALITE_VISAGE      # le compteur du « None » repart de zéro
+    assert q.update(None, 1.0) == QUALITE_VISAGE
+    assert q.update(None, 1.49) == QUALITE_VISAGE
+    assert q.update(None, 1.5) is None
+
+
+def test_qualite_delai_nul_immediat():
+    q = Qualite(delai=0)
+    assert q.update(QUALITE_SOMBRE, 0.0) == QUALITE_SOMBRE
+    assert q.update(QUALITE_CLAIRE, 0.0) == QUALITE_CLAIRE
+
+
+def test_instabilite_fenetre_glissante():
+    from collections import deque
+    hist = deque([(0.5 + 0.1 * (i % 2), 0.5) for i in range(10)] + [(0.5, 0.5)] * 10, maxlen=20)
+    assert instabilite(hist) == 0                     # seules les 10 dernières images comptent
+    assert instabilite(hist, n=20) > 0
+
+
+def test_luminosite_visage_clair_dans_le_noir():
+    image = np.zeros((480, 640, 3), np.uint8)
+    image[100:200, 100:200] = 250
+    lm = [SimpleNamespace(x=x, y=y) for x in (110 / 640, 190 / 640) for y in (110 / 480, 190 / 480)]
+    assert luminosite(image) < 20
+    assert luminosite(image, lm) > 200

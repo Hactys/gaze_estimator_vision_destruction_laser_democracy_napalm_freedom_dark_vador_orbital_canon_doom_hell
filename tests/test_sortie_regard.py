@@ -121,3 +121,30 @@ def test_message_fin_calibration():
     assert refaire and "erreur élevée" in msg and msg.endswith("Recommence.")
     msg, refaire = message_fin_calibration("e", (0.01, 0.01), ["la tête a bougé"], "Recommence.")
     assert refaire and "la tête a bougé" in msg
+
+
+def test_regard_au_bord_qui_deborde_un_peu_garde():
+    """Hors de la marge mais proche de l'image précédente : mouvement continu, pas un pic."""
+    images = [((0.5, 1.10), False), ((0.5, 1.12), False), ((0.5, 1.20), False), ((0.5, 1.22), False)]
+    out = rejouer(images[:1] * 3 + images[1:] + [((0.5, 1.22), False)])
+    assert {3, 4} <= {s[3] for _, s in out}
+
+
+def test_clignement_jette_aussi_l_image_courante():
+    sortie = SortieRegard()
+    sortie.update(0.0, (0.5, 0.5))
+    assert sortie.update(DT, (0.5, 0.5), clignement=True) is None   # l'image en attente est jetée
+    assert sortie.update(2 * DT, (0.5, 0.5)) is None  # et celle du clignement n'est pas gardée
+    assert sortie.update(3 * DT, (0.5, 0.5))[3] is None   # reprise : 2 images concordantes
+
+
+def test_coupure_reglable():
+    sortie = SortieRegard(coupure=1.0)
+    images = [((0.2, 0.5), False)] * 10 + [(None, False)] * 6 + [((0.8, 0.5), False)] * 3
+    out = rejouer(images, sortie)
+    premiere_apres = next(s for i, s in out if s[3] >= 16)
+    assert 0.2 < premiere_apres[2][0] < 0.8           # coupure de 0,28 s < 1 s : filtre conservé
+
+
+def test_texte_erreur_sans_distance_reste_en_pixels():
+    assert texte_erreur((0.01, 0.02), (1000, 500), largeur_cm=30.0) == "x 10 px y 10 px"

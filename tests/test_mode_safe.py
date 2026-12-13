@@ -45,3 +45,45 @@ def test_delai_nul_active_immediatement():
     s = ModeSafe()
     s.update((0.5, 2.0), 0.0, 110, 0)
     assert s.actif
+
+
+def test_zone_200_et_300():
+    assert not ModeSafe.hors_zone((-0.5, 1.5), 200)
+    assert ModeSafe.hors_zone((-0.51, 0.5), 200)
+    assert not ModeSafe.hors_zone((2.0, -1.0), 300)
+    assert ModeSafe.hors_zone((2.01, 0.5), 300)
+
+
+def test_hors_zone_sur_un_seul_axe():
+    assert ModeSafe.hors_zone((0.5, -0.2), 110)
+    assert ModeSafe.hors_zone((1.2, 0.5), 110)
+
+
+def test_etat_initial_et_reset():
+    s = ModeSafe()
+    assert not s.actif and s.depuis is None
+    s.update((2.0, 0.5), 0.0, 110, 0)
+    assert s.actif and s.depuis == 0.0
+    s.reset()
+    assert not s.actif and s.depuis is None
+
+
+def test_activation_exactement_au_delai():
+    s = ModeSafe()
+    s.update((2.0, 0.5), 1.0, 110, 0.5)
+    s.update((2.0, 0.5), 1.5, 110, 0.5)
+    assert s.actif
+
+
+def test_reste_actif_tant_que_hors_zone():
+    s = ModeSafe()
+    for t in (0.0, 0.4, 1.0, 5.0):
+        assert s.update((0.5, -1.0), t, 110, 0.3) is True
+    assert s.actif and s.depuis == 0.0       # le chrono part de la première sortie
+
+
+def test_dans_la_zone_ne_s_active_jamais():
+    s = ModeSafe()
+    for t in range(10):
+        assert s.update((0.5, 0.5), float(t), 110, 0) is False
+    assert not s.actif

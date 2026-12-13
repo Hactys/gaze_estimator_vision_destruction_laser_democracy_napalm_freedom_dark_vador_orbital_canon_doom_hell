@@ -1,4 +1,4 @@
-"""Trackers v1 et v2 sans caméra : clignements et t_capture dans step(), refus / conseils en fin de
+"""Trackers v1 et v2 sans caméra : clignements et t_capture dans step(), conseils en fin de
 calibration, poids de la recalibration au clic, exposition de la webcam."""
 from types import SimpleNamespace
 
@@ -89,22 +89,22 @@ def fausse_calibration_v1(tete, cv=(0.026, 0.028)):
                            distance=lambda: 37.4, skipped=0), model
 
 
-def test_v1_tete_immobile_calibration_refusee(faux_tracker):
+def test_v1_tete_immobile_calibration_gardee_avec_avertissement(faux_tracker):
     t = faux_tracker("v1")
-    t.cal, _ = fausse_calibration_v1([0.1, 0.2])       # banc 13h07 : tête strictement fixe
+    t.cal, model = fausse_calibration_v1([0.1, 0.2])   # banc 13h07 : tête strictement fixe
     t._finish_calibration()
-    assert not t.calibrated and not t.calibrating
+    assert t.model is model and t.calibrated and not t.calibrating
     assert t.calibration_a_refaire
-    assert "refusée" in t.message_calibration and "refusee" in t.status
+    assert "n'a pas assez bougé" in t.message_calibration and "ATTENTION" in t.status
+    assert "refus" not in t.message_calibration
 
 
-def test_v1_refus_garde_la_calibration_precedente(faux_tracker):
+def test_v1_un_seul_axe_immobile_avertit_aussi(faux_tracker):
     t = faux_tracker("v1")
-    ancien = modele_v1()
-    t.model = ancien
-    t.cal, _ = fausse_calibration_v1([3.0, 0.3])       # pitch immobile : refusé aussi
+    t.model = modele_v1()
+    t.cal, model = fausse_calibration_v1([3.0, 0.3])   # pitch immobile
     t._finish_calibration()
-    assert t.model is ancien and t.calibration_a_refaire
+    assert t.model is model and t.calibration_a_refaire
 
 
 def test_v1_calibration_acceptee_erreur_en_px(faux_tracker):

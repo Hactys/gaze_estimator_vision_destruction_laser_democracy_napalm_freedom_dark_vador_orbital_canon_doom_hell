@@ -151,7 +151,7 @@ def test_sans_argument_cherche_la_configuration_du_depot(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("argv, v2", [([], False), (["--v2"], True)])
-def test_option_v2_choisit_le_tracker(fichier, monkeypatch, argv, v2):
+def test_option_v2_choisit_le_tracker(fichier, monkeypatch, capsys, argv, v2):
     crees = []
 
     class Tracker:
@@ -179,6 +179,7 @@ def test_option_v2_choisit_le_tracker(fichier, monkeypatch, argv, v2):
     assert av.camera == 0                                  # réglages lus dans le fichier donné
     assert fichier_calib == main.fichier_calibration(av, v2)
     assert t.demarre and t.ferme                           # tracker toujours fermé à la sortie
+    assert "la caméra ne donne plus d'image" in capsys.readouterr().out   # arrêt expliqué
 
 
 # --- boucle principale (mode souris) ---------------------------------------------------------

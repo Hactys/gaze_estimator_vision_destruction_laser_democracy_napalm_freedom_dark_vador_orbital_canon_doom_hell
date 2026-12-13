@@ -14,6 +14,7 @@ import math
 import os
 import queue
 import random
+import sys
 import threading
 import time
 import urllib.request
@@ -667,18 +668,107 @@ def fixer_exposition(cap, valeur):
     return ok
 
 
-def ouvrir_camera(cam_index, resolution, exposition=0):
-    """Ouvre la webcam (trackers v1 et v2). exposition : 0 = automatique, sinon voir fixer_exposition."""
-    cap = cv2.VideoCapture(cam_index)
-    if not cap.isOpened():
-        raise SystemExit(f"Impossible d'ouvrir la webcam (index {cam_index}).")
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, resolution[0])
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, resolution[1])
-    cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+# picamera2 est installé par le système (apt) sur Raspberry Pi OS, hors du venv.
+DOSSIER_PAQUETS_SYSTEME = "/usr/lib/python3/dist-packages"
+
+
+class CameraPicamera2:
+    """Caméra CSI du Raspberry Pi (libcamera) avec l'interface de cv2.VideoCapture utilisée ici :
+    read, get, set, isOpened, release, getBackendName. Sur le Pi 5, OpenCV ouvre bien la caméra
+    CSI en V4L2 mais n'en reçoit aucune image : il faut passer par picamera2."""
+
+    def __init__(self, picam, resolution):
+        self.picam, self.taille = picam, (int(resolution[0]), int(resolution[1]))
+        # « RGB888 » de libcamera = octets dans l'ordre B, G, R : directement utilisable par OpenCV
+        picam.configure(picam.create_video_configuration(main={"size": self.taille, "format": "RGB888"},
+                                                         buffer_count=2))
+        picam.start()
+        self.ouverte = True
+
+    def isOpened(self):
+        return self.ouverte
+
+    def getBackendName(self):
+        return "PICAMERA2"
+
+    def read(self):
+        if not self.ouverte:
+            return False, None
+        try:
+            return True, self.picam.capture_array("main")
+        except Exception as e:  # caméra débranchée, erreur libcamera
+            print(f"[CAMERA] picamera2 : {e}")
+            return False, None
+
+    def get(self, prop):
+        return {cv2.CAP_PROP_FRAME_WIDTH: self.taille[0], cv2.CAP_PROP_FRAME_HEIGHT: self.taille[1],
+                cv2.CAP_PROP_FPS: CAM_FPS}.get(prop, 0)
+
+    def set(self, prop, valeur):
+        """Seule l'exposition est transmise (même unité qu'en V4L2 : 1/10 000 s). Le reste est
+        fixé à l'ouverture ; on l'accepte sans effet."""
+        if prop == cv2.CAP_PROP_AUTO_EXPOSURE:
+            self.picam.set_controls({"AeEnable": valeur != 1})
+        elif prop == cv2.CAP_PROP_EXPOSURE:
+            self.picam.set_controls({"AeEnable": False, "ExposureTime": int(valeur * 100)})  # en µs
+        return True
+
+    def release(self):
+        if self.ouverte:
+            self.ouverte = False
+            self.picam.close()
+
+
+def ouvrir_picamera2(cam_index, resolution, exposition=0):
+    """Ouvre la caméra CSI n° cam_index avec picamera2. Retourne None si picamera2 est absent ou
+    s'il n'y a pas de caméra CSI."""
+    try:
+        from picamera2 import Picamera2
+    except ImportError:
+        if DOSSIER_PAQUETS_SYSTEME in sys.path or not os.path.isdir(DOSSIER_PAQUETS_SYSTEME):
+            return None
+        sys.path.append(DOSSIER_PAQUETS_SYSTEME)  # à la fin : les paquets du venv restent prioritaires
+        try:
+            from picamera2 import Picamera2
+        except Exception:
+            return None
+    try:
+        if cam_index >= len(Picamera2.global_camera_info()):
+            return None
+        cam = CameraPicamera2(Picamera2(cam_index), resolution)
+    except Exception as e:  # caméra occupée par un autre programme, erreur libcamera
+        print(f"[CAMERA] picamera2 : {e}")
+        return None
+    print(f"[CAMERA] caméra CSI ouverte avec picamera2 (index {cam_index})")
     if exposition:
-        fixer_exposition(cap, exposition)
-    return cap
+        fixer_exposition(cam, exposition)
+    return cam
+
+
+def ouvrir_camera(cam_index, resolution, exposition=0):
+    """Ouvre la webcam (trackers v1 et v2). exposition : 0 = automatique, sinon voir fixer_exposition.
+    Si OpenCV n'ouvre pas la caméra ou n'en reçoit aucune image (caméra CSI du Raspberry Pi 5),
+    on essaie picamera2."""
+    cap = cv2.VideoCapture(cam_index)
+    if cap.isOpened():
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, resolution[0])
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, resolution[1])
+        cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        if cap.read()[0]:
+            if exposition:
+                fixer_exposition(cap, exposition)
+            return cap
+        cap.release()
+        picam = ouvrir_picamera2(cam_index, resolution, exposition)
+        if picam is not None:
+            return picam
+        raise SystemExit(f"La webcam (index {cam_index}) s'ouvre mais ne donne aucune image. "
+                         "Caméra CSI du Raspberry Pi : installer picamera2 (sudo apt install python3-picamera2).")
+    picam = ouvrir_picamera2(cam_index, resolution, exposition)
+    if picam is not None:
+        return picam
+    raise SystemExit(f"Impossible d'ouvrir la webcam (index {cam_index}).")
 
 
 def draw_camera_overlay(image, lm, w, h, lines):

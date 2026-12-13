@@ -112,6 +112,8 @@ Au démarrage, `main()` :
 
 ## 3. Ce qui se passe pour une image caméra
 
+**Ouverture de la caméra** (`utils.ouvrir_camera`, commune aux deux trackers) : OpenCV (`cv2.VideoCapture`) est essayé en premier, et une image est lue pour vérifier qu'il en reçoit. S'il n'ouvre pas la caméra ou n'en reçoit aucune image, on passe à picamera2 (`utils.ouvrir_picamera2`). C'est le cas d'une caméra CSI sur le Raspberry Pi 5 : V4L2 l'ouvre mais ne donne aucune image. picamera2 est installé par apt (`python3-picamera2`), hors du venv : s'il n'est pas importable, `/usr/lib/python3/dist-packages` est ajouté à la **fin** de `sys.path`, pour que les paquets du venv restent prioritaires. `utils.CameraPicamera2` imite l'interface de `VideoCapture` (`read`, `get`, `set`, `release`, `getBackendName`). L'exposition fixe y est transmise dans la même unité qu'en V4L2 (1/10 000 s). Si le tracker s'arrête parce que la caméra ne donne plus d'image, `main` l'écrit dans la console avant de quitter.
+
 Le schéma suit une image dans le tracker v2 une fois la calibration faite. Tout ce qui est à gauche de `tracker.gaze` se passe dans le thread tracker, le reste dans le thread principal.
 
 ```mermaid

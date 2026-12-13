@@ -504,6 +504,8 @@ def main():
                            progression=selecteur.progression(now, duree),
                            curseur=curseur, regard_ok=regard_ok, pop=pop, couleur_anneau=couleur,
                            camera=(tracker.frame, tracker.frame_id) if afficher_camera and not souris else None)
+        else:  # sortie de boucle sans Échap ni fermeture de la fenêtre
+            print("[CAMERA] la caméra ne donne plus d'image : arrêt du programme.")
     finally:
         tracker.close()
         pygame.quit()

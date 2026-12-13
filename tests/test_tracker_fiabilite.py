@@ -259,8 +259,93 @@ def test_ouvrir_camera(monkeypatch):
         def isOpened(self):
             return False
     monkeypatch.setattr(cv2, "VideoCapture", Fermee)
+    monkeypatch.setattr(utils, "ouvrir_picamera2", lambda *a: None)   # pas de caméra CSI non plus
     with pytest.raises(SystemExit, match="index 3"):
         utils.ouvrir_camera(3, (640, 480))
+
+
+class _MuetteV4L2:
+    """Ouverte par OpenCV mais ne donne aucune image : caméra CSI du Raspberry Pi 5 vue en V4L2."""
+    def __init__(self, index):
+        self.relachee = False
+
+    def isOpened(self):
+        return True
+
+    def set(self, *args):
+        return True
+
+    def read(self):
+        return False, None
+
+    def release(self):
+        self.relachee = True
+
+
+def test_ouvrir_camera_bascule_sur_picamera2(monkeypatch):
+    import cv2
+    ouvertes = []
+    monkeypatch.setattr(cv2, "VideoCapture", lambda i: ouvertes.append(_MuetteV4L2(i)) or ouvertes[-1])
+    appels = []
+    monkeypatch.setattr(utils, "ouvrir_picamera2",
+                        lambda index, res, expo: appels.append((index, tuple(res), expo)) or "picam")
+    assert utils.ouvrir_camera(0, (640, 480), 150) == "picam"
+    assert appels == [(0, (640, 480), 150)]
+    assert ouvertes[0].relachee                       # la capture V4L2 inutile est libérée
+
+
+def test_ouvrir_camera_muette_sans_picamera2(monkeypatch):
+    import cv2
+    monkeypatch.setattr(cv2, "VideoCapture", _MuetteV4L2)
+    monkeypatch.setattr(utils, "ouvrir_picamera2", lambda *a: None)
+    with pytest.raises(SystemExit, match="aucune image"):
+        utils.ouvrir_camera(0, (640, 480))
+
+
+class _FauxPicamera2:
+    def __init__(self, num):
+        self.num, self.controles, self.demarree, self.fermee = num, {}, False, False
+
+    def create_video_configuration(self, main, **kw):
+        return {"main": main, **kw}
+
+    def configure(self, conf):
+        self.conf = conf
+
+    def set_controls(self, controles):
+        self.controles.update(controles)
+
+    def start(self):
+        self.demarree = True
+
+    def capture_array(self, nom="main"):
+        import numpy as np
+        w, h = self.conf["main"]["size"]
+        return np.zeros((h, w, 3), np.uint8)
+
+    def close(self):
+        self.fermee = True
+
+
+def test_camera_picamera2_imite_videocapture():
+    import cv2
+    cam = utils.CameraPicamera2(_FauxPicamera2(0), (320, 240))
+    assert cam.isOpened() and cam.getBackendName() == "PICAMERA2"
+    assert cam.picam.demarree and cam.picam.conf["main"]["format"] == "RGB888"   # BGR pour OpenCV
+    ok, image = cam.read()
+    assert ok and image.shape == (240, 320, 3)
+    assert (cam.get(cv2.CAP_PROP_FRAME_WIDTH), cam.get(cv2.CAP_PROP_FRAME_HEIGHT)) == (320, 240)
+    assert cam.set(cv2.CAP_PROP_BUFFERSIZE, 1)        # sans effet, mais accepté
+    cam.release()
+    assert cam.picam.fermee and not cam.isOpened()
+    assert cam.read() == (False, None)
+
+
+def test_camera_picamera2_exposition():
+    import cv2
+    cam = utils.CameraPicamera2(_FauxPicamera2(0), (640, 480))
+    assert utils.fixer_exposition(cam, 150)           # 150 = 15 ms en 1/10 000 s
+    assert cam.picam.controles == {"AeEnable": False, "ExposureTime": 15000}
 
 
 def test_exposition_demandee_au_lancement(faux_tracker, capsys):

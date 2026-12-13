@@ -59,3 +59,50 @@ def test_table_coherente():
         for c in niveaux.replace("\0", ""):
             ((mods, t),) = frappes_caractere(c)
             assert TOUCHES[t][[(), (MAJ,), (ALTGR,), (ALTGR, MAJ)].index(mods)] == c
+
+
+@pytest.mark.parametrize("c, attendu", [
+    ("Ù", [((ALTGR,), "KEY_BACKSLASH"), ((MAJ,), "KEY_U")]),       # grave morte
+    ("È", [((ALTGR,), "KEY_BACKSLASH"), ((MAJ,), "KEY_E")]),
+    ("å", [((ALTGR, MAJ), "KEY_LEFTBRACE"), ((), "KEY_Q")]),        # rond en chef
+    ("ă", [((ALTGR, MAJ), "KEY_BACKSLASH"), ((), "KEY_Q")]),        # brève
+    ("ž", [((ALTGR, MAJ), "KEY_APOSTROPHE"), ((), "KEY_W")]),       # caron
+    ("ą", [((ALTGR, MAJ), "KEY_EQUAL"), ((), "KEY_Q")]),            # ogonek
+    ("ā", [((ALTGR, MAJ), "KEY_RIGHTBRACE"), ((), "KEY_Q")]),       # macron
+    ("\t", [((), "KEY_TAB")]),
+    ("$", [((), "KEY_RIGHTBRACE")]), ("£", [((MAJ,), "KEY_RIGHTBRACE")]),
+    ("~", [((MAJ,), "KEY_GRAVE")]), ("#", [((ALTGR,), "KEY_3")]), ("{", [((ALTGR,), "KEY_4")]),
+    ("\\", [((ALTGR,), "KEY_8")]), ("^", [((ALTGR,), "KEY_9")]), ("]", [((ALTGR,), "KEY_MINUS")]),
+    ("<", [((), "KEY_102ND")]),                                      # niveau le plus simple
+])
+def test_caracteres_supplementaires(c, attendu):
+    assert frappes_caractere(c) == attendu
+
+
+@pytest.mark.parametrize("c", ["´", "˘", "˝", "ˇ", "˛", "¯"])
+def test_diacritiques_seuls_morte_puis_espace(c):
+    (morte, espace) = frappes_caractere(c)
+    assert morte in MORTES.values() and espace == ((), "KEY_SPACE")
+
+
+@pytest.mark.parametrize("c", ["😀", "ñ", "Ç", "œ", "日"])
+def test_caractere_introuvable_renvoie_none(c):
+    assert frappes_caractere(c) is None
+
+
+@pytest.mark.parametrize("texte, attendu", [
+    ("Œ", "OE"), ("a–b", "a-b"), ("a—b", "a-b"), ("a‐b", "a-b"), ("1−2", "1-2"),
+    ("a :", "a :"), ("a ;", "a ;"), ("a b", "a b"),
+])
+def test_replis_typographiques(texte, attendu):
+    f, manquants = frappes(texte)
+    assert f == frappes(attendu)[0]
+    assert len(manquants) == 1
+
+
+def test_texte_vide():
+    assert frappes("") == ([], [])
+
+
+def test_manquants_dans_l_ordre_et_repetes():
+    assert frappes("ñœñ")[1] == ["ñ", "œ", "ñ"]

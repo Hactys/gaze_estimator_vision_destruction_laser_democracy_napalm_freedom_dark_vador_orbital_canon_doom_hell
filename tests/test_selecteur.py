@@ -130,3 +130,99 @@ def test_message_fin_calibration_affiche():
                               calibration_a_refaire=True)
     message_fin_calibration(rendu, tracker)                                   # ancien modèle gardé
     assert rendu.dernier == ("Calibration refusée : ...", DUREE_CONSEIL_S)
+
+
+# --- répétition, blocage, remise à zéro ------------------------------------------------------
+def test_repeter_redeclenche_a_chaque_duree():
+    """Bandes de défilement : rester dessus fait défiler une page par durée de fixation."""
+    sel = Selecteur(grace=0.2)
+    instants = [i * DT for i in range(80) if sel.update("droite", i * DT, 1.0, repeter=True)]
+    assert instants == pytest.approx([1.0, 2.0, 3.0])
+    assert not sel.bloque
+
+
+def test_sans_repeter_un_seul_declenchement_tant_qu_on_reste():
+    sel = Selecteur()
+    declenchements = [i for i in range(150) if sel.update(0, i * DT, 2.0)]
+    assert len(declenchements) == 1
+
+
+def test_bloquer_attend_une_vraie_sortie():
+    """Après une navigation, le bouton sous le regard a changé : il faut d'abord le quitter."""
+    sel = Selecteur(grace=0.2)
+    sel.update(0, 0.0, 2.0)
+    sel.bloquer()
+    assert rejouer(sel, [0] * 80) is None
+    assert sel.progression(1.0, 2.0) == 0.0
+    sel.update(None, 4.0, None)
+    sel.update(None, 4.1, None)               # sortie de 0,1 s : plus brève que la grâce
+    assert sel.bloque
+    sel.update(None, 4.3, None)               # sortie de 0,3 s : la cible est vraiment quittée
+    assert not sel.bloque
+    assert not sel.update(0, 5.0, 2.0)
+    assert sel.update(0, 7.0, 2.0)            # 2 s après le retour
+
+
+def test_reset_oublie_la_cible_et_le_blocage():
+    sel = Selecteur()
+    rejouer(sel, [0] * 60)
+    assert sel.bloque and sel.cible == 0
+    sel.reset()
+    assert (sel.cible, sel.depuis, sel.bloque) == (None, 0.0, False)
+    assert rejouer(sel, [0] * 60) == pytest.approx(2.0)   # rien ne reste de la cible précédente
+
+
+def test_cible_sans_duree_ne_declenche_jamais():
+    """Case vide, zone morte, bande sans autre page : duree=None."""
+    sel = Selecteur()
+    assert not any(sel.update(3, i * DT, None) for i in range(200))
+    assert sel.progression(200 * DT, None) == 0.0
+
+
+def test_quitter_une_case_vide_est_immediat():
+    sel = Selecteur(grace=0.2)
+    sel.update(3, 0.0, None)                  # case vide : pas de grâce
+    sel.update(1, 0.5, 2.0)
+    assert sel.cible == 1 and sel.depuis == pytest.approx(0.5)
+
+
+def test_progression_bornee_a_un():
+    sel = Selecteur()
+    sel.update(0, 0.0, 2.0)
+    assert sel.progression(0.5, 2.0) == pytest.approx(0.25)
+    assert sel.progression(10.0, 2.0) == 1.0
+
+
+def test_progression_nulle_apres_declenchement():
+    sel = Selecteur()
+    rejouer(sel, [0] * 60)
+    assert sel.progression(3.0, 2.0) == 0.0
+
+
+def test_grace_modifiable_a_chaud():
+    """main.main recopie reglages.tolerance_sortie dans selecteur.grace au rechargement."""
+    sel = Selecteur(grace=0.5)
+    sequence = [0] * 25 + [None] * 10 + [0] * 60     # sortie de 0,4 s
+    assert rejouer(sel, sequence) == pytest.approx(2.0)
+    sel.reset()
+    sel.grace = 0.1
+    t = rejouer(sel, sequence)                        # chrono reparti au retour (1,4 s)
+    assert t == pytest.approx(35 * DT + 2.0, abs=DT * 1.01)   # à une image près (arrondis flottants)
+
+
+def test_sortie_breve_puis_autre_case_pendant_la_grace():
+    """Regard qui passe par la marge (None) puis sur une autre case : le chrono de la nouvelle case
+    part de son arrivée sur cette case, pas du début de la sortie."""
+    sel = Selecteur(grace=0.2)
+    sequence = [0] * 25 + [None] * 2 + [1] * 80
+    t = rejouer(sel, sequence)
+    assert sel.cible == 1
+    assert t == pytest.approx(27 * DT + 2.0)
+
+
+def test_bande_repetee_tolere_un_clignement():
+    sel = Selecteur(grace=0.2)
+    sequence = ["gauche"] * 20 + [None] * 3 + ["gauche"] * 20
+    instants = [i * DT for i, c in enumerate(sequence)
+                if sel.update(c, i * DT, None if c is None else 1.0, repeter=c == "gauche")]
+    assert instants == pytest.approx([1.0])     # le pic de 0,12 s ne remet pas le chrono à zéro

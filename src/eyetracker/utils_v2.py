@@ -54,6 +54,7 @@ from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_HEIGHT, CAM_WIDTH, CAL_CO
                    EYE_A, EYE_B, ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF,
                    ErreurCalibration, Qualite, SortieRegard, creer_detecteur, debut_clignement, diagnostic,
                    draw_camera_overlay, ecrire_calibration, ensure_model, extract_features, fallback_gaze,
+                   scores_paupieres,
                    instabilite, lire_calibration, luminosite, message_fin_calibration, ouvrir_camera,
                    supprimer_calibration, texte_erreur)
 
@@ -540,6 +541,7 @@ class GazeTracker:
         self.status = "NON CALIBRE - appuie sur C"
         self.blink_until, self.last_ts, self.fps, self.last_frame = 0.0, -1, 0.0, None
         self._blink_prec = None
+        self.paupieres = None    # (gauche, droite) : fermeture de chaque paupière, voir scores_paupieres
         self.last_valid = None
         self.t_capture = None
         self.message_calibration, self.calibration_a_refaire = None, False
@@ -634,6 +636,7 @@ class GazeTracker:
         self.last_frame = now
 
         result = self.landmarker.detect_for_video(mp_image, ts)
+        self.paupieres = scores_paupieres(result)
 
         feats, blink, lmk, obs = None, 0.0, None, None
         lum = luminosite(image, result.face_landmarks[0] if result.face_landmarks else None)  # avant annotation

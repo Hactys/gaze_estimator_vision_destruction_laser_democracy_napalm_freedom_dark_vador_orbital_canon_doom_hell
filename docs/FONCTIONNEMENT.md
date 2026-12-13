@@ -515,6 +515,17 @@ Avant d'être borné à 0..1, le regard est comparé à une zone égale à l'éc
 
 `mode_safe: non` désactive ce comportement. Un pic isolé (clignement non détecté) ne voile pas l'écran : il est le plus souvent rejeté par `SortieRegard`, et sinon il dure moins que `delai_safe`. Il n'annule pas non plus la fixation en cours, grâce à la tolérance de sortie du `Selecteur`.
 
+### Mode safe par les yeux (yeux fermés)
+
+Pour se reposer sans rien déclencher, l'utilisateur ferme les deux yeux. Les deux trackers exposent `tracker.paupieres` = (gauche, droite), les scores de fermeture de chaque paupière (blendshapes `eyeBlinkLeft` / `eyeBlinkRight`, lus par `utils.scores_paupieres`), ou `None` sans visage. `TrackerSouris` et le tracker simulé du banc valent toujours `None`. `VerrouYeux.update` (dans `main.py`) :
+
+- un œil est fermé quand son score dépasse `seuil_clignement` ;
+- les deux yeux fermés pendant `delai_yeux_fermes` secondes (3 s) : le mode safe s'active. L'écran est voilé avec la consigne de sortie (`Rendu.dessiner_safe(yeux=True)`), et rouvrir les yeux ne suffit pas à en sortir. Un clignement ordinaire est bien plus court, et une fermeture interrompue repart de zéro ;
+- pour en sortir : **deux clins d'œil du même œil** en moins de `fenetre_clins` secondes (3 s, du début du premier à la fin du second). Un clin d'œil, c'est cet œil qui se ferme puis se rouvre en moins de `CLIN_MAX_S` (1 s), alors que l'autre reste ouvert tout du long. Si l'autre œil se ferme aussi, c'est un clignement ordinaire, et il ne compte pas. Deux clins d'yeux différents ne comptent pas non plus ;
+- un visage perdu interrompt la fermeture ou le clin en cours, sans changer l'état ; le verrou est remis à zéro pendant une calibration.
+
+Ce verrou est testé avant le mode safe par le regard, et il est prioritaire sur lui. `safe_yeux_fermes: non` le désactive.
+
 ### Qualité du suivi (`tracker.qualite`)
 
 À chaque image, les deux trackers posent un diagnostic (`utils.diagnostic`) et l'exposent dans `tracker.qualite` : `None` si tout va bien, sinon un texte court, par ordre de priorité :
@@ -728,6 +739,9 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `avance.mode_safe` | oui | | Aucune sélection quand le regard est hors de l'écran |
 | `avance.zone_safe` | 110 % | | Taille de la zone autorisée (en % de l'écran) |
 | `avance.delai_safe` | 0,3 s | | Délai hors zone avant d'afficher le mode safe |
+| `avance.safe_yeux_fermes` | oui | | Fermer les deux yeux active le mode safe, deux clins d'œil du même œil en sortent |
+| `avance.delai_yeux_fermes` | 3 s | 0,5 – 30 | Durée des yeux fermés avant d'activer le mode safe |
+| `avance.fenetre_clins` | 3 s | 0,5 – 10 | Délai maximal pour faire les deux clins d'œil de sortie |
 | `avance.recalibration_clic` | oui | | Recalibration à chaque clic |
 | `avance.recalibration_part_centre` | 0,5 | 0,65 | Mélange centre de la case / regard |
 | `avance.recalibration_poids` | 1,0 | | Poids du dernier clic |

@@ -177,6 +177,7 @@ class TrackerSimule:
         self.gaze, self.offset = np.array([0.5, 0.5]), np.zeros(2)
         self.raw_hist = deque(maxlen=20)
         self.last_valid, self.usable, self.head_pose = None, False, None
+        self.paupieres = None        # pas de paupières simulées : le mode safe par les yeux reste inactif
         self.t_capture = None        # prise de vue de l'image dont vient le regard courant
         self.now, self.fps, self._prochain = time.monotonic(), fps, time.monotonic()
 

@@ -54,6 +54,12 @@ avance:
   mode_safe: oui                 # activer / désactiver
   zone_safe: 110                 # taille de la zone autorisée, en % de l'écran (110 = 5 % de marge de chaque côté)
   delai_safe: 0.3                # secondes hors de la zone avant d'afficher l'écran « mode safe »
+  # Mode safe par les yeux : fermer les deux yeux delai_yeux_fermes secondes active le mode safe ; il en sort
+  # par deux clins d'œil du même œil (l'autre reste ouvert) en moins de fenetre_clins secondes.
+  # Un œil est fermé quand son score dépasse seuil_clignement.
+  safe_yeux_fermes: oui          # activer / désactiver
+  delai_yeux_fermes: 3.0         # secondes les deux yeux fermés avant d'activer le mode safe
+  fenetre_clins: 3.0             # secondes pour faire les deux clins d'œil qui font sortir du mode safe
   # Recalibration au clic (trackers v1 et v2) : chaque clic sur une case devient un point de calibration,
   # placé entre le centre de la case et l'endroit où était le regard.
   recalibration_clic: oui         # activer / désactiver

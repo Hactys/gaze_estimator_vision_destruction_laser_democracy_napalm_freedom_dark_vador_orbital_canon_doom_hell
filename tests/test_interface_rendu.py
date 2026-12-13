@@ -235,6 +235,20 @@ def test_mode_safe_dessine_une_seule_fois(rendu, monkeypatch):
     assert not rendu.voile                                # la première image normale redessine tout
 
 
+def test_mode_safe_yeux_redessine_si_le_motif_change(rendu, monkeypatch):
+    dessiner(rendu, page(bouton()))
+    textes, flips = [], []
+    vrai_texte = rendu.texte
+    monkeypatch.setattr(rendu, "texte", lambda t, *a: textes.append(t) or vrai_texte(t, *a))
+    monkeypatch.setattr(pygame.display, "flip", lambda: flips.append(1))
+    rendu.dessiner_safe()                                 # regard hors de l'écran
+    rendu.dessiner_safe(yeux=True)                        # puis yeux fermés : autre consigne
+    rendu.dessiner_safe(yeux=True)
+    assert len(flips) == 2
+    assert any("clin" in t for t in textes)               # la consigne de sortie est affichée
+    assert rendu.voile
+
+
 @pytest.mark.parametrize("etat", [
     None,
     ((0.5, 0.5), 0.3, True, 1, 9),

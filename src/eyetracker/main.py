@@ -180,9 +180,63 @@ class ModeSafe:
         return True
 
 
+CLIN_MAX_S = 1.0   # un œil fermé plus longtemps ne compte pas comme un clin d'œil
+
+
+class VerrouYeux:
+    """Mode safe par les yeux : l'utilisateur ferme les deux yeux pour se reposer.
+
+    Les deux paupières fermées (score > seuil) pendant `delai` secondes : le mode safe s'active.
+    Il reste actif quand les yeux se rouvrent : pour en sortir, il faut deux clins d'œil du même
+    œil en moins de `fenetre` secondes (du début du premier à la fin du second). Un clin d'œil
+    = cet œil se ferme puis se rouvre en moins de CLIN_MAX_S, l'autre restant ouvert tout du
+    long ; si l'autre se ferme aussi, c'est un clignement ordinaire et il ne compte pas.
+    paupieres = (gauche, droite) du tracker, ou None (pas de visage : rien ne change)."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.actif, self.ferme_depuis = False, None
+        self._debut = [None, None]     # début du clin en cours de chaque œil
+        self._clins = [[], []]         # débuts des clins terminés de chaque œil
+
+    def update(self, paupieres, now, seuil, delai, fenetre):
+        """Retourne True tant que le mode safe par les yeux est actif."""
+        if paupieres is None:
+            self.ferme_depuis, self._debut = None, [None, None]
+            return self.actif
+        fermes = [p > seuil for p in paupieres]
+        if not self.actif:
+            if all(fermes):
+                if self.ferme_depuis is None:
+                    self.ferme_depuis = now
+                if now - self.ferme_depuis >= delai:
+                    self.actif, self.ferme_depuis = True, None
+                    self._debut, self._clins = [None, None], [[], []]
+            else:
+                self.ferme_depuis = None
+            return self.actif
+        for i in (0, 1):
+            if fermes[i] and fermes[1 - i]:
+                self._debut[i] = None                      # les deux yeux fermés : pas un clin d'œil
+            elif fermes[i]:
+                if self._debut[i] is None:
+                    self._debut[i] = now
+            elif self._debut[i] is not None:               # l'œil se rouvre : fin du clin
+                debut, self._debut[i] = self._debut[i], None
+                if now - debut <= CLIN_MAX_S:
+                    clins = self._clins[i] = [d for d in self._clins[i] if now - d <= fenetre] + [debut]
+                    if len(clins) >= 2:
+                        self.reset()
+                        return False
+        return self.actif
+
+
 class TrackerSouris:
     """Remplace le GazeTracker par la souris (option --souris)."""
     calibrating, calibrated, alive, status, frame, frame_id, qualite = False, True, True, "", None, 0, None
+    paupieres = None   # pas de paupières : le mode safe par les yeux ne s'active jamais
 
     def __init__(self):
         self.gaze = (0.5, 0.5)
@@ -321,6 +375,7 @@ def main():
     nav = Navigation(cfg.menus, lignes * colonnes)
     selecteur = Selecteur(grace=cfg.reglages.tolerance_sortie)
     safe = ModeSafe()
+    verrou = VerrouYeux()
     executeur = actions.Executeur()
     surveillant = config.Surveillant(chemin)
     horloge = pygame.time.Clock()
@@ -420,11 +475,28 @@ def main():
                 rendu.dessiner_calibration(tracker.calibration_state())
                 afficher_consigne(rendu, getattr(tracker, "calibration_hint", None))  # v2 uniquement
                 selecteur.reset()
+                verrou.reset()
                 etait_en_calibration = True
                 continue
             if etait_en_calibration:
                 etait_en_calibration = False
                 message_fin_calibration(rendu, tracker)
+
+            # --- mode safe par les yeux : fermés 3 s -> verrouillé, 2 clins du même œil -> reprise ---
+            etait_verrou = verrou.actif
+            if cfg.avance.safe_yeux_fermes:
+                verrou.update(getattr(tracker, "paupieres", None), now, cfg.avance.seuil_clignement,
+                              cfg.avance.delai_yeux_fermes, cfg.avance.fenetre_clins)
+            else:
+                verrou.reset()
+            if verrou.actif != etait_verrou:
+                print("[SAFE] yeux fermés : sélection suspendue (deux clins d'œil du même œil pour reprendre)."
+                      if verrou.actif else "[SAFE] clins d'œil reçus : sélection réactivée.")
+            if verrou.actif:
+                selecteur.reset()
+                curseur = None
+                rendu.dessiner_safe(yeux=True)
+                continue
 
             # --- regard -> cible ---
             w, h = ecran.get_size()

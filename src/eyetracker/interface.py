@@ -505,24 +505,30 @@ class Rendu:
             return pygame.Rect(0, 0, 0, 0)
         return self.ecran.blit(surf, surf.get_rect(bottomleft=(self.d.marge, self.d.h - self.d.marge)))
 
-    def dessiner_safe(self):
+    def dessiner_safe(self, yeux=False):
         """Mode safe : voile sur la dernière image et consigne. Dessiné une seule fois tant que le mode
-        dure ; la première image normale qui suit redessine tout l'écran."""
-        if self.voile:
+        dure (redessiné si le motif change) ; la première image normale qui suit redessine tout l'écran.
+        yeux : mode safe déclenché en fermant les yeux, et non par le regard hors de l'écran."""
+        motif = "yeux" if yeux else "regard"
+        if self.voile == motif:
             return
         d, ecran = self.d, self.ecran
         voile = pygame.Surface((d.w, d.h), pygame.SRCALPHA)
         voile.fill((*self.t["fond"], 225))
         ecran.blit(voile, (0, 0))
         titre = self.texte("Mode safe", self.petit * 2.2, self.t["alerte"])
-        consigne = self.texte("Regard hors de l'écran : aucune sélection possible.", self.petit, self.t["texte"])
-        reprise = self.texte("Regarde l'écran pour reprendre.", self.petit, self.t["texte_doux"])
+        if yeux:
+            consigne = self.texte("Yeux fermés : aucune sélection possible.", self.petit, self.t["texte"])
+            reprise = self.texte("Deux clins d'œil du même œil pour reprendre.", self.petit, self.t["texte_doux"])
+        else:
+            consigne = self.texte("Regard hors de l'écran : aucune sélection possible.", self.petit, self.t["texte"])
+            reprise = self.texte("Regarde l'écran pour reprendre.", self.petit, self.t["texte_doux"])
         y = d.h // 2 - titre.get_height()
         ecran.blit(titre, titre.get_rect(midbottom=(d.w // 2, y)))
         ecran.blit(consigne, consigne.get_rect(midtop=(d.w // 2, y + self.petit)))
         ecran.blit(reprise, reprise.get_rect(midtop=(d.w // 2, y + 2.8 * self.petit)))
         pygame.display.flip()
-        self.voile, self.tout, self.anim, self.toast = True, True, None, None
+        self.voile, self.tout, self.anim, self.toast = motif, True, None, None
 
     def dessiner_calibration(self, etat):
         """etat = tracker.calibration_state() : (cible, fraction, en_collecte, index, total, consigne)."""

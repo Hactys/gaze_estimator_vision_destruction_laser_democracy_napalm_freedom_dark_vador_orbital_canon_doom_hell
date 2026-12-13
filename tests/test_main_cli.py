@@ -425,3 +425,36 @@ def test_action_calibrer_et_tracker_non_calibre(fichier, lancer, capsys):
     assert t.appels == ["calibrer"]                        # commande « calibrer » venue de l'action
     assert t.points == []                                  # pas de recalibration sans calibration
     assert "[SUIVI] Visage perdu" in capsys.readouterr().out
+
+
+def test_yeux_fermes_verrouillent_puis_deux_clins_deverrouillent(fichier, lancer, capsys):
+    """Yeux fermés 3 s : plus aucune sélection malgré la fixation ; deux clins d'œil du même œil
+    rendent la main et la fixation déclenche de nouveau le bouton."""
+    t = TrackerFactice()
+    t.paupieres = None
+
+    def paupieres(valeur):
+        def changer():
+            t.paupieres = valeur
+            t.frais = min(valeur) < 0.6                    # deux yeux fermés : regard gelé, comme le vrai tracker
+        return changer
+    n3s = round(3.2 / DT)
+    images = ([(CASE_0, [], paupieres((0.9, 0.9)))] + [(CASE_0, [], None)] * n3s     # yeux fermés 3,2 s
+              + [(CASE_0, [], paupieres((0.1, 0.1)))] + [(CASE_0, [], None)] * 30     # rouverts, fixation
+              + [(CASE_0, [], paupieres((0.9, 0.1)))] + [(CASE_0, [], None)] * 3      # clin gauche
+              + [(CASE_0, [], paupieres((0.1, 0.1)))] + [(CASE_0, [], None)] * 3
+              + [(CASE_0, [], paupieres((0.9, 0.1)))] + [(CASE_0, [], None)] * 3      # 2e clin gauche
+              + [(CASE_0, [], paupieres((0.1, 0.1)))] + [(CASE_0, [], None)] * 30)    # fixation
+    espion = lancer([str(fichier)], images, tracker=t)
+    lancees = espion.executeurs[0].lancees
+    assert len(lancees) == 1                               # seule la fixation après les clins déclenche
+    sortie = capsys.readouterr().out
+    assert "[SAFE] yeux fermés" in sortie and "[SAFE] clins d'œil reçus" in sortie
+
+
+def test_mode_safe_yeux_desactivable(fichier, lancer):
+    fichier.write_text(CONFIG + "\navance:\n  safe_yeux_fermes: non\n", encoding="utf-8")
+    t = TrackerFactice()
+    t.paupieres = (0.9, 0.9)                               # yeux « fermés » en permanence
+    espion = lancer([str(fichier)], [(CASE_0, [], None)] * 120, tracker=t)
+    assert espion.executeurs[0].lancees                    # la fixation déclenche quand même

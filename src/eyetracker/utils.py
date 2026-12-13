@@ -303,6 +303,17 @@ def distance_cm(hs):
     return EYE_OUTER_SPAN_CM / (2 * math.tan(math.radians(CAM_HFOV_DEG) / 2) * max(hs, 1e-3))
 
 
+def scores_paupieres(result):
+    """(gauche, droite) : scores de fermeture de chaque paupière (blendshapes eyeBlinkLeft /
+    eyeBlinkRight de MediaPipe, 0 = ouverte, 1 = fermée). None sans visage ou sans blendshapes."""
+    if not result.face_landmarks or not result.face_blendshapes:
+        return None
+    bs = {c.category_name: c.score for c in result.face_blendshapes[0]}
+    if "eyeBlinkLeft" not in bs or "eyeBlinkRight" not in bs:
+        return None
+    return float(bs["eyeBlinkLeft"]), float(bs["eyeBlinkRight"])
+
+
 def extract_features(result, w, h):
     """Vecteur de features (voir FEATURE_NAMES) + score de clignement. None si inexploitable."""
     lm = result.face_landmarks[0]
@@ -865,6 +876,7 @@ class GazeTracker:
         self.status = "NON CALIBRE - appuie sur C"
         self.blink_until, self.last_ts, self.fps, self.last_frame = 0.0, -1, 0.0, None
         self._blink_prec = None  # score de clignement de l'image précédente (None : pas de visage)
+        self.paupieres = None    # (gauche, droite) : fermeture de chaque paupière, voir scores_paupieres
         self.last_valid = None   # instant de la dernière mesure de regard exploitable
         self.t_capture = None    # instant de capture de l'image dont vient self.gaze
         self.message_calibration, self.calibration_a_refaire = None, False
@@ -943,6 +955,7 @@ class GazeTracker:
         self.last_frame = now
 
         result = self.landmarker.detect_for_video(mp_image, ts)
+        self.paupieres = scores_paupieres(result)
 
         feats, blink = None, 0.0
         self.head_pose = None

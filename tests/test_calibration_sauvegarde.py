@@ -159,3 +159,107 @@ def test_reglage_sauvegarder_calibration(tmp_path):
     chemin = tmp_path / "config.yaml"
     chemin.write_text("avance:\n  sauvegarder_calibration: non\n")
     assert config.charger(str(chemin)).avance.sauvegarder_calibration is False
+
+
+# --- cas limites de la sauvegarde ------------------------------------------------------------------
+def test_entete_incomplet_autre_version(tmp_path):
+    chemin = tmp_path / "cal.npz"
+    np.savez(chemin, format=1, version="v1", resolution=[640, 480])   # pas de "camera"
+    with pytest.raises(ErreurCalibration, match="autre version"):
+        lire_calibration(chemin, "v1", 0, (640, 480))
+
+
+@pytest.mark.xfail(strict=True, reason="bug: un fichier à l'en-tête valide mais sans un tableau du modèle "
+                   "lève KeyError (pas ErreurCalibration) : main.charger_calibration ne l'attrape pas "
+                   "et l'application plante au lancement")
+def test_v1_fichier_sans_tableau_du_modele(faux_tracker, tmp_path):
+    model, _ = modele_v1()
+    p = model.parametres()
+    del p["sd"]
+    ecrire_calibration(tmp_path / "c.npz", "v1", 0, (640, 480), **p)
+    with pytest.raises(ErreurCalibration):
+        faux_tracker("v1").load_calibration(tmp_path / "c.npz")
+
+
+@pytest.mark.xfail(strict=True, reason="bug: même cas pour la v2 (d['pts'] -> KeyError au lieu "
+                   "d'ErreurCalibration)")
+def test_v2_fichier_sans_tableau_du_modele(faux_tracker, tmp_path):
+    ecrire_calibration(tmp_path / "c.npz", "v2", 0, (640, 480), eyes=np.zeros((2, 3)), f_ratio=0.9,
+                       params=np.zeros(utils_v2.N_PARAMS))
+    with pytest.raises(ErreurCalibration):
+        faux_tracker("v2").load_calibration(tmp_path / "c.npz")
+
+
+@pytest.mark.parametrize("cle, valeur", [
+    ("pts", np.zeros((10, 3))),
+    ("eyes", np.zeros(3)),
+    ("params", np.zeros(utils_v2.N_PARAMS - 1)),
+    ("f_ratio", np.ones(2)),
+])
+def test_v2_fichier_de_forme_inattendue(faux_tracker, tmp_path, cle, valeur):
+    tableaux = {"pts": np.zeros((len(utils_v2.RIGID_IDX), 3)), "eyes": np.zeros((2, 3)), "f_ratio": 0.9,
+                "params": np.zeros(utils_v2.N_PARAMS)}
+    tableaux[cle] = valeur
+    ecrire_calibration(tmp_path / "c.npz", "v2", 0, (640, 480), **tableaux)
+    t = faux_tracker("v2")
+    with pytest.raises(ErreurCalibration, match="autre version"):
+        t.load_calibration(tmp_path / "c.npz")
+    assert not t.calibrated
+
+
+def test_rien_a_sauvegarder_sans_calibration(faux_tracker, tmp_path):
+    fichier = tmp_path / "c.npz"
+    t1 = faux_tracker("v1", calibration_file=fichier)
+    t1._save_calibration()
+    t2 = faux_tracker("v2")
+    t2.save_calibration(fichier)
+    vider_commandes(t2)
+    assert not fichier.exists()
+
+
+def test_sauvegarde_impossible_sans_exception(faux_tracker, tmp_path, capsys):
+    (tmp_path / "fichier").write_text("x")
+    impossible = tmp_path / "fichier" / "c.npz"       # le « dossier » est un fichier
+    t = faux_tracker("v1", calibration_file=impossible)
+    t.model, _ = modele_v1()
+    t._save_calibration()
+    assert "sauvegarde impossible" in capsys.readouterr().out
+
+
+def test_supprimer_calibration(tmp_path, capsys):
+    utils.supprimer_calibration(None)                 # pas de fichier configuré
+    dossier = tmp_path / "dossier"
+    dossier.mkdir()
+    utils.supprimer_calibration(dossier)              # impossible à effacer : message, pas d'exception
+    assert "impossible d'effacer" in capsys.readouterr().out and dossier.exists()
+
+
+def test_chargement_pendant_que_le_thread_tourne(faux_tracker, tmp_path):
+    fichier = tmp_path / "c.npz"
+    t = faux_tracker("v1", calibration_file=fichier)
+    t.model, _ = modele_v1()
+    t._save_calibration()
+    t2 = faux_tracker("v1")
+    t2._thread = SimpleNamespace(join=lambda timeout: None)   # thread du tracker « lancé »
+    t2.load_calibration(fichier)
+    assert not t2.calibrated                          # installé par le thread, au step() suivant
+    vider_commandes(t2)
+    assert t2.calibrated
+
+
+def test_v2_sauvegarde_impossible_et_chargement_differe(faux_tracker, tmp_path, capsys):
+    rng = np.random.default_rng(2)
+    t = faux_tracker("v2")
+    t.cam = utils_v2.Camera(640, 480)
+    t.head = utils_v2.HeadModel(rng.normal(size=(len(utils_v2.RIGID_IDX), 3)), rng.normal(size=(2, 3)), t.cam)
+    t.model = t.base_model = utils_v2.GeoGazeModel(np.zeros(utils_v2.N_PARAMS))
+    (tmp_path / "fichier").write_text("x")
+    t._save_now(tmp_path / "fichier" / "c.npz")       # le « dossier » est un fichier
+    assert "sauvegarde impossible" in capsys.readouterr().out
+    t._save_now(tmp_path / "c.npz")
+    t2 = faux_tracker("v2")
+    t2._thread = SimpleNamespace(join=lambda timeout: None)   # thread du tracker « lancé »
+    t2.load_calibration(tmp_path / "c.npz")
+    assert not t2.calibrated
+    vider_commandes(t2)
+    assert t2.calibrated

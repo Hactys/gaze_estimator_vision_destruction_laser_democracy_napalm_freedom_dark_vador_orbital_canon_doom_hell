@@ -298,3 +298,7 @@ def test_tracker_sauvegarde_le_mode_iris_et_refuse_l_autre(faux_tracker, tmp_pat
     faux_tracker(version, iris_ellipse=True).load_calibration(fichier)
     with pytest.raises(ErreurCalibration, match="autre centre d'iris"):
         faux_tracker(version, iris_ellipse=False).load_calibration(fichier)
+
+
+def test_tracker_v1_regard_brut_initial(faux_tracker):
+    assert faux_tracker("v1").regard_brut is None

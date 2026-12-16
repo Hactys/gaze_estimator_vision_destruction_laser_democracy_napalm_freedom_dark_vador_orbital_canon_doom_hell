@@ -639,6 +639,20 @@ def test_selection_directe_zone_morte_et_bandes(disp):
     assert [z for _, z in clics] == ["gauche"] * 3        # bandes : le clic se répète
 
 
+def test_selection_directe_fixation_sur_le_regard_brut(disp):
+    """Avec la médiane de fixation, le banc vise d'après le regard brut (comme main.Visee) : un regard
+    filtré resté au centre (zone morte) n'empêche pas le clic sur la case où est le brut."""
+    fix = dict(actif=True, methode="idt", vitesse=1.0, dispersion=0.05, duree_min=0.15)
+    sd = analyse.SelectionDirecte(disp, 1.0, 0.5, fixation=fix)
+    clics = []
+    for i in range(int(2.0 * FPS)):
+        t = i / FPS
+        zone, clic = sd.pas(t, True, (0.5, 0.5), brut=centre_case(disp, 1))
+        if clic:
+            clics.append(zone)
+    assert clics == [1]
+
+
 def test_selection_directe_perte_du_regard(disp):
     sd = analyse.SelectionDirecte(disp, 2.0, 0.5)
     sd.amorcer(-0.1, centre_case(disp, 0))

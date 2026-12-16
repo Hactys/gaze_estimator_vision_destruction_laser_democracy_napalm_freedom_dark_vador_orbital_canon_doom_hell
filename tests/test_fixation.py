@@ -160,32 +160,93 @@ def test_creer_fixation_desactivee_par_defaut(tmp_path):
 def test_creer_fixation_selon_reglages():
     from types import SimpleNamespace
     from eyetracker import main
-    av = SimpleNamespace(fixation_mediane=True, fixation_methode="idt", fixation_vitesse=900.0,
-                         fixation_dispersion=50.0, fixation_duree_min=0.2)
+    av = SimpleNamespace(fixation_mediane=True, fixation_methode="idt", fixation_vitesse=0.9,
+                         fixation_dispersion=0.05, fixation_duree_min=0.2)
     f = main.creer_fixation(av)
-    assert (f.methode, f.vitesse, f.dispersion, f.duree_min) == ("idt", 900.0, 50.0, 0.2)
+    assert (f.methode, f.vitesse, f.dispersion, f.duree_min) == ("idt", 0.9, 0.05, 0.2)
 
 
-def test_position_de_visee_sans_detecteur_est_le_regard_filtre():
+def test_reglages_de_fixation_en_largeurs_d_ecran(tmp_path):
+    """Seuils indépendants de la résolution : en largeurs d'écran (et par seconde), I-DT par défaut."""
+    from eyetracker import config
+    av = config.charger(str(tmp_path / "absent.yaml")).avance
+    assert av.fixation_methode == "idt"
+    assert 0 < av.fixation_dispersion < 0.5 and 0 < av.fixation_vitesse < 20
+
+
+# --- Visee : la position qui décide du survol ---------------------------------------------------------
+class Espion(Fixation):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.recus = []
+
+    def update(self, t, x, y):
+        self.recus.append((t, x, y))
+        return super().update(t, x, y)
+
+
+def test_visee_sans_detecteur_est_le_regard_filtre_tronque():
     from eyetracker import main
-    assert main.position_de_visee(None, 0.0, (0.5, 0.25), 101, 201) == (50.0, 50.0)
-    assert main.position_de_visee(None, 0.0, (2.0, -1.0), 101, 201) == (100.0, 0.0)
+    v = main.Visee(None, 101, 201)
+    assert v.update((0.5, 0.25)) == (50.0, 50.0)
+    assert v.update((2.0, -1.0), (0.0, (0.5, 0.5))) == (100.0, 0.0)
 
 
-def test_position_de_visee_utilise_la_mediane_quand_etablie():
+def test_visee_une_seule_fois_par_image_de_camera():
+    """La boucle d'affichage tourne plus vite que la caméra (ou sans s'y caler) : une image brute déjà
+    vue n'est pas redonnée au détecteur, sinon la vitesse I-VT et la médiane sont faussées."""
     from eyetracker import main
-    f = Fixation(methode="ivt", duree_min=0.1)
-    rng = np.random.default_rng(20)
-    res = None
-    for i in range(30):
-        res = main.position_de_visee(f, i / HZ, (0.5 + rng.normal(0, 0.005), 0.5 + rng.normal(0, 0.005)), 1001, 1001)
-    assert f.en_fixation and res == f.position
-    assert abs(res[0] - 500) < 5
+    f = Espion(methode="ivt", vitesse=1.0, duree_min=0.1)
+    v = main.Visee(f, 1000, 500)
+    for k in range(10):
+        brut = (k / HZ, (0.5, 0.5))
+        for _ in range(3):                     # trois tours de boucle par image
+            v.update((0.5, 0.5), brut)
+    assert [t for t, _, _ in f.recus] == [k / HZ for k in range(10)]
+
+
+def test_visee_suit_le_regard_brut_pas_le_filtre():
+    from eyetracker import main
+    f = Fixation(methode="idt", dispersion=0.05, duree_min=0.1)
+    v = main.Visee(f, 1000, 500)
+    for k in range(12):
+        res = v.update((0.9, 0.9), (k / HZ, (0.25, 0.5)))   # filtre en retard, brut déjà arrivé
+    assert f.en_fixation and res == pytest.approx((0.25 * 999, 0.5 * 499), abs=1.0)
+
+
+def test_visee_independante_de_la_resolution():
+    """Mêmes regards normalisés, écran 1080p ou 4K : mêmes fixations détectées, même case visée."""
+    from eyetracker import main
+    rng = np.random.default_rng(3)
+    regards = [(0.3 + rng.normal(0, 0.01), 0.4 + rng.normal(0, 0.01)) for _ in range(20)]
+    regards += [(0.7 + rng.normal(0, 0.01), 0.6 + rng.normal(0, 0.01)) for _ in range(20)]
+    etats = []
+    for w, h in ((1920, 1080), (3840, 2160)):
+        f = Fixation(methode="ivt", vitesse=1.0, duree_min=0.1)
+        v = main.Visee(f, w, h)
+        suite = []
+        for k, g in enumerate(regards):
+            px = v.update(g, (k / HZ, g))
+            suite.append((f.en_fixation, round(px[0] / (w - 1), 3), round(px[1] / (h - 1), 3)))
+        etats.append(suite)
+    assert etats[0] == etats[1]
+
+
+def test_visee_reset_et_souris_sans_images():
+    """Sans image brute (souris), le regard filtré sert d'échantillon à chaque tour."""
+    from eyetracker import main
+    f = Espion(methode="idt", dispersion=0.05, duree_min=0.1)
+    v = main.Visee(f, 1000, 1000)
+    for k in range(10):
+        v.update((0.5, 0.5), None, maintenant=k / HZ)
+    assert len(f.recus) == 10 and f.en_fixation
+    v.reset()
+    assert not f.en_fixation
 
 
 def test_rejeu_banc_avec_fixation_actif():
     from eyetracker.banc import analyse
     assert analyse.creer_fixation(None) is None
     assert analyse.creer_fixation({"actif": False}) is None
-    f = analyse.creer_fixation(dict(actif=True, methode="idt", vitesse=1.0, dispersion=40.0, duree_min=0.3))
-    assert f.methode == "idt" and f.dispersion == 40.0 and f.duree_min == 0.3
+    f = analyse.creer_fixation(dict(actif=True, methode="idt", vitesse=1.0, dispersion=0.04, duree_min=0.3))
+    assert f.methode == "idt" and f.dispersion == 0.04 and f.duree_min == 0.3

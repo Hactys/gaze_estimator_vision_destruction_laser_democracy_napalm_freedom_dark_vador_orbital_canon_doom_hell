@@ -3,8 +3,8 @@
 Pour une interface à clic par fixation, seule compte la position moyenne du regard pendant que
 l'œil est posé : le bruit d'une image à l'autre ne doit pas décider du bouton survolé. Ce module est
 pur (aucune dépendance à pygame ni au tracker) : on lui donne les échantillons un par un
-`(t, x, y)`, dans l'unité de son choix (la boucle principale passe des pixels écran), et il tient à
-jour la fixation en cours.
+`(t, x, y)`, dans l'unité de son choix (main.Visee passe des largeurs d'écran, sur les deux axes), et
+il tient à jour la fixation en cours. Les valeurs par défaut des seuils sont en largeurs d'écran.
 
 Deux détecteurs, au choix :
 - `ivt` (vitesse) : un échantillon est un mouvement si sa vitesse par rapport au dernier échantillon
@@ -39,7 +39,7 @@ class Fixation:
     - `fenetre_max` borne la mémoire : seuls les échantillons des dernières secondes servent à la
       médiane (la durée de la fixation, elle, n'est pas bornée)."""
 
-    def __init__(self, methode="ivt", vitesse=1500.0, dispersion=80.0, duree_min=0.15,
+    def __init__(self, methode="idt", vitesse=1.0, dispersion=0.1, duree_min=0.15,
                  trou_max=0.3, rejet=2.5, fenetre_max=1.5):
         if methode not in METHODES:
             raise ValueError(f"méthode de fixation inconnue : {methode!r} (attendu : {', '.join(METHODES)})")

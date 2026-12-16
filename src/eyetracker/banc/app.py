@@ -396,7 +396,9 @@ class Passation:
                 tr = self.tracker
                 if sd is not None and tr.now >= e.debut:
                     valide = tr.last_valid is not None and tr.last_valid == tr.now
-                    zone, clic = sd.pas(tr.now, valide, tr.gaze)
+                    rb = getattr(tr, "regard_brut", None)
+                    brut = rb[1] if valide and rb is not None and rb[0] == getattr(tr, "t_capture", None) else None
+                    zone, clic = sd.pas(tr.now, valide, tr.gaze, brut)
                     if clic:
                         self._recalibrer(zone)  # clic déclenché : encore SELECTION_APRES s de mesures, puis essai suivant
                         fin = min(fin, time.monotonic() + protocole.SELECTION_APRES)

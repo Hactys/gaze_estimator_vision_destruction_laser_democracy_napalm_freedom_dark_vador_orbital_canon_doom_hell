@@ -144,24 +144,58 @@ class Selecteur:
 
 def creer_fixation(av):
     """Détecteur de fixation de la configuration (section `avance`), ou None si `fixation_mediane` est
-    désactivé : la boucle utilise alors le regard filtré, comme avant."""
+    désactivé : la boucle utilise alors le regard filtré, comme avant. Les seuils sont en largeurs
+    d'écran (voir Visee)."""
     if not av.fixation_mediane:
         return None
     return Fixation(methode=av.fixation_methode, vitesse=av.fixation_vitesse,
                     dispersion=av.fixation_dispersion, duree_min=av.fixation_duree_min)
 
 
-def position_de_visee(fixation, now, regard, w, h):
-    """Position (en pixels) qui décide du survol : la médiane de la fixation établie si le détecteur
-    est actif, sinon le regard filtré `regard` (normalisé, tronqué à l'écran). Le détecteur est toujours
-    alimenté, même quand la médiane n'est pas encore disponible (début de fixation, saccade)."""
-    gx = min(max(regard[0], 0.0), 1.0) * (w - 1)
-    gy = min(max(regard[1], 0.0), 1.0) * (h - 1)
-    if fixation is not None:
-        fixation.update(now, gx, gy)
-        if fixation.position is not None:
-            return fixation.position
-    return gx, gy
+class Visee:
+    """Position (en pixels) qui décide du survol d'une case.
+
+    Sans détecteur de fixation : le regard filtré (One Euro), tronqué à l'écran. Avec : la médiane de
+    la fixation établie, et le regard filtré tant qu'il n'y en a pas (début de fixation, saccade).
+
+    Le détecteur reçoit le regard **brut** (avant le One Euro, qui étale les saccades), **une fois par
+    image de caméra** : `brut` = (instant de capture, (x, y) normalisé), tel que `tracker.regard_brut`.
+    Une image déjà vue (même instant) n'est pas redonnée : la boucle d'affichage ne tourne pas au rythme
+    de la caméra. Sans images (souris, `brut` None), le regard filtré sert d'échantillon à chaque tour,
+    daté de `maintenant`.
+
+    Unités du détecteur : la largeur de l'écran vaut 1 sur les deux axes (y est mis à l'échelle de
+    la largeur), donc les seuils `fixation_vitesse` (largeurs/s) et `fixation_dispersion` (largeurs)
+    ne dépendent ni de la résolution ni du rapport largeur / hauteur."""
+
+    def __init__(self, fixation, w, h):
+        self.fixation = fixation
+        self.taille = (w, h)
+        self._t_brut = None
+
+    def reset(self):
+        self._t_brut = None
+        if self.fixation is not None:
+            self.fixation.reset()
+
+    def update(self, regard, brut=None, maintenant=None):
+        w, h = self.taille
+        gx = min(max(float(regard[0]), 0.0), 1.0) * (w - 1)
+        gy = min(max(float(regard[1]), 0.0), 1.0) * (h - 1)
+        f = self.fixation
+        if f is None:
+            return gx, gy
+        echelle = (h - 1) / max(w - 1, 1)        # y en largeurs d'écran
+        if brut is None:
+            if maintenant is not None:
+                f.update(maintenant, float(regard[0]), float(regard[1]) * echelle)
+        elif brut[0] != self._t_brut:
+            self._t_brut = brut[0]
+            f.update(brut[0], float(brut[1][0]), float(brut[1][1]) * echelle)
+        pos = f.position
+        if pos is None:
+            return gx, gy
+        return (min(max(pos[0], 0.0), 1.0) * (w - 1), min(max(pos[1] / echelle, 0.0), 1.0) * (h - 1))
 
 
 def poids_recalibration(regard, case):
@@ -262,6 +296,7 @@ class TrackerSouris:
     paupieres = None   # pas de paupières : le mode safe par les yeux ne s'active jamais
     diag = None                    # pas de mesures de diagnostic (banc)
     controle_calibration = None    # pas de calibration, donc pas de contrôle de dérive
+    regard_brut = None             # pas d'images : Visee prend le regard à chaque tour
 
     def __init__(self):
         self.gaze = (0.5, 0.5)
@@ -419,7 +454,7 @@ def main():
     lignes, colonnes = cfg.ecran.grille
     nav = Navigation(cfg.menus, lignes * colonnes)
     selecteur = Selecteur(grace=cfg.reglages.tolerance_sortie)
-    fixation = creer_fixation(cfg.avance)
+    visee = Visee(creer_fixation(cfg.avance), *ecran.get_size())
     safe = ModeSafe()
     verrou = VerrouYeux()
     executeur = actions.Executeur()
@@ -492,7 +527,7 @@ def main():
                     print("[CONFIG] camera / resolution_camera / exposition_camera / iris_ellipse : relancer le "
                           "programme pour les appliquer.")
                 selecteur.grace = cfg.reglages.tolerance_sortie
-                fixation = creer_fixation(cfg.avance)
+                visee = Visee(creer_fixation(cfg.avance), *ecran.get_size())
                 appliquer_au_tracker(tracker, cfg.avance, fichier_calibration(cfg.avance, v2))
                 rendu = creer_rendu(cfg, ecran, tracker)
                 lignes, colonnes = cfg.ecran.grille
@@ -523,8 +558,7 @@ def main():
                 rendu.dessiner_calibration(tracker.calibration_state())
                 afficher_consigne(rendu, getattr(tracker, "calibration_hint", None))  # v2 uniquement
                 selecteur.reset()
-                if fixation is not None:
-                    fixation.reset()
+                visee.reset()
                 verrou.reset()
                 etait_en_calibration = True
                 continue
@@ -544,8 +578,7 @@ def main():
                       if verrou.actif else "[SAFE] clins d'œil reçus : sélection réactivée.")
             if verrou.actif:
                 selecteur.reset()
-                if fixation is not None:
-                    fixation.reset()
+                visee.reset()
                 curseur = None
                 rendu.dessiner_safe(yeux=True)
                 continue
@@ -568,22 +601,17 @@ def main():
                       else "[SAFE] regard revenu sur l'écran : sélection réactivée.")
             if safe.actif:
                 selecteur.reset()
-                if fixation is not None:
-                    fixation.reset()
+                visee.reset()
                 curseur = None  # repart de la position du regard au retour
                 rendu.dessiner_safe()
                 continue
 
             gx = min(max(tracker.gaze[0], 0.0), 1.0) * (w - 1)
             gy = min(max(tracker.gaze[1], 0.0), 1.0) * (h - 1)
-            # visée : médiane de la fixation en cours (si activée), sinon le regard filtré ; le curseur
-            # affiché, lui, reste lissé sur le regard filtré (il suit les saccades et les poursuites)
-            if regard_ok:
-                vx, vy = position_de_visee(fixation, now, tracker.gaze, w, h)
-            else:
-                vx, vy = gx, gy
-                if fixation is not None:
-                    fixation.update(now, None, None)
+            # visée : médiane de la fixation en cours (si activée, sur le regard brut), sinon le regard
+            # filtré ; le curseur affiché reste lissé sur le regard filtré (saccades, poursuites)
+            visee.taille = (w, h)
+            vx, vy = visee.update(tracker.gaze, getattr(tracker, "regard_brut", None), now) if regard_ok else (gx, gy)
             # curseur affiché lissé (l'écran tourne plus vite que la caméra) ; la détection utilise le regard brut
             if curseur is None:
                 curseur = [gx, gy]

@@ -73,10 +73,13 @@ avance:
   # Position médiane pendant la fixation : seule compte la position moyenne du regard posé sur un
   # bouton, pas le bruit d'une image à l'autre. Une fois la fixation établie, le survol utilise la
   # médiane (sans les aberrants) à la place du regard filtré ; le curseur affiché reste lissé.
+  # Le détecteur reçoit le regard brut (avant le filtre), une fois par image de la caméra. Les seuils
+  # sont en largeurs d'écran (1 = toute la largeur, sur les deux axes) : ils ne dépendent pas de la
+  # résolution. Repère : un écran de 30 à 50 cm vu à 45-60 cm fait environ 35 à 50° de large.
   fixation_mediane: non           # activer / désactiver (non = comportement d'origine)
-  fixation_methode: ivt           # ivt : seuil de vitesse ; idt : dispersion de la position
-  fixation_vitesse: 1500          # pixels par seconde au-delà desquels c'est une saccade (ivt)
-  fixation_dispersion: 80         # pixels : diamètre maximal d'une fixation (idt)
+  fixation_methode: idt           # idt : dispersion de la position (robuste au bruit) ; ivt : seuil de vitesse
+  fixation_vitesse: 1.0           # largeurs d'écran par seconde au-delà desquelles c'est une saccade (ivt)
+  fixation_dispersion: 0.1        # largeur d'écran : diamètre maximal d'une fixation (idt)
   fixation_duree_min: 0.15        # secondes de regard stable avant d'utiliser la médiane
   # Calibration du tracker v2 : sur ce nombre de cibles fixes, l'interface demande de plisser légèrement les
   # yeux, pour que le modèle apprenne l'effet des paupières sur le regard vertical (0 = pas de consigne).

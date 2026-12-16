@@ -696,7 +696,7 @@ def analyser_tete(d, essais, w, h, fix, u):
     return out
 
 
-DEFAUT_FIXATION = dict(methode="ivt", vitesse=1500.0, dispersion=80.0, duree_min=0.15)
+DEFAUT_FIXATION = dict(methode="idt", vitesse=1.0, dispersion=0.1, duree_min=0.15)   # largeurs d'écran (main.Visee)
 
 
 def _param_grace(cls):
@@ -745,14 +745,17 @@ class SelectionDirecte:
         self.zone_safe = (safe or {}).get("zone", 110)
         self.delai_safe = (safe or {}).get("delai", 0.3)
         self.dernier_valide, self.regard = None, None
-        self.fixation = creer_fixation(fixation)
+        from ..main import Visee
+        self.visee = Visee(creer_fixation(fixation), disp.w, disp.h)
 
     def amorcer(self, t, regard):
         """Dernier regard valide avant le début de l'essai (le Selecteur repart de zéro)."""
         self.dernier_valide, self.regard = t, np.asarray(regard, dtype=float)
 
-    def pas(self, t, valide, regard):
-        """regard : (x, y) normalisé. Retourne (zone visée ou None, True si un clic se déclenche)."""
+    def pas(self, t, valide, regard, brut=None):
+        """regard : (x, y) normalisé (filtré). brut : regard brut (x, y) normalisé de cette image, pour la
+        médiane de fixation (comme main.Visee) ; None : le regard filtré en tient lieu.
+        Retourne (zone visée ou None, True si un clic se déclenche)."""
         if valide:
             self.dernier_valide, self.regard = t, np.asarray(regard, dtype=float)
         ok = self.dernier_valide is not None and t - self.dernier_valide <= self.delai
@@ -764,12 +767,8 @@ class SelectionDirecte:
                 return None, False
         cible, duree = None, None
         if ok and not hors:
-            w, h = self.disp.w, self.disp.h
-            gx = min(max(self.regard[0], 0.0), 1.0) * (w - 1)
-            gy = min(max(self.regard[1], 0.0), 1.0) * (h - 1)
-            if self.fixation is not None:     # médiane de la fixation en cours, comme main.py
-                self.fixation.update(t, gx, gy)
-                gx, gy = self.fixation.position or (gx, gy)
+            echantillon = None if not valide else (t, brut if brut is not None else regard)
+            gx, gy = self.visee.update(self.regard, echantillon)   # comme main.py
             cible = self.disp.zone_at(gx, gy)
             if cible != self.morte:
                 duree = self.duree_clic
@@ -830,9 +829,10 @@ def _rejouer(d, essais, w, h, session, disp, variante, decalage0=None, fixation=
         for i in idx:
             t = d.t[i]
             regard = d.g[i] / ech + decalage if d.valide[i] else None
+            brut = d.r[i] / ech + decalage if d.valide[i] and np.isfinite(d.r[i]).all() else None
             if regard is not None:
                 recents.append((t, regard))
-            cible, clic = sel.pas(t, bool(d.valide[i]), regard)
+            cible, clic = sel.pas(t, bool(d.valide[i]), regard, brut)
             if t - e.debut >= 0.5:
                 total += 1
                 dans_case += cible == e.zone

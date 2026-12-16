@@ -977,6 +977,7 @@ class GazeTracker:
         self._tampon_cal = TamponClignement()   # calibration : jette l'image qui précède un clignement
         self.paupieres = None    # (gauche, droite) : fermeture de chaque paupière, voir scores_paupieres
         self.last_valid = None   # instant de la dernière mesure de regard exploitable
+        self.regard_brut = None  # (instant de capture, regard brut (x, y)) de la dernière image sortie
         self.t_capture = None    # instant de capture de l'image dont vient self.gaze
         self.message_calibration, self.calibration_a_refaire = None, False
         self.erreur_calibration, self.distance_calibration = None, None
@@ -1111,6 +1112,7 @@ class GazeTracker:
                 if donnee is not None:
                     self._recent.append((t_cap, donnee))
                 self.raw_hist.append(brut - self.offset)
+                self.regard_brut = (t_cap, brut)   # avant le One Euro (détection de fixations, main.Visee)
                 self.t_capture, self.last_valid = t_cap, now
 
         mesure = diagnostic(feats is not None, lum, None if feats is None else (feats[5], feats[6]),
@@ -1159,6 +1161,7 @@ class GazeTracker:
             self._save_calibration()
         self._reset_filters()
         self.last_valid = None
+        self.regard_brut = None
         self.cal = None
 
     @staticmethod

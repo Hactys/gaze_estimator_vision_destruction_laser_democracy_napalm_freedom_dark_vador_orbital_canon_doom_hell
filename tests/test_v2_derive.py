@@ -399,3 +399,16 @@ def rendu(monkeypatch):
 def test_dessiner_calibration_pause_controle_et_jauges(rendu, etat):
     rendu.dessiner_calibration(etat)
     assert rendu.tout and rendu.anim is None
+
+
+# --- regard brut exposé pour la détection de fixations ------------------------------------------------
+def test_regard_brut_expose_une_fois_par_image(scene, calibre):
+    t = scene.nouveau()
+    assert t.regard_brut is None
+    t.cam = v2.Camera(PW, PH)
+    t.head, t.model = v2.HeadModel(calibre[1][0].pts, calibre[1][0].eyes, t.cam), calibre[1][1]
+    t.base_model = t.model
+    scene.avancer(t, 5)
+    tb, brut = t.regard_brut
+    assert tb == t.t_capture
+    np.testing.assert_allclose(brut, t.raw_hist[-1] + t.offset)     # avant le filtre One Euro

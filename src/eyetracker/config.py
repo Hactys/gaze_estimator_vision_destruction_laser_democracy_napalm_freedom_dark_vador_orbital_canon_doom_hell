@@ -77,6 +77,10 @@ DEFAUTS = {
 }
 
 # (min, max) pour les valeurs numériques
+# Réglages qui doivent être des nombres entiers (passés tels quels à la caméra ou utilisés comme compteurs)
+ENTIERS_STRICTS = {"avance.camera", "avance.resolution_camera", "avance.images_par_seconde",
+                   "avance.recalibration_points_max"}
+
 BORNES = {
     "ecran.largeur_bandes": (0, 30),
     "ecran.zone_morte.largeur": (0, 80),
@@ -182,6 +186,8 @@ def _fusionner(defaut, donne, chemin, erreurs):
             elif isinstance(dv, (int, float)):
                 if isinstance(v, bool) or not isinstance(v, (int, float)):
                     raise ValueError(f"attendu un nombre, reçu « {v} »")
+                if c in ENTIERS_STRICTS and isinstance(v, float) and not v.is_integer():
+                    raise ValueError(f"attendu un nombre entier, reçu {v}")
                 lo, hi = BORNES.get(c, (None, None))
                 if lo is not None and not lo <= v <= hi:
                     raise ValueError(f"doit être entre {lo} et {hi} (reçu {v})")

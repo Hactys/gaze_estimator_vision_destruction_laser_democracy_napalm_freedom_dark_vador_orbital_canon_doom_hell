@@ -36,7 +36,7 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | [8](#8) | [x] fermé | moyenne | banc | Une perte du regard en fin de phase compte la pause qui suit |
 | [9](#9) | [x] fermé | moyenne | banc | Le rapport affiche « IC95 nan–nan » avec moins de 3 fixations |
 | [10](#10) | [x] fermé | moyenne | actions | `can_envoyer 123 1 2` envoie un seul octet 0x12 |
-| [11](#11) | [ ] ouvert | moyenne | config | Les réglages entiers acceptent un nombre décimal |
+| [11](#11) | [x] fermé | moyenne | config | Les réglages entiers acceptent un nombre décimal |
 | [12](#12) | [ ] ouvert | basse | actions | `http_post` refuse un corps vide |
 | [13](#13) | [ ] ouvert | basse | actions | Message d'erreur GPIO vide quand l'exception n'a pas de message |
 | [14](#14) | [ ] ouvert | basse | config | Une faute de frappe sur `menus:` ne suggère pas « menus » |
@@ -250,7 +250,7 @@ il faudrait au moins refuser un argument d'un seul chiffre au lieu de le recolle
 
 ## <a id="11"></a>#11 — Les réglages entiers acceptent un nombre décimal
 
-**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `validation`
+**État** : fermé · **Priorité** : moyenne · **Étiquettes** : `validation`
 **Où** : [config.py:177](../src/eyetracker/config.py#L177)
 
 La validation accepte tout `int` ou `float` quand la valeur par défaut est un nombre.

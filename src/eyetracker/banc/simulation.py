@@ -26,11 +26,13 @@ class ModeleSimule:
                  bruit=(0.006, 0.009), bruit_lent=0.004, latence=0.07, latence_saccade=0.2,
                  duree_saccade=0.05, taux_clignement=0.2, duree_perte=0.25, erreur_tete=0.0012,
                  aberration=0.25, non_detectes=0.0, latence_affichage=0.012, derive=(0.0, 0.0),
-                 min_cutoff=0.6, beta=3.0):
+                 min_cutoff=0.6, beta=3.0, derive_y_px_min=0.0, hauteur_px=None):
         """aberration : décalage vertical (fraction de la hauteur) de l'image qui précède chaque coupure ;
         non_detectes : part des clignements non détectés (2 images aberrantes, pas de coupure) ;
         latence_affichage : de la sortie du regard à l'affichage (s) ; derive : biais ajouté par
-        minute (fraction de la fenêtre, x et y)."""
+        minute (fraction de la fenêtre, x et y) ; derive_y_px_min : dérive verticale lente VERS LE HAUT, en pixels
+        par minute (comme celle observée sur le tracker v2), ajoutée à derive ; hauteur_px : hauteur de la
+        fenêtre, pour convertir les pixels (défaut 1080)."""
         from ..utils import ONE_EURO_D_CUTOFF, OneEuroFilter  # import tardif : MediaPipe
         self.rng = random.Random(graine)
         self.np_rng = np.random.default_rng(graine)
@@ -39,7 +41,8 @@ class ModeleSimule:
         self.latence, self.latence_saccade, self.duree_saccade = latence, latence_saccade, duree_saccade
         self.taux_clignement, self.duree_perte, self.erreur_tete = taux_clignement, duree_perte, erreur_tete
         self.aberration, self.non_detectes = aberration, non_detectes
-        self.latence_affichage, self.derive = latence_affichage, np.array(derive)
+        self.latence_affichage, self.derive = latence_affichage, np.array(derive, dtype=float)
+        self.derive[1] -= derive_y_px_min / (hauteur_px or 1080)
         self.pic, self.perte_prevue, self.t0 = 0, 0.0, None
         self.clignements = []        # (t, détecté) : vérité terrain pour les tests
         self.filtres = [OneEuroFilter(min_cutoff, beta, ONE_EURO_D_CUTOFF) for _ in range(2)]
@@ -151,9 +154,15 @@ def simuler(phases, modele=None, fps=30.0, pause=2.0, graine=0):
     return lignes
 
 
-def ligne(t, phase, essai, valide, gaze, brut, tete, t_capture=None, t_sortie=None, t_affiche=None):
+DIAG_CLES = ("ap", "fl", "bv", "lum", "theta", "phi")
+
+
+def ligne(t, phase, essai, valide, gaze, brut, tete, t_capture=None, t_sortie=None, t_affiche=None,
+          diag=None, paupieres=None):
     """Une ligne du fichier de mesures. t_capture : prise de vue de l'image dont vient le regard ;
-    t_sortie : regard disponible pour l'interface ; t_affiche : image affichée (time.monotonic)."""
+    t_sortie : regard disponible pour l'interface ; t_affiche : image affichée (time.monotonic) ;
+    diag : dict de diagnostic du tracker (ap, fl, bv, lum, theta, phi) ou None ; paupieres : (gauche, droite)
+    ou None. Les valeurs indisponibles valent nan (cellule vide dans mesures.csv)."""
     nan = float("nan")
     gx, gy = (float(gaze[0]), float(gaze[1])) if valide else (nan, nan)
     rx, ry = (float(brut[0]), float(brut[1])) if valide and brut is not None else (nan, nan)
@@ -161,9 +170,12 @@ def ligne(t, phase, essai, valide, gaze, brut, tete, t_capture=None, t_sortie=No
         if tete is not None else (nan, nan, nan)
     def temps(x):
         return float(x) if x is not None else nan
+    diag = diag or {}
+    pg, pd = (paupieres[0], paupieres[1]) if paupieres is not None and len(paupieres) >= 2 else (None, None)
     return dict(t=t, phase=phase, essai=essai, valide=int(bool(valide)), gx=gx, gy=gy, rx=rx, ry=ry,
                 yaw=yaw, pitch=pitch, dist=dist, t_capture=temps(t_capture), t_sortie=temps(t_sortie),
-                t_affiche=temps(t_affiche))
+                t_affiche=temps(t_affiche), **{k: temps(diag.get(k)) for k in DIAG_CLES},
+                paupiere_g=temps(pg), paupiere_d=temps(pd))
 
 
 class TrackerSimule:
@@ -177,6 +189,7 @@ class TrackerSimule:
         self.gaze, self.offset = np.array([0.5, 0.5]), np.zeros(2)
         self.raw_hist = deque(maxlen=20)
         self.last_valid, self.usable, self.head_pose = None, False, None
+        self.diag = None             # diagnostic simulé : fl suit la dérive verticale (hypothèse « paupières »)
         self.paupieres = None        # pas de paupières simulées : le mode safe par les yeux reste inactif
         self.t_capture = None        # prise de vue de l'image dont vient le regard courant
         self.now, self.fps, self._prochain = time.monotonic(), fps, time.monotonic()
@@ -195,6 +208,9 @@ class TrackerSimule:
             self.raw_hist.append(r)
             self.last_valid = self.now
             self.t_capture = self.now - self.modele.latence
+            decal = self.modele.derive[1] * (self.now - self.modele.t0) / 60
+            self.diag = dict(ap=0.3 + 0.02 * float(decal), fl=0.5 - float(decal), bv=0.0, lum=120.0,
+                             theta=None, phi=None)
         self.frame_id += 1
         return True
 

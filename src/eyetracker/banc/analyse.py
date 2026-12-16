@@ -15,6 +15,7 @@ comptées à part. Les clics, eux, sont rejoués sur toutes les mesures, comme d
 Tout est calculé en pixels, puis converti en cm et en degrés d'angle visuel quand la taille de
 l'écran et la distance de l'utilisateur sont connues.
 """
+import copy
 import csv
 import inspect
 import json
@@ -60,6 +61,17 @@ _STUDENT = [12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.22
 # l'interface ; t_affiche : image affichée (absentes des passations antérieures à décembre 2026)
 COLONNES = ["t", "phase", "essai", "valide", "gx", "gy", "rx", "ry", "yaw", "pitch", "dist",
             "t_capture", "t_sortie", "t_affiche"]
+# diagnostics du tracker (absents des passations antérieures au 16/12/2026) : ouverture des yeux, iris par
+# rapport aux paupières, blendshapes, luminosité, angles œil/tête de la v2, scores de paupières
+COLONNES_DIAG = ["ap", "fl", "bv", "lum", "theta", "phi", "paupiere_g", "paupiere_d"]
+COLONNES += COLONNES_DIAG
+
+
+def _cellule(cle, v):
+    """Valeur d'une cellule de mesures.csv : cellule vide pour un diagnostic indisponible."""
+    if cle in COLONNES_DIAG and (v is None or isinstance(v, float) and not math.isfinite(v)):
+        return ""
+    return f"{v:.6f}" if isinstance(v, float) else v
 
 
 def enregistrer(dossier, session, lignes):
@@ -69,7 +81,7 @@ def enregistrer(dossier, session, lignes):
         w = csv.DictWriter(f, fieldnames=COLONNES, extrasaction="ignore", restval="nan")
         w.writeheader()
         for li in lignes:
-            w.writerow({k: (f"{v:.6f}" if isinstance(v, float) else v) for k, v in li.items()})
+            w.writerow({k: _cellule(k, v) for k, v in li.items()})
     (dossier / "session.json").write_text(json.dumps(session, indent=2, ensure_ascii=False, default=_json))
 
 
@@ -203,7 +215,7 @@ class Donnees:
         self.pitch = np.array([li["pitch"] for li in lignes], dtype=float)
         self.dist = np.array([li["dist"] for li in lignes], dtype=float)
         nan = float("nan")
-        for k in ("t_capture", "t_sortie", "t_affiche"):  # absentes des anciennes passations
+        for k in ("t_capture", "t_sortie", "t_affiche", "ap", "fl", "lum"):  # absentes des anciennes passations
             setattr(self, k, np.array([li.get(k, nan) for li in lignes], dtype=float))
         self.valide &= np.all(np.isfinite(self.g), axis=1)
         self.brut_ok = self.valide & np.all(np.isfinite(self.r), axis=1)
@@ -316,6 +328,11 @@ def analyser_fixations(d, essais, w, h, u):
             erreurs_brutes.append(np.linalg.norm(brut - cible, axis=1) if len(brut) else np.empty(0))
             res.update(_stats_points(pts, brut, cible))
             res["t_milieu"] = float(np.median(d.t[ok]))
+            for k in ("ap", "fl", "lum"):
+                v = getattr(d, k)[ok]
+                v = v[np.isfinite(v)]
+                if len(v):
+                    res[k] = float(v.mean())
             if res["clignement"] and tout.sum() >= FIX_MIN_IMAGES:
                 avec = _stats_points(d.g[tout], d.r[tout & d.brut_ok], cible)
                 res["avec"] = {k: avec[k] for k in ("exactitude", "sd", "s2s", "r95")}
@@ -350,6 +367,10 @@ def analyser_fixations(d, essais, w, h, u):
             sd_moyenne=_moy([avec(r, "sd") for r in ok]), sd_mediane=_med([avec(r, "sd") for r in ok]),
             s2s_moyen=_moy([avec(r, "s2s") for r in ok]), s2s_median=_med([avec(r, "s2s") for r in ok])),
     )
+
+    cor = _correlations_biais_y(ok)
+    if cor:
+        out["correlations_biais_y"] = cor
 
     # erreur selon la région de l'écran
     def region(c):
@@ -409,6 +430,23 @@ def analyser_fixations(d, essais, w, h, u):
     # essais douteux : dispersion anormale même sans les clignements (regard probablement ailleurs)
     med_sd = float(np.median(sd))
     out["douteux"] = [r["index"] for r in ok if r["sd"] > 3 * med_sd and r["sd"] > 0.01 * u.diag]
+    return out
+
+
+def _correlations_biais_y(ok):
+    """Corrélation (Pearson) entre le biais vertical des fixations et le temps, puis l'ouverture des yeux
+    (ap), la position de l'iris dans les paupières (fl) et la luminosité (lum) quand elles sont enregistrées.
+    {} sans colonnes de diagnostic (anciennes passations) ; sinon {grandeur: {r, n}} (r None si indéfini)."""
+    if not any(k in r for r in ok for k in ("ap", "fl", "lum")):
+        return {}
+    out = {}
+    for nom, cle in (("temps", "t_milieu"), ("ap", "ap"), ("fl", "fl"), ("lum", "lum")):
+        paires = [(r[cle], r["biais"][1]) for r in ok if cle in r and "t_milieu" in r]
+        if len(paires) < 4:
+            continue
+        x, y = np.array(paires, dtype=float).T
+        r = float(np.corrcoef(x, y)[0, 1]) if x.std() > 0 and y.std() > 0 else None
+        out[nom] = dict(r=r, n=len(paires))
     return out
 
 
@@ -818,7 +856,96 @@ def _resume_selection(res, duree_clic):
                 surcout=float(np.median(temps)) - duree_clic if temps else float("nan"))
 
 
-def analyser_selection(d, essais, w, h, session, fix=None):
+def lire_disposition(texte):
+    """Type de l'option --disposition : « grille=2x2,zone_morte=30x20[,bandes=12] » -> surcharges de
+    session['disposition'] ({"grille": [l, c], "zone_morte": (largeur %, hauteur %), "bandes": %}).
+    ValueError (message en français) si la syntaxe ou une valeur est invalide."""
+    if isinstance(texte, dict):
+        return texte
+    res = {}
+    for morceau in str(texte).split(","):
+        if not morceau.strip():
+            continue
+        cle, sep, val = morceau.partition("=")
+        cle, val = cle.strip().lower().replace("-", "_"), val.strip().lower()
+        if not sep:
+            raise ValueError(f"disposition « {morceau} » : attendu clé=valeur (grille, zone_morte, bandes)")
+        try:
+            if cle == "grille":
+                l, c = (int(v) for v in val.split("x"))
+                if l < 1 or c < 1:
+                    raise ValueError
+                res["grille"] = [l, c]
+            elif cle == "zone_morte":
+                lg, ht = (float(v) for v in val.split("x"))
+                if not (0 <= lg <= 100 and 0 <= ht <= 100):
+                    raise ValueError
+                res["zone_morte"] = (lg, ht)
+            elif cle in ("bandes", "largeur_bandes"):
+                b = float(val)
+                if not 0 <= b < 50:
+                    raise ValueError
+                res["bandes"] = b
+            else:
+                raise KeyError(cle)
+        except KeyError:
+            raise ValueError(f"disposition : clé inconnue « {cle} » (grille, zone_morte, bandes)") from None
+        except ValueError:
+            attendu = {"grille": "LxC, par exemple 2x2", "zone_morte": "LARGEURxHAUTEUR en %, par exemple 30x20",
+                       "bandes": "un pourcentage de la largeur, par exemple 12"}.get(cle, "")
+            raise ValueError(f"disposition : valeur invalide pour {cle} « {val} » (attendu : {attendu})") from None
+    if not res:
+        raise ValueError("disposition vide : exemple grille=2x2,zone_morte=30x20")
+    return res
+
+
+def disposition_variante(params, surcharges):
+    """Copie de session['disposition'] avec les surcharges de lire_disposition."""
+    p = copy.deepcopy(params)
+    if "grille" in surcharges:
+        p["grille"] = list(surcharges["grille"])
+    if "zone_morte" in surcharges:
+        p["zone_morte"]["largeur"], p["zone_morte"]["hauteur"] = surcharges["zone_morte"]
+    if "bandes" in surcharges:
+        p["largeur_bandes"] = surcharges["bandes"]
+    return p
+
+
+def _texte_disposition(p):
+    zm = p["zone_morte"]
+    return f"grille {p['grille'][0]}x{p['grille'][1]}, zone morte {zm['largeur']:g}x{zm['hauteur']:g} %"
+
+
+def _rejouer_disposition(d, essais, w, h, session, fix, surcharges):
+    """Rejoue la sélection avec une autre grille et/ou une autre zone morte. Le regard enregistré est celui
+    de la passation (cibles au centre des cases d'origine) : la case à atteindre devient celle de la nouvelle
+    disposition qui contient ce point ; si c'est la zone morte, l'essai est ignoré."""
+    from ..interface import MORTE
+    params = disposition_variante(session["disposition"], surcharges)
+    disp = protocole.disposition(w, h, params)
+    ech = np.array([w, h], dtype=float)
+    gardes, ignores = [], 0
+    for e in essais:
+        px = np.array(e.cible) * ech
+        zone = disp.zone_at(min(px[0], w - 1), min(px[1], h - 1))
+        if zone == MORTE:
+            ignores += 1
+            continue
+        e2 = copy.copy(e)
+        e2.zone = zone
+        gardes.append(e2)
+    res = _resume_selection(_rejouer(d, gardes, w, h, session, disp, "sans"), session["duree_clic"]) \
+        if gardes else dict(n=0, reussis=0, erreurs=0, aucun=0, indetermines=0, taux=float("nan"),
+                            ic95=(float("nan"), float("nan")), taux_erreurs=float("nan"),
+                            ic95_erreurs=(float("nan"), float("nan")), taux_aucun=float("nan"),
+                            ic95_aucun=(float("nan"), float("nan")), temps_median=float("nan"),
+                            surcout=float("nan"))
+    res.update(libelle="autre disposition : " + _texte_disposition(params), parametres=params,
+               ignores=ignores)
+    return res
+
+
+def analyser_selection(d, essais, w, h, session, fix=None, disposition=None):
     """Rejoue le regard enregistré dans la logique de sélection de l'application (Selecteur, zone morte,
     perte du regard, mode safe et période de grâce si la session les décrit), sans correction puis
     avec un recentrage initial et avec la recalibration au clic (approximée hors ligne)."""
@@ -843,6 +970,8 @@ def analyser_selection(d, essais, w, h, session, fix=None):
     variantes["recalibration"]["decalage_final"] = rec[-1]["decalage"] if rec else [0.0, 0.0]
     for r, rr in zip(base, rec):
         r["resultat_recalibration"] = rr["resultat"]
+    if disposition:
+        variantes["disposition"] = _rejouer_disposition(d, essais, w, h, session, fix, lire_disposition(disposition))
     out["variantes"] = variantes
     return out
 
@@ -1125,7 +1254,7 @@ def synthese(r, u):
 
 
 # --- Point d'entrée -----------------------------------------------------------------------------
-def analyser(session, lignes):
+def analyser(session, lignes, disposition=None):
     w, h = session["ecran"]["w"], session["ecran"]["h"]
     phases = phases_session(session)
     par_nom = {p.nom: [e for e in p.essais if e.debut is not None] for p in phases}
@@ -1151,7 +1280,8 @@ def analyser(session, lignes):
     r["latence"] = analyser_latence(d, r["echelons"], r["poursuite"])
     r["derive"] = analyser_derive(d, r["fixation"], par_nom.get("selection", []), w, h)
     if par_nom.get("selection"):
-        r["selection"] = analyser_selection(d, par_nom["selection"], w, h, session, r["fixation"])
+        r["selection"] = analyser_selection(d, par_nom["selection"], w, h, session, r["fixation"],
+                                         disposition)
     if "_erreurs_vec" in r["fixation"]:
         disp = protocole.disposition(w, h, session["disposition"])
         r["grilles"] = grilles(r["fixation"]["_erreurs_vec"], w, h, disp.bande, disp.marge)

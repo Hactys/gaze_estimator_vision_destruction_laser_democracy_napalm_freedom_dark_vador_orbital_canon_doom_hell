@@ -278,10 +278,10 @@ def _table(entetes, lignes, num=()):
     return "".join(t) + "</table>"
 
 
-def generer(dossier, session, lignes, figures=True):
+def generer(dossier, session, lignes, figures=True, disposition=None):
     """Analyse la passation, écrit resultats.json et rapport.html dans dossier ; retourne les résultats."""
     dossier = Path(dossier)
-    r, u = analyse.analyser(session, lignes)
+    r, u = analyse.analyser(session, lignes, disposition)
     (dossier / "resultats.json").write_text(json.dumps(analyse.sans_prives(r), indent=2, ensure_ascii=False))
     w, h = session["ecran"]["w"], session["ecran"]["h"]
     d = analyse.Donnees(lignes, w, h)
@@ -463,6 +463,16 @@ def _html(r, u, session, figs):
                     f"{p['t']:.0f} s : {p['biais'][0]:+.0f}, {p['biais'][1]:+.0f} px" for p in fx["passages_centre"])
                     + ".</p>")
             o.append(_img(figs.get("derive"), "Dérive du biais au cours de la séance"))
+        cor = fx.get("correlations_biais_y")
+        if cor and any(k in cor for k in ("ap", "fl", "lum")):
+            noms = {"temps": "temps", "ap": "ouverture des yeux (ap)", "fl": "iris / paupières (fl)",
+                    "lum": "luminosité"}
+            o.append("<p><b>Que suit le biais vertical ?</b> Corrélation entre le biais vertical des fixations et "
+                     "chacune de ces grandeurs (une valeur proche de ±1 désigne une cause possible de la dérive ; "
+                     "avec 15 fixations, en dessous de ±0,5 elle n'est pas significative).</p>")
+            o.append(_table(["Grandeur", "Corrélation avec le biais vertical", "Fixations"],
+                            [[noms[k], _f(cor[k]["r"], "{:+.2f}"), cor[k]["n"]] for k in noms if k in cor],
+                            num=(1, 2)))
 
         # 5. Taille de cible
         o.append("<h2>5. Taille de cible fiable</h2>")
@@ -586,11 +596,11 @@ def _html(r, u, session, figs):
                  + (", mode safe" if sel.get("safe") else "") + "). Une <b>mauvaise case</b> déclenche une action "
                  "non voulue ; une <b>omission</b> oblige seulement à refixer : la première est bien plus grave.</p>")
         var = sel.get("variantes", {})
-        noms = [k for k in ("sans", "recentrage", "recalibration") if k in var]
+        noms = [k for k in ("sans", "recentrage", "recalibration", "disposition") if k in var]
 
         def lig(titre, f):
             return [titre] + [f(var[k]) for k in noms]
-        o.append(_table(["Rejeu"] + [analyse.VARIANTES[k] for k in noms], [
+        o.append(_table(["Rejeu"] + [var[k].get("libelle") or analyse.VARIANTES[k] for k in noms], [
             lig("Clics réussis", lambda v: f"{v['reussis']}/{v['n']} = {_pct(v['taux'])} (IC95 {_pct(v['ic95'][0])}–"
                                            f"{_pct(v['ic95'][1])})"),
             lig("Mauvaise case déclenchée", lambda v: f"<b>{v['erreurs']}</b>"),

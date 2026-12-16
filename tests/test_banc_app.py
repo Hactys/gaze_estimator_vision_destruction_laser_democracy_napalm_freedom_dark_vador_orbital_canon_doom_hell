@@ -410,3 +410,182 @@ def test_etapes_invalides_refusees(capsys):
         app.main(["--simulation", "--etapes", "fixation,calibration"])
     assert e.value.code == 2
     assert "calibration" in capsys.readouterr().err
+
+
+# --- calibration enregistrée, diagnostics, recalibration directe ----------------------------------------------
+class TrackerEnregistrant(TrackerCalibration):
+    """Tracker qui fournit tout ce que le banc sait enregistrer."""
+    diag = dict(ap=0.3, fl=0.5, bv=0.1, lum=120.0)
+    paupieres = (0.2, 0.25)
+    controle_calibration = {"biais_y_deg": 0.4, "ok": True}
+
+    def echantillons_calibration(self):
+        return {"yaw": np.array([1.0, 3.0]), "pitch": np.array([-2.0, -4.0]), "dist": np.array([50.0, 52.0]),
+                "ap": np.array([0.3, 0.5]), "cibles": np.zeros((2, 2))}
+
+    def save_calibration(self, chemin):
+        np.savez_compressed(chemin, p=np.arange(3))
+
+
+def test_calibrer_enregistre_calibration_et_echantillons(fenetre, tmp_path):
+    cfg, ecran, rendu = fenetre
+    session = {"tracker": "faux"}
+    p = app.Passation(cfg, ecran, TrackerEnregistrant([True]), rendu, [], auto=True, session=session,
+                      dossier=tmp_path / "pass")
+    p.calibrer()
+    assert np.load(tmp_path / "pass" / "calibration.npz")["p"].tolist() == [0, 1, 2]
+    ech = np.load(tmp_path / "pass" / "echantillons_calibration.npz")
+    assert set(ech.files) == {"yaw", "pitch", "dist", "ap", "cibles"}
+    assert session["calibration_moyennes"] == {"yaw": 2.0, "pitch": -3.0, "dist": 51.0, "ap": 0.4}
+    assert session["controle_calibration"] == {"biais_y_deg": 0.4, "ok": True}
+    json.dumps(session)
+
+
+def test_calibrer_sans_rien_a_enregistrer(fenetre, tmp_path):
+    cfg, ecran, rendu = fenetre
+    session = {"tracker": "faux"}
+    p = app.Passation(cfg, ecran, TrackerCalibration([True]), rendu, [], auto=True, session=session,
+                      dossier=tmp_path / "pass")
+    assert p.calibrer() == "faux"
+    assert not (tmp_path / "pass").exists() and "calibration_moyennes" not in session
+
+    class SansEchantillons(TrackerEnregistrant):
+        def echantillons_calibration(self):
+            return None
+    p = app.Passation(cfg, ecran, SansEchantillons([True]), rendu, [], auto=True, session=session,
+                      dossier=tmp_path / "pass2")
+    p.calibrer()
+    assert [f.name for f in (tmp_path / "pass2").iterdir()] == ["calibration.npz"]
+
+
+def test_calibrer_ne_plante_pas_si_l_ecriture_echoue(fenetre, tmp_path, capsys):
+    cfg, ecran, rendu = fenetre
+
+    class Casse(TrackerEnregistrant):
+        def save_calibration(self, chemin):
+            raise OSError("disque plein")
+    p = app.Passation(cfg, ecran, Casse([True]), rendu, [], auto=True, session={"tracker": "x"},
+                      dossier=tmp_path / "pass")
+    assert p.calibrer() == "faux"
+    assert "disque plein" in capsys.readouterr().out
+
+
+def test_moyennes_calibration_ignore_les_valeurs_absentes():
+    assert app.moyennes_calibration({"yaw": np.array([1.0, np.nan, 3.0]), "autre": np.zeros(3)}) == {"yaw": 2.0}
+    assert app.moyennes_calibration({}) == {}
+
+
+def test_enregistrer_ajoute_les_diagnostics(fenetre):
+    cfg, ecran, rendu = fenetre
+    tr = TrackerEnregistrant([True])
+    p = app.Passation(cfg, ecran, tr, rendu, [], auto=True, session={})
+    ph = phase_courte("fixation", [protocole.Essai("fixation", 0, 1.0, cible=protocole.CENTRE)])
+    tr.step()
+    ph.essais[0].debut = tr.now - 0.1
+    p.affiches.append((ph, ph.essais[0]))
+    li = p._enregistrer()
+    assert (li["ap"], li["fl"], li["lum"], li["paupiere_g"], li["paupiere_d"]) == (0.3, 0.5, 120.0, 0.2, 0.25)
+    assert np.isnan(li["theta"])
+    sans = FauxTracker()
+    p2 = app.Passation(cfg, ecran, sans, rendu, [], auto=True, session={})
+    sans.step()
+    p2.affiches.append((ph, ph.essais[0]))
+    ph.essais[0].debut = sans.now - 0.1
+    assert np.isnan(p2._enregistrer()["ap"])
+
+
+class TrackerRecal(FauxTracker):
+    def __init__(self, regard):
+        super().__init__(regard)
+        self.points = []
+
+    def add_calibration_point(self, cible, t, poids=1.0):
+        self.points.append((cible, t, poids))
+
+
+def test_recal_direct_appelle_add_calibration_point(fenetre):
+    cfg, ecran, rendu = fenetre
+    rc = rendu.d.cartes[0]
+    regard = (rc.centerx / 640, rc.centery / 400)
+    tr = TrackerRecal(regard)
+    e = protocole.Essai("selection", 0, 0.3 + protocole.SELECTION_MARGE_MAX, cible=regard, zone=0)
+    session = {"duree_clic": 0.3, "delai_perte_regard": 0.5}
+    p = app.Passation(cfg, ecran, tr, rendu, [phase_courte("selection", [e])], auto=True, session=session,
+                      recal_direct=True)
+    p.phase(p.phases[0], 1, 1)
+    assert len(tr.points) == 1
+    (x, y), t, poids = tr.points[0]
+    assert x == pytest.approx(rc.centerx / 639, abs=2e-3) and y == pytest.approx(rc.centery / 399, abs=2e-3)
+    assert poids == pytest.approx(1.0)
+    # sans l'option : rien
+    tr2 = TrackerRecal(regard)
+    e2 = protocole.Essai("selection", 0, 0.3 + protocole.SELECTION_MARGE_MAX, cible=regard, zone=0)
+    p2 = app.Passation(cfg, ecran, tr2, rendu, [phase_courte("selection", [e2])], auto=True, session=dict(session))
+    p2.phase(p2.phases[0], 1, 1)
+    assert tr2.points == []
+
+
+def test_recal_direct_ignore_les_regards_loin_du_centre_et_les_trackers_sans_methode(fenetre):
+    cfg, ecran, rendu = fenetre
+    rc = rendu.d.cartes[0]
+    tr = TrackerRecal((0.5, 0.5))
+    p = app.Passation(cfg, ecran, tr, rendu, [], auto=True, session={}, recal_direct=True)
+    tr.gaze = np.array([(rc.right - 1) / 639, (rc.bottom - 1) / 399])    # au bord de la case : poids nul
+    p._recalibrer(0)
+    p._recalibrer("gauche")
+    assert tr.points == []
+    p3 = app.Passation(cfg, ecran, FauxTracker(), rendu, [], auto=True, session={}, recal_direct=True)
+    p3._recalibrer(0)                                                     # pas de add_calibration_point
+
+
+# --- options de ligne de commande -------------------------------------------------------------------------------
+def test_main_analyser_avec_disposition(tmp_path, capsys, sans_navigateur):
+    session, lignes = passation_selection_parfaite()
+    dossier = tmp_path / "p"
+    analyse.enregistrer(dossier, session, lignes)
+    app.main(["--analyser", str(dossier), "--sans-figures", "--disposition", "grille=2x2,zone_morte=30x20"])
+    res = json.loads((dossier / "resultats.json").read_text())
+    assert res["selection"]["variantes"]["disposition"]["reussis"] == 20
+    assert "autre disposition" in (dossier / "rapport.html").read_text()
+
+
+def passation_selection_parfaite():
+    import test_banc_analyse
+    return test_banc_analyse.passation(actives=("fixation", "selection"))
+
+
+def test_options_disposition_et_derive_mal_utilisees(capsys):
+    with pytest.raises(SystemExit):
+        app.main(["--disposition", "grille=2x2"])
+    assert "--analyser" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        app.main(["--analyser", "x", "--disposition", "grille=abc"])
+    assert "grille" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        app.main(["--derive-y", "300"])
+    assert "--simulation" in capsys.readouterr().err
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_passation_simulee_avec_derive_et_recal_direct(tmp_path, monkeypatch, capsys, sans_navigateur):
+    pytest.importorskip("mediapipe")
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+    vrai = protocole.construire
+
+    def court(w, h, disp, duree_clic, graine=None):
+        phases = vrai(w, h, disp, duree_clic, graine=graine)
+        for p in phases:
+            p.essais = p.essais[:2]
+            for e in p.essais:
+                e.duree = 0.3
+        return phases
+    monkeypatch.setattr(protocole, "construire", court)
+    app.main([str(tmp_path / "absent.yaml"), "--simulation", "--fenetre", "--auto", "--sans-figures", "--sans-ouvrir",
+              "--graine", "5", "--etapes", "fixation", "--derive-y", "600", "--recal-direct",
+              "--sortie", str(tmp_path / "res")])
+    (dossier,) = (tmp_path / "res").iterdir()
+    session, lignes = analyse.charger(dossier)
+    assert session["recal_direct"] is True
+    assert "ap" in (dossier / "mesures.csv").read_text().splitlines()[0]
+    assert any(np.isfinite(li["fl"]) for li in lignes)

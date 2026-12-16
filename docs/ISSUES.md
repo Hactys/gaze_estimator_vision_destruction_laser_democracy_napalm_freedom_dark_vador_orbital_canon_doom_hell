@@ -27,7 +27,7 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | # | État | Priorité | Module | Titre |
 |---|---|---|---|---|
 | [1](#1) | [x] fermé | haute | tracker | Une calibration sauvegardée incomplète fait planter l'application au lancement |
-| [2](#2) | [ ] ouvert | haute | éditeur | Fermer l'éditeur dès son ouverture le fait planter |
+| [2](#2) | [x] fermé | haute | éditeur | Fermer l'éditeur dès son ouverture le fait planter |
 | [3](#3) | [ ] ouvert | haute | banc | L'analyse plante avec une seule fixation exploitable |
 | [4](#4) | [ ] ouvert | haute | config | Un nom de menu numérique fait planter la validation |
 | [5](#5) | [ ] ouvert | haute | actions | `parler` plante si `voix.piper` est vide |
@@ -78,7 +78,7 @@ version. **Obtenu** : l'application plante avant d'afficher quoi que ce soit.
 
 ## <a id="2"></a>#2 — Fermer l'éditeur dès son ouverture le fait planter
 
-**État** : ouvert · **Priorité** : haute · **Étiquettes** : `plantage`
+**État** : fermé · **Priorité** : haute · **Étiquettes** : `plantage`
 **Où** : [editeur.py:687](../src/eyetracker/editeur.py#L687) (`si_modifie`), attribut créé à
 [editeur.py:723](../src/eyetracker/editeur.py#L723)
 

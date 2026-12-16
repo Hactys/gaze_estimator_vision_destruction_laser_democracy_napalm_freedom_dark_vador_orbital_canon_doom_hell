@@ -431,6 +431,33 @@ def defauts_ouverture(cv):
     return []
 
 
+# Ordre des cases à plisser sur la grille 4×4 : une case centrale d'abord, puis lignes et colonnes
+# toutes différentes, moyenne près du centre et faible corrélation ligne/colonne (pas de diagonale, qui
+# confondrait l'ouverture avec le terme croisé θφ). Trouvé par recherche exhaustive.
+ORDRE_PLISSER_4X4 = [(1, 1), (2, 3), (3, 0), (0, 2)]
+
+
+def cases_a_plisser(n, lignes=CAL_ROWS, colonnes=CAL_COLS):
+    """Cases (ligne, colonne) de la grille de calibration où l'on demande de plisser les yeux.
+
+    Choix par position, pas par rang (la grille est mélangée), pour que l'ouverture des yeux varie sur
+    tout l'écran sans se confondre avec une rangée, une colonne ou un bord. Sur la grille 4×4 :
+    ORDRE_PLISSER_4X4, puis, au-delà de 4 cases (ou sur une autre grille), la case la plus éloignée des
+    précédentes."""
+    cases = [(r, c) for r in range(lignes) for c in range(colonnes)]
+    n = max(0, min(int(n), len(cases)))
+    if (lignes, colonnes) == (4, 4):
+        choix = ORDRE_PLISSER_4X4[:n]
+    else:
+        centre = ((lignes - 1) / 2, (colonnes - 1) / 2)
+        choix = [min(cases, key=lambda rc: (abs(rc[0] - centre[0]) + abs(rc[1] - centre[1]), rc))][:n]
+    while len(choix) < n:
+        libres = [rc for rc in cases if rc not in choix]
+        choix.append(max(libres, key=lambda rc: (min(math.hypot(rc[0] - a, rc[1] - b) for a, b in choix),
+                                                  -rc[0], -rc[1])))
+    return list(choix)
+
+
 def group_weights(groups, kinds):
     w = np.zeros(len(groups))
     for g in np.unique(groups):
@@ -448,21 +475,26 @@ class Calibration3D:
     """
 
     def __init__(self, head_phase=True, plisser=0):
-        """plisser : nombre de cibles fixes où l'on demande de plisser légèrement les yeux (réparties
-        régulièrement, jamais la première), ou liste des rangs de cibles fixes à plisser."""
-        grid = [(CAL_MARGIN + (1 - 2 * CAL_MARGIN) * c / (CAL_COLS - 1),
-                 CAL_MARGIN + (1 - 2 * CAL_MARGIN) * r / (CAL_ROWS - 1))
-                for r in range(CAL_ROWS) for c in range(CAL_COLS)]
+        """plisser : nombre de cibles fixes où l'on demande de plisser légèrement les yeux (choisies par
+        position avec cases_a_plisser, jamais la première affichée), ou liste des rangs de cibles fixes."""
+        def position(r, c):
+            return (CAL_MARGIN + (1 - 2 * CAL_MARGIN) * c / (CAL_COLS - 1),
+                    CAL_MARGIN + (1 - 2 * CAL_MARGIN) * r / (CAL_ROWS - 1))
+        grid = [position(r, c) for r in range(CAL_ROWS) for c in range(CAL_COLS)]
         random.shuffle(grid)
-        self.steps = [(t, "fix") for t in grid]
-        if head_phase:
-            self.steps += [(t, "head") for t in CAL_HEAD_TARGETS]
         n_fix = len(grid)
         if isinstance(plisser, (int, np.integer)):
             n = max(0, min(int(plisser), n_fix - 1))
-            self.plisse = {int(round(i)) for i in np.linspace(0, n_fix, n + 2)[1:-1]} if n else set()
+            a_plisser = {position(r, c) for r, c in cases_a_plisser(n)}
+            if grid[0] in a_plisser:   # jamais la première cible (l'utilisateur découvre l'exercice)
+                k = next(i for i, t in enumerate(grid) if t not in a_plisser)
+                grid[0], grid[k] = grid[k], grid[0]
+            self.plisse = {i for i, t in enumerate(grid) if t in a_plisser}
         else:
             self.plisse = {int(i) for i in plisser if 0 <= int(i) < n_fix}
+        self.steps = [(t, "fix") for t in grid]
+        if head_phase:
+            self.steps += [(t, "head") for t in CAL_HEAD_TARGETS]
         self.idx, self.t0, self.retries, self.skipped = 0, None, 0, 0
         self.cur = []
         self.samples = []  # (landmarks, bv, cible, groupe, type)

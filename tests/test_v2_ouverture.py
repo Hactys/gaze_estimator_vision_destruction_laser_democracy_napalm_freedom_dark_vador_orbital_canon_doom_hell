@@ -125,6 +125,33 @@ def test_plisser_choix_des_cibles():
     assert v2.Calibration3D(plisser=0).plisse == set()
 
 
+@pytest.mark.parametrize("graine", range(20))
+def test_plisser_cibles_reparties_sur_lignes_et_colonnes(graine):
+    """Les cibles à plisser sont choisies par position (lignes et colonnes toutes différentes, une
+    au centre), quel que soit le mélange de la grille : l'ouverture ne doit pas varier qu'au bord."""
+    import random
+    random.seed(graine)
+    for n in (2, 3, 4):
+        cal = v2.Calibration3D(plisser=n)
+        assert len(cal.plisse) == n and 0 not in cal.plisse
+        cibles = [cal.steps[i][0] for i in cal.plisse]
+        assert len({round(x, 6) for x, _ in cibles}) == n and len({round(y, 6) for _, y in cibles}) == n
+        assert any(0.25 < x < 0.75 and 0.25 < y < 0.75 for x, y in cibles)   # une cible centrale
+        assert sorted(t for t, _ in cal.steps[:16]) == sorted(t for t, _ in v2.Calibration3D().steps[:16])
+
+
+def test_cases_a_plisser_pas_en_diagonale():
+    for n in (3, 4):
+        a = np.array(v2.cases_a_plisser(n), dtype=float)
+        assert abs(np.corrcoef(a.T)[0, 1]) <= 0.5        # pas alignées : pas confondues avec θφ
+    assert len(set(v2.cases_a_plisser(16))) == 16 and v2.cases_a_plisser(0) == []
+
+
+def test_plisser_cibles_beaucoup():
+    cal = v2.Calibration3D(plisser=15)
+    assert len(cal.plisse) == 15 and 0 not in cal.plisse
+
+
 def test_plisser_consigne_et_annonce(capsys):
     cal = v2.Calibration3D(plisser=[1])
     assert not cal.plisser_actuel

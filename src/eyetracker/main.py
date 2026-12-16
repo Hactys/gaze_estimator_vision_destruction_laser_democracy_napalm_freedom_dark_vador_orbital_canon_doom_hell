@@ -237,6 +237,8 @@ class TrackerSouris:
     """Remplace le GazeTracker par la souris (option --souris)."""
     calibrating, calibrated, alive, status, frame, frame_id, qualite = False, True, True, "", None, 0, None
     paupieres = None   # pas de paupières : le mode safe par les yeux ne s'active jamais
+    diag = None                    # pas de mesures de diagnostic (banc)
+    controle_calibration = None    # pas de calibration, donc pas de contrôle de dérive
 
     def __init__(self):
         self.gaze = (0.5, 0.5)
@@ -249,6 +251,9 @@ class TrackerSouris:
         return pygame.mouse.get_focused()
 
     def calibration_state(self):
+        return None
+
+    def echantillons_calibration(self):
         return None
 
     def start(self):
@@ -304,13 +309,21 @@ def creer_tracker(av, v2, fichier=None):
         from .utils_v2 import GazeTracker
     else:
         from .utils import GazeTracker
-    return GazeTracker(cam_index=av.camera, resolution=tuple(int(v) for v in av.resolution_camera),
-                       blink_threshold=av.seuil_clignement, min_cutoff=av.filtre_stabilite,
-                       beta=av.filtre_reactivite, annotate=av.afficher_camera,
-                       recal_weight=av.recalibration_poids, recal_decay=av.recalibration_oubli,
-                       recal_max_points=int(av.recalibration_points_max),
-                       recal_window_s=av.recalibration_fenetre, calibration_file=fichier,
-                       exposure=av.exposition_camera)
+    kw = dict(cam_index=av.camera, resolution=tuple(int(v) for v in av.resolution_camera),
+              blink_threshold=av.seuil_clignement, min_cutoff=av.filtre_stabilite,
+              beta=av.filtre_reactivite, annotate=av.afficher_camera,
+              recal_weight=av.recalibration_poids, recal_decay=av.recalibration_oubli,
+              recal_max_points=int(av.recalibration_points_max),
+              recal_window_s=av.recalibration_fenetre, calibration_file=fichier,
+              exposure=av.exposition_camera,
+              recal_mise_en_place_s=av.recalibration_mise_en_place,
+              recal_mise_en_place_facteur=av.recalibration_mise_en_place_facteur,
+              controle_calibration=av.controle_calibration)
+    if not v2:
+        # le tracker v2 reçoit la coupure verticale par appliquer_au_tracker (il construit son filtre
+        # sans ce paramètre)
+        kw["min_cutoff_y"] = av.filtre_stabilite_vertical or None
+    return GazeTracker(**kw)
 
 
 def creer_rendu(cfg, ecran, tracker):
@@ -333,11 +346,17 @@ def appliquer_au_tracker(tracker, av, fichier=None):
         tracker.calibration_file = fichier
     if hasattr(tracker, "blink_threshold"):
         tracker.blink_threshold = av.seuil_clignement
-    for f in getattr(tracker, "filters", ()):
-        f.min_cutoff, f.beta = av.filtre_stabilite, av.filtre_reactivite
+    for axe, f in enumerate(getattr(tracker, "filters", ())):
+        # axe y : sa propre coupure si filtre_stabilite_vertical > 0, sinon la même que x
+        vertical = axe == 1 and av.filtre_stabilite_vertical > 0
+        f.min_cutoff = av.filtre_stabilite_vertical if vertical else av.filtre_stabilite
+        f.beta = av.filtre_reactivite
     if hasattr(tracker, "recal_weight"):
         tracker.recal_weight, tracker.recal_decay = av.recalibration_poids, av.recalibration_oubli
         tracker.recal_window_s = av.recalibration_fenetre
+        if hasattr(tracker, "recal_mise_en_place_s"):
+            tracker.recal_mise_en_place_s = av.recalibration_mise_en_place
+            tracker.recal_mise_en_place_facteur = av.recalibration_mise_en_place_facteur
         if tracker.recal_points.maxlen != int(av.recalibration_points_max):
             tracker.recal_points = type(tracker.recal_points)(tracker.recal_points,
                                                               maxlen=int(av.recalibration_points_max))
@@ -365,6 +384,7 @@ def main():
         tracker, recharge = TrackerSouris(), None
     else:
         tracker = creer_tracker(cfg.avance, v2, fichier_calibration(cfg.avance, v2))
+        appliquer_au_tracker(tracker, cfg.avance, tracker.calibration_file)  # coupure verticale du v2
         recharge = charger_calibration(tracker, tracker.calibration_file)  # avant start : pas d'état transitoire
     tracker.start()
     rendu = creer_rendu(cfg, ecran, tracker)

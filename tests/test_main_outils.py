@@ -137,9 +137,28 @@ def test_creer_tracker_transmet_les_reglages(faux_modules, tmp_path):
     t = main.creer_tracker(av, False, tmp_path / "c.npz")
     assert t.kw == dict(cam_index=2, resolution=(1280, 720), blink_threshold=0.4, min_cutoff=0.3, beta=5.0,
                         annotate=True, recal_weight=2.0, recal_decay=0.5, recal_max_points=12,
-                        recal_window_s=0.7, calibration_file=tmp_path / "c.npz", exposure=150)
+                        recal_window_s=0.7, calibration_file=tmp_path / "c.npz", exposure=150,
+                        recal_mise_en_place_s=60.0, recal_mise_en_place_facteur=2.0,
+                        controle_calibration=True, min_cutoff_y=None)
     assert all(isinstance(v, int) for v in t.kw["resolution"])
     assert isinstance(t.kw["recal_max_points"], int)
+
+
+def test_creer_tracker_transmet_la_mise_en_place_et_la_coupure_verticale(faux_modules):
+    av = avance(recalibration_mise_en_place=30.0, recalibration_mise_en_place_facteur=3.0,
+                controle_calibration=False, filtre_stabilite_vertical=0.2)
+    v1 = main.creer_tracker(av, False)
+    assert v1.kw["min_cutoff_y"] == 0.2
+    v2 = main.creer_tracker(av, True)
+    assert "min_cutoff_y" not in v2.kw            # le v2 la reçoit par appliquer_au_tracker
+    for t in (v1, v2):
+        assert (t.kw["recal_mise_en_place_s"], t.kw["recal_mise_en_place_facteur"],
+                t.kw["controle_calibration"]) == (30.0, 3.0, False)
+
+
+def test_tracker_souris_interface_diag():
+    t = main.TrackerSouris()
+    assert t.diag is None and t.controle_calibration is None and t.echantillons_calibration() is None
 
 
 # --- réglages appliqués à chaud --------------------------------------------------------------
@@ -160,6 +179,21 @@ def test_appliquer_au_tracker(tmp_path):
     assert all((f.min_cutoff, f.beta) == (0.2, 8.0) for f in t.filters)
     assert (t.recal_weight, t.recal_decay, t.recal_window_s) == (3.0, 0.6, 1.5)
     assert t.recal_points.maxlen == 20
+
+
+def test_appliquer_au_tracker_coupure_verticale():
+    t = tracker_complet()
+    main.appliquer_au_tracker(t, avance(filtre_stabilite=0.6, filtre_stabilite_vertical=0.15))
+    assert [f.min_cutoff for f in t.filters] == [0.6, 0.15]
+    main.appliquer_au_tracker(t, avance(filtre_stabilite=0.6, filtre_stabilite_vertical=0.0))
+    assert [f.min_cutoff for f in t.filters] == [0.6, 0.6]
+
+
+def test_appliquer_au_tracker_mise_en_place():
+    t = tracker_complet()
+    t.recal_mise_en_place_s, t.recal_mise_en_place_facteur = 0.0, 1.0
+    main.appliquer_au_tracker(t, avance(recalibration_mise_en_place=20.0, recalibration_mise_en_place_facteur=4.0))
+    assert (t.recal_mise_en_place_s, t.recal_mise_en_place_facteur) == (20.0, 4.0)
 
 
 def test_appliquer_au_tracker_reduit_la_fenetre_des_clics():

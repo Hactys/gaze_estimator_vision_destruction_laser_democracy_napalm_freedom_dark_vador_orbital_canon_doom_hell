@@ -558,3 +558,22 @@ def test_surveillant_horloge_par_defaut(tmp_path):
     ecrire(f, "", 1_000_000_000)
     s = config.Surveillant(str(f), periode=0)
     assert s.verifier() is None
+
+
+def test_nouveaux_reglages_de_recalibration_et_filtre(chemin):
+    av = config.valider({}, chemin).avance
+    assert av.filtre_stabilite_vertical == 0.0
+    assert av.recalibration_mise_en_place == 60.0 and av.recalibration_mise_en_place_facteur == 2.0
+    assert av.controle_calibration is True
+    av = config.valider({"avance": {"filtre_stabilite_vertical": 0.3, "recalibration_mise_en_place": 0,
+                                    "recalibration_mise_en_place_facteur": 1, "controle_calibration": False}},
+                        chemin).avance
+    assert (av.filtre_stabilite_vertical, av.recalibration_mise_en_place) == (0.3, 0)
+    assert av.controle_calibration is False
+
+
+@pytest.mark.parametrize("cle, valeur", [("filtre_stabilite_vertical", 6), ("filtre_stabilite_vertical", -0.1),
+                                         ("recalibration_mise_en_place", -1),
+                                         ("recalibration_mise_en_place_facteur", 0.5)])
+def test_nouveaux_reglages_hors_bornes(chemin, cle, valeur):
+    assert cle in une_erreur({"avance": {cle: valeur}}, chemin)

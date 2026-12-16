@@ -61,6 +61,11 @@ DEFAUTS = {
         "recalibration_oubli": 0.8,
         "recalibration_points_max": 20,
         "recalibration_fenetre": 0.5,
+        "fixation_mediane": False,
+        "fixation_methode": "ivt",
+        "fixation_vitesse": 1500.0,
+        "fixation_dispersion": 80.0,
+        "fixation_duree_min": 0.15,
         "afficher_centres": True,
         "sauvegarder_calibration": True,
     },
@@ -105,9 +110,12 @@ BORNES = {
     "avance.recalibration_oubli": (0, 1),
     "avance.recalibration_points_max": (1, 200),
     "avance.recalibration_fenetre": (0.05, 5),
+    "avance.fixation_vitesse": (50, 20000),
+    "avance.fixation_dispersion": (5, 1000),
+    "avance.fixation_duree_min": (0.05, 2),
     "voix.vitesse": (0.25, 4),
 }
-CHOIX = {"ecran.theme": ("sombre", "clair")}
+CHOIX = {"ecran.theme": ("sombre", "clair"), "avance.fixation_methode": ("ivt", "idt")}
 
 COULEURS = {
     "rouge": "#E5484D", "vert": "#30A46C", "bleu": "#4F8EF7", "orange": "#F76B15",

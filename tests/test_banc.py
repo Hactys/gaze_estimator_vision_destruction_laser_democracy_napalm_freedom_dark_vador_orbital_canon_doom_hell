@@ -265,7 +265,7 @@ def test_rejeu_avec_recalibration(simulation):
     """Un décalage constant modéré : la recalibration au clic l'apprend (décalage final ≈ −biais)."""
     r, *_ = passer(simulation, **dict(SANS_DEFAUT, biais=(0.04, 0.05)))
     var = r["selection"]["variantes"]
-    assert set(var) == {"sans", "recentrage", "recalibration"}
+    assert set(var) == {"sans", "recentrage", "recalibration", "fixation"}
     dec = np.array(var["recalibration"]["decalage_final"])
     assert dec == pytest.approx([-0.04 * W, -0.05 * H], rel=0.35)
     assert var["recentrage"]["reussis"] >= var["sans"]["reussis"]

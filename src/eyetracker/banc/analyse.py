@@ -658,6 +658,9 @@ def analyser_tete(d, essais, w, h, fix, u):
     return out
 
 
+DEFAUT_FIXATION = dict(methode="ivt", vitesse=1500.0, dispersion=80.0, duree_min=0.15)
+
+
 def _param_grace(cls):
     """Nom du paramètre « période de grâce » du constructeur du Selecteur, s'il existe : un paramètre dont
     le nom contient « grace », sinon l'unique paramètre optionnel. None si le constructeur n'en a pas."""
@@ -674,6 +677,15 @@ def _param_grace(cls):
     return None
 
 
+def creer_fixation(params):
+    """Détecteur de fixation d'après les paramètres enregistrés dans la session (dict : actif, methode,
+    vitesse, dispersion, duree_min), ou None s'ils sont absents ou inactifs."""
+    if not params or not params.get("actif"):
+        return None
+    from ..fixation import Fixation
+    return Fixation(**{k: params[k] for k in ("methode", "vitesse", "dispersion", "duree_min") if k in params})
+
+
 def creer_selecteur(grace=None):
     """main.Selecteur, avec la période de grâce de la configuration si le Selecteur en accepte une."""
     from ..main import Selecteur
@@ -685,7 +697,7 @@ class SelectionDirecte:
     """Logique de sélection de l'application (main.py) pour un essai : regard -> zone visée (zone morte,
     perte du regard, mode safe) -> Selecteur. Sert au rejeu hors ligne ET à la passation (fin d'essai)."""
 
-    def __init__(self, disp, duree_clic, delai_perte, grace=None, safe=None):
+    def __init__(self, disp, duree_clic, delai_perte, grace=None, safe=None, fixation=None):
         from ..interface import DROITE, GAUCHE, MORTE
         from ..main import ModeSafe
         self.disp, self.duree_clic, self.delai = disp, duree_clic, delai_perte
@@ -695,6 +707,7 @@ class SelectionDirecte:
         self.zone_safe = (safe or {}).get("zone", 110)
         self.delai_safe = (safe or {}).get("delai", 0.3)
         self.dernier_valide, self.regard = None, None
+        self.fixation = creer_fixation(fixation)
 
     def amorcer(self, t, regard):
         """Dernier regard valide avant le début de l'essai (le Selecteur repart de zéro)."""
@@ -716,6 +729,9 @@ class SelectionDirecte:
             w, h = self.disp.w, self.disp.h
             gx = min(max(self.regard[0], 0.0), 1.0) * (w - 1)
             gy = min(max(self.regard[1], 0.0), 1.0) * (h - 1)
+            if self.fixation is not None:     # médiane de la fixation en cours, comme main.py
+                self.fixation.update(t, gx, gy)
+                gx, gy = self.fixation.position or (gx, gy)
             cible = self.disp.zone_at(gx, gy)
             if cible != self.morte:
                 duree = self.duree_clic
@@ -743,18 +759,22 @@ VARIANTES = {
     "sans": "tel qu'enregistré (sans correction)",
     "recentrage": "après un recentrage (Espace) au début",
     "recalibration": "avec recalibration au clic",
+    "fixation": "avec la position médiane de la fixation",
 }
 
 
-def _rejouer(d, essais, w, h, session, disp, variante, decalage0=None):
+def _rejouer(d, essais, w, h, session, disp, variante, decalage0=None, fixation=None):
     """Rejoue tous les essais dans l'ordre avec une variante de correction du regard :
     sans : regard enregistré ; recentrage : décalage constant decalage0 ;
     recalibration : décalage mis à jour à chaque clic sur une case (approximation de la recalibration
     au clic de l'application : on corrige la part `part_centre` de l'écart entre le regard au moment du
-    clic et le centre de la case, sauf si ce regard est loin du centre de la case)."""
+    clic et le centre de la case, sauf si ce regard est loin du centre de la case).
+    `fixation` : paramètres du détecteur de fixation (voir creer_fixation) ; par défaut ceux de la session."""
     from ..interface import DROITE, GAUCHE
     duree_clic, delai = session["duree_clic"], session["delai_perte_regard"]
     grace, safe = params_selection(session)
+    if fixation is None:
+        fixation = session.get("fixation")
     recal = session.get("recalibration") or {}
     part = recal.get("recalibration_part_centre", REJEU_PART_CENTRE)
     fenetre = recal.get("recalibration_fenetre", 0.5)
@@ -764,7 +784,7 @@ def _rejouer(d, essais, w, h, session, disp, variante, decalage0=None):
     for e in essais:
         m = d.masque("selection", e.index)
         idx = np.nonzero(m)[0]
-        sel = SelectionDirecte(disp, duree_clic, delai, grace, safe)
+        sel = SelectionDirecte(disp, duree_clic, delai, grace, safe, fixation)
         avant = np.nonzero((d.t < e.debut) & d.valide)[0]
         if len(avant):
             sel.amorcer(d.t[avant[-1]], d.g[avant[-1]] / ech + decalage)
@@ -838,6 +858,10 @@ def analyser_selection(d, essais, w, h, session, fix=None):
         dec = -np.array(premier["biais"]) / np.array([w, h])
         rec = _rejouer(d, essais, w, h, session, disp, "recentrage", dec)
         variantes["recentrage"] = _resume_selection(rec, duree_clic)
+    # position médiane de la fixation à la place du regard filtré (réglages de la session, sinon défauts)
+    params_fix = {**DEFAUT_FIXATION, **(session.get("fixation") or {}), "actif": True}
+    fx = _rejouer(d, essais, w, h, session, disp, "sans", fixation=params_fix)
+    variantes["fixation"] = _resume_selection(fx, duree_clic)
     rec = _rejouer(d, essais, w, h, session, disp, "recalibration")
     variantes["recalibration"] = _resume_selection(rec, duree_clic)
     variantes["recalibration"]["decalage_final"] = rec[-1]["decalage"] if rec else [0.0, 0.0]

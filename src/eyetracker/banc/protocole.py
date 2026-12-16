@@ -332,15 +332,16 @@ class Unites:
 
 def nouvelle_session(phases, w, h, params_disp, duree_clic, delai_perte_regard, tracker, largeur_cm=None,
                      source_largeur=None, distance_cm=None, filtres=None, date=None, graine=None, selection=None,
-                     safe=None, recalibration=None, etapes=None):
+                     safe=None, recalibration=None, etapes=None, fixation=None):
     """Description d'une passation (enregistrée dans session.json, relue par l'analyse).
     selection : paramètres du Selecteur (ex. période de grâce) ; safe : mode safe (actif, zone, délai) ;
     recalibration : paramètres de la recalibration au clic (pour le rejeu hors ligne) ;
+    fixation : réglages de la position médiane de la fixation (actif, methode, vitesse, dispersion, duree_min) ;
     etapes : sous-ensemble des étapes passées (option --etapes), None pour le protocole complet."""
     return dict(version=2, tracker=tracker, date=date, graine=graine, etapes=etapes,
                 ecran=dict(w=w, h=h, largeur_cm=largeur_cm, source_largeur=source_largeur),
                 distance_cm=distance_cm, disposition=params_disp, duree_clic=duree_clic,
                 delai_perte_regard=delai_perte_regard, filtres=filtres or {}, selection=selection or {},
-                safe=safe, recalibration=recalibration or {}, calibration=None, interrompu=False,
+                safe=safe, fixation=fixation, recalibration=recalibration or {}, calibration=None, interrompu=False,
                 phases=[dict(nom=p.nom, titre=p.titre, consigne=p.consigne, essais=[e.vers_dict() for e in p.essais])
                         for p in phases])

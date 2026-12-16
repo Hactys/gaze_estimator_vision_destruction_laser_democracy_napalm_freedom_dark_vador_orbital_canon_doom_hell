@@ -863,12 +863,17 @@ def analyser_signal(d, phases):
         out["_intervalles"] = dt
     # séquences de pertes (durée des « trous »)
     trous, debut = [], None
-    for t, v in zip(d.t, d.valide):
+    precedent = phase_trou = None
+    for t, v, ph in zip(d.t, d.valide, d.phase):
+        if debut is not None and ph != phase_trou:   # la pause entre deux phases n'est pas enregistrée
+            trous.append(precedent - debut)
+            debut = None
         if not v and debut is None:
-            debut = t
+            debut, phase_trou = t, ph
         elif v and debut is not None:
             trous.append(t - debut)
             debut = None
+        precedent = t
     out["nb_trous"] = len(trous)
     out["trou_max"] = float(max(trous)) if trous else 0.0
 

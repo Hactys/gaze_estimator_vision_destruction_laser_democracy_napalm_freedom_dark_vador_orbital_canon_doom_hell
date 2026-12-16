@@ -33,7 +33,7 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | [5](#5) | [x] fermé | haute | actions | `parler` plante si `voix.piper` est vide |
 | [6](#6) | [x] fermé | moyenne | éditeur | Un petit nombre décimal enregistré par l'éditeur rend le fichier invalide |
 | [7](#7) | [x] fermé | moyenne | actions | Le port d'une adresse HTTP n'est pas vérifié |
-| [8](#8) | [ ] ouvert | moyenne | banc | Une perte du regard en fin de phase compte la pause qui suit |
+| [8](#8) | [x] fermé | moyenne | banc | Une perte du regard en fin de phase compte la pause qui suit |
 | [9](#9) | [ ] ouvert | moyenne | banc | Le rapport affiche « IC95 nan–nan » avec moins de 3 fixations |
 | [10](#10) | [ ] ouvert | moyenne | actions | `can_envoyer 123 1 2` envoie un seul octet 0x12 |
 | [11](#11) | [ ] ouvert | moyenne | config | Les réglages entiers acceptent un nombre décimal |
@@ -204,7 +204,7 @@ La vérification au chargement regarde le nom d'hôte mais jamais `urlsplit(...)
 
 ## <a id="8"></a>#8 — Banc : une perte du regard en fin de phase compte la pause qui suit
 
-**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `résultat faux`
+**État** : fermé · **Priorité** : moyenne · **Étiquettes** : `résultat faux`
 **Où** : [banc/analyse.py:865](../src/eyetracker/banc/analyse.py#L865) (`analyser_signal`)
 
 Le calcul des « trous » ne regarde pas la phase. Un trou commencé à la fin d'une phase ne se

@@ -61,6 +61,9 @@ eyetracker-banc --analyser resultats_banc/<passation>  # refaire l'analyse / le 
 eyetracker-banc --simulation          # démonstration sans caméra (tracker simulé aux défauts connus)
 eyetracker-banc --graine 12345        # rejouer un ordre de cibles donné (défaut : tiré au hasard)
 eyetracker-banc --etapes fixation,tete   # ne passer que certaines étapes (fixation, poursuite, selection, tete)
+eyetracker-banc --recal-direct         # sélection : vraie recalibration au clic du tracker (add_calibration_point)
+eyetracker-banc --simulation --derive-y 600   # tracker simulé qui dérive de 600 px/min vers le haut
+eyetracker-banc --analyser resultats_banc/<passation> --disposition grille=2x2,zone_morte=30x20   # rejouer les clics
 ```
 
 Moins de 3 minutes calibration comprise (≈ 110 s de mesures) : 15 fixations (exactitude, stabilité,

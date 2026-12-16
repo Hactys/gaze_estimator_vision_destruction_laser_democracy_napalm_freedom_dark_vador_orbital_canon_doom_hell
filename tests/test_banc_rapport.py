@@ -169,3 +169,22 @@ def test_comparer_passation_complete_et_partielle(complete, tmp_path):
     cellules = re.findall(r"<td[^>]*>(.*?)</td>", clics)
     assert "/20" in cellules[1] and cellules[2] == "—"           # pas de phase de sélection : « — »
     assert texte.count("<th>") == 3
+
+
+# --- diagnostics et disposition dans le rapport ------------------------------------------------------------
+def test_rapport_correlations_et_disposition(tmp_path):
+    from test_banc_analyse import passation as passation_synthetique
+    from test_banc_analyse import passation_derivante
+    session, lignes = passation_derivante()
+    rapport.generer(tmp_path, session, lignes, figures=False)
+    texte = sans_images((tmp_path / "rapport.html").read_text())
+    assert "Que suit le biais vertical" in texte and "ouverture des yeux (ap)" in texte
+    session, lignes = passation_synthetique(actives=("fixation", "selection"))
+    dossier = tmp_path / "autre"
+    dossier.mkdir()
+    rapport.generer(dossier, session, lignes, figures=False, disposition="grille=1x2,zone_morte=30x20")
+    texte = sans_images((dossier / "rapport.html").read_text())
+    assert "Que suit le biais vertical" not in texte          # pas de diagnostics enregistrés
+    assert "autre disposition : grille 1x2" in texte
+    res = json.loads((dossier / "resultats.json").read_text())
+    assert res["selection"]["variantes"]["disposition"]["parametres"]["grille"] == [1, 2]

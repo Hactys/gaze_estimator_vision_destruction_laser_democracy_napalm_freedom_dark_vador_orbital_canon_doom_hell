@@ -848,3 +848,99 @@ def test_passation_complete_sans_limite_partielle():
     session, lignes = _session_partielle(None)
     r, _ = analyse.analyser(session, lignes)
     assert not any("partielle" in li for li in r["synthese"]["limites"])
+
+
+# --- diagnostics (ap, fl, lum) et corrélations du biais vertical ----------------------------------------
+def passation_derivante():
+    """Fixations dont le biais vertical croît avec le temps ; ap baisse, fl monte, lum est constante."""
+    def regard(t, ph, e):
+        p = np.array(e.position(t)) + np.array([0.0, -0.002 * e.index])
+        return True, p, p, TETE
+    phases = protocole.construire(W, H, DISP, 2.0, graine=1)
+    lignes, t = [], 10.0
+    for e in phases[0].essais:
+        e.debut = t
+        while t < e.debut + e.duree:
+            _, g, r, tete = regard(t, phases[0], e)
+            diag = dict(ap=0.4 - 0.01 * e.index, fl=0.5 + 0.02 * e.index, bv=0.0, lum=100.0 + (e.index % 2))
+            lignes.append(sim.ligne(t, "fixation", e.index, True, g, r, tete, t_capture=t - 0.05, t_sortie=t,
+                                    t_affiche=t + 0.01, diag=diag))
+            t += 1 / FPS
+        e.fin = t + 2.0
+        t = e.fin
+    return protocole.nouvelle_session(phases, W, H, DISP, 2.0, 0.5, "synthétique", graine=1), lignes
+
+
+def test_correlations_biais_y_avec_diagnostics():
+    r, _ = analyse.analyser(*passation_derivante())
+    cor = r["fixation"]["correlations_biais_y"]
+    assert set(cor) == {"temps", "ap", "fl", "lum"}
+    assert cor["temps"]["r"] == pytest.approx(-1.0, abs=1e-3)          # biais y de plus en plus négatif
+    assert cor["ap"]["r"] == pytest.approx(1.0, abs=1e-3) and cor["fl"]["r"] == pytest.approx(-1.0, abs=1e-3)
+    assert abs(cor["lum"]["r"]) < 0.5 and cor["ap"]["n"] == r["fixation"]["n_exploitables"]
+    fix = next(f for f in r["fixation"]["essais"] if f["index"] == 3)
+    assert fix["ap"] == pytest.approx(0.37) and fix["fl"] == pytest.approx(0.56)
+
+
+def test_correlations_absentes_sans_diagnostics():
+    r, _ = analyse.analyser(*passation())
+    assert "correlations_biais_y" not in r["fixation"]
+    assert all("ap" not in f for f in r["fixation"]["essais"])
+
+
+def test_csv_diagnostics_aller_retour_et_anciens_csv(tmp_path):
+    session, lignes = passation_derivante()
+    analyse.enregistrer(tmp_path / "neuf", session, lignes[:20])
+    texte = (tmp_path / "neuf" / "mesures.csv").read_text().splitlines()
+    assert texte[0].endswith("ap,fl,bv,lum,theta,phi,paupiere_g,paupiere_d")
+    assert texte[1].endswith(",,,,") or ",,," in texte[1]             # theta, phi, paupières vides
+    _, relues = analyse.charger(tmp_path / "neuf")
+    assert relues[0]["ap"] == pytest.approx(0.4) and math.isnan(relues[0]["theta"])
+    # ancien fichier sans ces colonnes : relu et ré-analysé
+    ancien = tmp_path / "ancien"
+    session2, lignes2 = passation()
+    analyse.enregistrer(ancien, session2, lignes2)
+    en_tete = (ancien / "mesures.csv").read_text().splitlines()
+    colonnes = en_tete[0].split(",")[:14]
+    with open(ancien / "mesures.csv", "w") as f:
+        f.write(",".join(colonnes) + "\n")
+        f.writelines(",".join(li.split(",")[:14]) + "\n" for li in en_tete[1:])
+    s, l = analyse.charger(ancien)
+    r, _ = analyse.analyser(s, l)
+    assert r["fixation"]["n_exploitables"] == 15 and "correlations_biais_y" not in r["fixation"]
+
+
+# --- rejeu avec une autre disposition (--disposition) -------------------------------------------------------
+def test_lire_disposition():
+    assert analyse.lire_disposition("grille=2x2,zone_morte=30x20") == {"grille": [2, 2], "zone_morte": (30.0, 20.0)}
+    assert analyse.lire_disposition("Grille=1x3, bandes=10") == {"grille": [1, 3], "bandes": 10.0}
+    for mauvais in ("", "grille", "grille=2", "grille=0x2", "zone_morte=30x120", "couleur=bleu", "bandes=60"):
+        with pytest.raises(ValueError):
+            analyse.lire_disposition(mauvais)
+
+
+def test_disposition_variante_ne_modifie_pas_la_session():
+    session, _ = passation(actives=())
+    v = analyse.disposition_variante(session["disposition"], {"grille": [1, 2], "zone_morte": (10.0, 5.0)})
+    assert v["grille"] == [1, 2] and v["zone_morte"]["largeur"] == 10.0 and v["zone_morte"]["hauteur"] == 5.0
+    assert session["disposition"]["grille"] == [2, 2] and session["disposition"]["zone_morte"]["largeur"] == 30
+
+
+def test_rejeu_autre_disposition_regard_parfait():
+    session, lignes = passation(actives=("fixation", "selection"))
+    r, _ = analyse.analyser(session, lignes, disposition="grille=2x2,zone_morte=30x20")
+    v = r["selection"]["variantes"]["disposition"]
+    assert v["parametres"]["zone_morte"]["hauteur"] == 20.0 and "zone morte 30x20" in v["libelle"]
+    assert v["ignores"] == 0 and v["n"] == 20 and v["reussis"] == 20 and v["erreurs"] == 0
+    r2, _ = analyse.analyser(session, lignes, disposition="grille=1x2")      # cibles : centres des cases 2x2
+    v2 = r2["selection"]["variantes"]["disposition"]
+    assert v2["ignores"] + v2["n"] + v2["indetermines"] == 20
+    assert v2["erreurs"] == 0
+    assert "disposition" not in analyse.analyser(session, lignes)[0]["selection"]["variantes"]
+
+
+def test_rejeu_autre_disposition_zone_morte_plus_grande_ignore_des_essais():
+    session, lignes = passation(actives=("fixation", "selection"))
+    r, _ = analyse.analyser(session, lignes, disposition={"zone_morte": (100.0, 100.0)})
+    v = r["selection"]["variantes"]["disposition"]
+    assert v["ignores"] > 0 and v["n"] + v["indetermines"] < 20 and v["erreurs"] == 0

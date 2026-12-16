@@ -148,3 +148,32 @@ def test_coupure_reglable():
 
 def test_texte_erreur_sans_distance_reste_en_pixels():
     assert texte_erreur((0.01, 0.02), (1000, 500), largeur_cm=30.0) == "x 10 px y 10 px"
+
+
+# --- coupure séparée pour l'axe vertical (A5) ------------------------------------------------------
+def test_filtre_vertical_coupure_separee():
+    s = SortieRegard(min_cutoff=0.6, min_cutoff_y=0.2)
+    assert (s.filters[0].min_cutoff, s.filters[1].min_cutoff) == (0.6, 0.2)
+
+
+@pytest.mark.parametrize("y", [None, 0, 0.0])
+def test_filtre_vertical_inchange_sans_reglage(y):
+    s = SortieRegard(min_cutoff=0.6, min_cutoff_y=y)
+    assert s.filters[0].min_cutoff == s.filters[1].min_cutoff == 0.6
+
+
+def test_filtre_vertical_lisse_plus_le_bruit_en_y():
+    rng = np.random.default_rng(0)
+    bruit = rng.normal(0, 0.01, (200, 2))
+
+    def ecart_y(**kw):
+        s, sorties = SortieRegard(min_cutoff=0.6, beta=0.0, **kw), []
+        for i, b in enumerate(bruit):
+            r = s.update(i * 0.033, 0.5 + b)
+            if r is not None:
+                sorties.append(r[2])
+        sortie = np.array(sorties)
+        return sortie[:, 0].std(), sortie[:, 1].std()
+    x0, y0 = ecart_y()
+    x1, y1 = ecart_y(min_cutoff_y=0.1)
+    assert x1 == pytest.approx(x0) and y1 < 0.7 * y0

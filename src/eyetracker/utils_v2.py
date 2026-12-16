@@ -52,7 +52,7 @@ import numpy as np
 from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_HEIGHT, CAM_WIDTH, CAL_COLLECT_S,
                    CAL_COLS, CAL_MARGIN, CAL_MIN_POINTS, CAL_MIN_SAMPLES, CAL_ROWS, CAL_SETTLE_S,
                    EYE_A, EYE_B, ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF,
-                   ErreurCalibration, Qualite, SortieRegard, creer_detecteur, debut_clignement, diagnostic,
+                   ErreurCalibration, Qualite, SortieRegard, TamponClignement, creer_detecteur, debut_clignement, diagnostic,
                    draw_camera_overlay, ecrire_calibration, ensure_model, extract_features, fallback_gaze,
                    scores_paupieres,
                    instabilite, lire_calibration, luminosite, message_fin_calibration, ouvrir_camera, resolution_obtenue,
@@ -76,6 +76,25 @@ HEAD_GROUP_WEIGHT = 3.0  # poids d'une cible « tête en mouvement » relativeme
 CAL_FIX_MAX_SD = 1.5     # degrés (yaw ou pitch) : au-delà, la tête a bougé pendant les cibles fixes
 CAL_HEAD_MIN_SD_DEG = 2.0  # degrés : mouvement minimal en yaw et en pitch pendant la phase « tête »
 CAL_HEAD_MIN_SD_CM = 0.5   # cm : variation de distance minimale pendant la phase « tête »
+
+# Guidage de la phase « tête en mouvement » : la consigne change toutes les CAL_HEAD_CONSIGNE_S secondes.
+CAL_HEAD_CONSIGNE_S = 1.5
+CAL_HEAD_CONSIGNES = ("tourne la tête à gauche et à droite", "lève et baisse la tête", "avance et recule la tête")
+
+# Contrôle de dérive en fin de calibration : pause (l'utilisateur se détend), puis cibles de contrôle
+# prédites avec le modèle ajusté, sans servir à l'ajustement.
+CTRL_PAUSE_S = 10.0
+CTRL_TARGETS = [(0.5, 0.5), (0.25, 0.8), (0.75, 0.8)]
+CTRL_SETTLE_S = 0.8
+CTRL_COLLECT_S = 1.5
+CTRL_MIN_SAMPLES = 10
+CTRL_SEUIL_DEG = 1.5      # biais moyen maximal (degrés), si la taille physique de l'écran est connue
+CTRL_SEUIL_HAUTEUR = 0.07  # sinon : fraction de la hauteur de la fenêtre
+
+# Entrée « bv » du modèle : indice dans le vecteur de features (3 = blendshapes bas - haut ; 2 = fl,
+# qui dépend des paupières, était lu par erreur jusqu'ici). Écrit dans le fichier de calibration : un
+# fichier sans cette clé date de l'ancienne entrée et est refusé.
+BV_INDEX = 3
 
 # Recalibration continue (points ajoutés après la calibration, voir add_calibration_point)
 RECAL_WEIGHT = 1.0       # poids du point le plus récent (face à l'a priori qui ancre sur la calibration)
@@ -104,6 +123,9 @@ RIGID_IDX = sorted({
 })
 _RI = {lm: i for i, lm in enumerate(RIGID_IDX)}
 IRIS_A, IRIS_B = EYE_A["iris"], EYE_B["iris"]
+# Landmarks gardés dans les échantillons de calibration exportés : points rigides + yeux et iris
+LANDMARKS_UTILES = sorted(set(RIGID_IDX) | {i for e in (EYE_A, EYE_B) for k in ("outer", "inner", "top", "bottom", "iris")
+                                            for i in [e[k]]} | set(EYE_A["contour"]) | set(EYE_B["contour"]))
 
 
 # --- Géométrie de base ----------------------------------------------------------------------------
@@ -443,7 +465,12 @@ class Calibration3D:
             self.plisse = {int(i) for i in plisser if 0 <= int(i) < n_fix}
         self.idx, self.t0, self.retries, self.skipped = 0, None, 0, 0
         self.cur = []
-        self.samples = []  # (landmarks, bv, cible, groupe, type, ap)
+        self.samples = []  # (landmarks, bv, cible, groupe, type)
+        self.aps = []      # ouverture des yeux de chaque échantillon (même ordre), NaN si inconnue
+        self.echantillons = None   # remplis par fit : voir echantillons_calibration du tracker
+        self.t_head0 = None        # début de la phase « tête en mouvement » (pour alterner la consigne)
+        self.head_prov = None      # modèle de tête provisoire (phase 1) pour suivre l'amplitude en phase 2
+        self.poses = []            # (yaw, pitch, distance) des images de la cible « tête » en cours
 
     @property
     def done(self):
@@ -468,32 +495,80 @@ class Calibration3D:
     def phase_time(self, now):
         return 0.0 if self.t0 is None else now - self.t0
 
-    def update(self, now, sample):
-        """sample = (landmarks (N, 3), bv, ap) si exploitable (ap facultatif : 0), sinon None."""
+    def update(self, now, sample, cam=None):
+        """sample = (landmarks (N, 3), bv[, ap]) (ap : ouverture des yeux, covariable de φ) si exploitable, sinon None. `cam` (facultatif) permet
+        de suivre l'amplitude du mouvement de la tête pendant la phase 2 (voir jauges)."""
         if self.t0 is None:
             self.t0 = now
-            self._announce()
+            self._announce(now)
         settle, collect = self.durations()
         t = now - self.t0
+        if sample is not None and self.kind == "head" and cam is not None:
+            self._suivre_tete(sample[0], cam)
         if settle <= t < settle + collect:
             if sample is not None:
                 self.cur.append(sample)
         elif t >= settle + collect:
             self._finish_point(now)
 
-    def _announce(self):
+    def _announce(self, now=None):
         if self.plisser_actuel:
             print("Calibration : plisse légèrement les yeux sur cette cible.")
         if self.kind == "head" and (self.idx == 0 or self.steps[self.idx - 1][1] != "head"):
+            self.t_head0 = now
             print("Calibration : garde les yeux sur le point et bouge doucement la tête "
                   "(gauche-droite, haut-bas, avant-arrière).")
+
+    # --- guidage de la phase « tête en mouvement » ---
+    def _suivre_tete(self, lmk, cam):
+        """Pose de la tête de cette image, avec un modèle provisoire construit sur les cibles fixes
+        (le vrai modèle n'existe qu'à la fin). Sert seulement à afficher l'amplitude atteinte."""
+        if self.head_prov is None:
+            fixes = [s[0] for s in self.samples if s[4] == "fix"]
+            if len(fixes) < 20:
+                self.head_prov = False
+                return
+            try:
+                self.head_prov = HeadModel.build(fixes, cam)
+            except (np.linalg.LinAlgError, ValueError, ZeroDivisionError):
+                self.head_prov = False
+        if self.head_prov is False:
+            return
+        try:
+            o = self.head_prov.observe(lmk)
+        except (np.linalg.LinAlgError, ValueError, ZeroDivisionError):
+            o = None
+        if o is not None:
+            self.poses.append((*euler_deg(o["R"])[:2], float(o["O"][2])))
+
+    def amplitude(self):
+        """Écarts-types (yaw °, pitch °, distance cm) de la tête sur la cible « tête » en cours, ou None
+        (même mesure que defauts_mouvement, mais en direct)."""
+        if self.kind != "head" or len(self.poses) < 4:
+            return None
+        return tuple(float(v) for v in np.std(self.poses, axis=0))
+
+    def jauges(self):
+        """[(nom, amplitude atteinte, seuil, unité)] pour yaw, pitch et distance, ou None hors phase 2."""
+        if self.kind != "head":
+            return None
+        amp = self.amplitude() or (0.0, 0.0, 0.0)
+        return [("gauche-droite", amp[0], CAL_HEAD_MIN_SD_DEG, "°"), ("haut-bas", amp[1], CAL_HEAD_MIN_SD_DEG, "°"),
+                ("avant-arrière", amp[2], CAL_HEAD_MIN_SD_CM, "cm")]
+
+    def consigne_tete(self, now):
+        """Consigne de mouvement qui alterne toutes les CAL_HEAD_CONSIGNE_S secondes."""
+        t = 0.0 if self.t_head0 is None else max(now - self.t_head0, 0.0)
+        return CAL_HEAD_CONSIGNES[int(t / CAL_HEAD_CONSIGNE_S) % len(CAL_HEAD_CONSIGNES)]
 
     def _finish_point(self, now):
         cur, self.cur = self.cur, []
         need = CAL_HEAD_MIN_SAMPLES if self.kind == "head" else CAL_MIN_SAMPLES
+        self.poses = []
         if len(cur) >= need:
             for lmk, bv, *reste in cur:
-                self.samples.append((lmk, bv, self.target, self.idx, self.kind, reste[0] if reste else 0.0))
+                self.samples.append((lmk, bv, self.target, self.idx, self.kind))
+                self.aps.append(reste[0] if reste else float("nan"))
             self.idx += 1
             self.retries = 0
         elif self.retries < 2:
@@ -504,7 +579,28 @@ class Calibration3D:
             self.retries = 0
         self.t0 = now
         if not self.done:
-            self._announce()
+            self._announce(now)
+
+    def _exporter(self, smp, keep, obs, cam):
+        """Échantillons de calibration pour np.savez_compressed : landmarks utiles (points rigides, yeux
+        et iris), la `bv` réellement utilisée par le modèle, cible, groupe, type, et par échantillon
+        yaw, pitch, distance (pose mesurée avec le modèle de tête final) et ouverture des yeux `ap`.
+        Permet de réajuster le modèle hors ligne."""
+        indices = np.array(LANDMARKS_UTILES)
+        aps = [self.aps[i] if i < len(self.aps) else float("nan") for i in keep]
+        poses = np.array([(*euler_deg(r)[:2], o[2]) for r, o in zip(obs["R"], obs["O"])]).reshape(-1, 3)
+        return {
+            "indices": indices,
+            "landmarks": np.array([s[0][indices] for s in smp], dtype=np.float32),
+            "bv": np.array([s[1] for s in smp], dtype=float),
+            "cible": np.array([s[2] for s in smp], dtype=float).reshape(-1, 2),
+            "groupe": np.array([s[3] for s in smp], dtype=int),
+            "type": np.array([s[4] for s in smp], dtype="U4"),
+            "yaw": poses[:, 0], "pitch": poses[:, 1], "dist": poses[:, 2],
+            "ap": np.array(aps, dtype=float),
+            "taille_image": np.array([cam.w, cam.h], dtype=int),
+            "f_ratio": np.array(cam.f / cam.w),
+        }
 
     def fit(self, cam):
         """(HeadModel, GeoGazeModel, erreur train, erreur LOPO, erreur tête en mouvement, mouvement) ou None.
@@ -523,7 +619,12 @@ class Calibration3D:
                 obs_list.append(o)
                 keep.append(i)
         smp = [self.samples[i] for i in keep]
-        obs = stack_obs(obs_list, [s[1] for s in smp], [s[5] for s in smp])
+        aps = np.array([self.aps[i] if i < len(self.aps) else np.nan for i in keep], dtype=float)
+        if np.isnan(aps).all():
+            aps[:] = 0.0
+        aps[np.isnan(aps)] = np.nanmean(aps)   # ouverture inconnue : la moyenne (terme d'ouverture nul)
+        obs = stack_obs(obs_list, [s[1] for s in smp], aps)
+        self.echantillons = self._exporter(smp, keep, obs, cam)
         targets = np.array([s[2] for s in smp], dtype=float)
         groups = np.array([s[3] for s in smp])
         kinds = np.array([s[4] for s in smp])
@@ -568,6 +669,71 @@ class Calibration3D:
         return head, model, train, cv, head_err, bouge
 
 
+# --- Contrôle de dérive ---------------------------------------------------------------------------
+class ControleDerive:
+    """Fin de calibration : pause de CTRL_PAUSE_S (l'utilisateur se détend), puis cibles de contrôle.
+
+    Les cibles ne servent pas à l'ajustement : on prédit avec le modèle déjà ajusté, et le biais moyen
+    (prédiction - cible) dit si le regard s'est décalé depuis la calibration (paupières qui se
+    relâchent, posture...), ce que la validation croisée ne voit pas."""
+
+    def __init__(self, cibles=None):
+        self.cibles = list(CTRL_TARGETS if cibles is None else cibles)
+        self.idx = -1          # -1 : pause
+        self.t0, self.retries = None, 0
+        self.cur = []          # (observation, bv) de la cible en cours
+        self.resultats = []    # (cible, [(observation, bv)])
+
+    @property
+    def pause(self):
+        return self.idx < 0
+
+    @property
+    def done(self):
+        return self.idx >= len(self.cibles)
+
+    @property
+    def target(self):
+        return None if self.pause else self.cibles[min(self.idx, len(self.cibles) - 1)]
+
+    def phase_time(self, now):
+        return 0.0 if self.t0 is None else now - self.t0
+
+    def update(self, now, sample):
+        """sample = (observation de HeadModel.observe, bv) si exploitable, sinon None."""
+        if self.t0 is None:
+            self.t0 = now
+        t = now - self.t0
+        if self.pause:
+            if t >= CTRL_PAUSE_S:
+                self.idx, self.t0 = 0, now
+            return
+        if CTRL_SETTLE_S <= t < CTRL_SETTLE_S + CTRL_COLLECT_S:
+            if sample is not None:
+                self.cur.append(sample)
+        elif t >= CTRL_SETTLE_S + CTRL_COLLECT_S:
+            cur, self.cur = self.cur, []
+            if len(cur) >= CTRL_MIN_SAMPLES:
+                self.resultats.append((self.target, cur))
+                self.idx += 1
+                self.retries = 0
+            elif self.retries < 2:
+                self.retries += 1
+            else:                       # cible ratée trois fois : ignorée
+                self.idx += 1
+                self.retries = 0
+            self.t0 = now
+
+    def biais(self, model):
+        """Biais moyen (x, y) en fraction de la fenêtre : moyenne, sur les cibles mesurées, de
+        (prédiction moyenne - cible). None si aucune cible n'a pu être mesurée."""
+        ecarts = []
+        for cible, mesures in self.resultats:
+            pred = model.predict(stack_obs([o for o, _ in mesures], [bv for _, bv in mesures]))
+            ecarts.append(pred.mean(axis=0) - np.asarray(cible, dtype=float))
+        return np.mean(ecarts, axis=0) if ecarts else None
+
+
 # --- Tracker --------------------------------------------------------------------------------------
 class GazeTracker:
     """Webcam + MediaPipe + modèle géométrique 3D. Même interface que utils.GazeTracker.
@@ -582,7 +748,8 @@ class GazeTracker:
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False, head_phase=True,
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
                  recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0,
-                 plisser=CAL_PLISSER, iris_ellipse=False):
+                 plisser=CAL_PLISSER, iris_ellipse=False,
+                 recal_mise_en_place_s=0.0, recal_mise_en_place_facteur=1.0, controle_calibration=True):
         ensure_model()
         self.cap = ouvrir_camera(cam_index, resolution, exposure)
         self.landmarker = creer_detecteur()
@@ -597,6 +764,7 @@ class GazeTracker:
         self.plisser = int(plisser)    # cibles de calibration où l'on plisse les yeux (0 = aucune)
         self.iris_ellipse = bool(iris_ellipse)   # centre d'iris au sous-pixel (réglable à chaud)
         self.iris_details = None                 # dernier détail de l'ajustement (diagnostic)
+        self.controle_calibration_actif = bool(controle_calibration)  # pause + cibles de contrôle (A3)
         self.sortie = SortieRegard(min_cutoff, beta, ONE_EURO_D_CUTOFF)  # tampon d'une image, rejets, One Euro
         self.filters = self.sortie.filters   # réglables à chaud (main.appliquer_au_tracker)
         self.raw_hist = deque(maxlen=20)
@@ -605,10 +773,17 @@ class GazeTracker:
         self.cam = None
         self.head, self.model, self.cal = None, None, None
         self.head_pose = None
+        self.diag = None         # mesures de la dernière image (dict remplacé d'un bloc), voir step
+        self.ctrl = None         # contrôle de dérive en cours (ControleDerive) ou None
+        self.controle_calibration = None   # résultat du dernier contrôle (dict JSON) ou None
+        self._echantillons = None          # échantillons de la dernière calibration (np.savez_compressed)
+        self._fin_calibration = None       # instant de fin de la calibration ou de son chargement
         self.qualite, self._qualite = None, Qualite()
         self.status = "NON CALIBRE - appuie sur C"
         self.blink_until, self.last_ts, self.fps, self.last_frame = 0.0, -1, 0.0, None
         self._blink_prec = None
+        self._clign_prec = False # l'image précédente était un clignement : l'image courante est jetée
+        self._tampon_cal = TamponClignement()   # calibration et contrôle : jette l'image qui précède un clignement
         self.paupieres = None    # (gauche, droite) : fermeture de chaque paupière, voir scores_paupieres
         self.last_valid = None
         self.t_capture = None
@@ -624,6 +799,9 @@ class GazeTracker:
         # recalibration continue (points ajoutés après la calibration, ex. à chaque clic)
         self.recal_weight, self.recal_decay = recal_weight, recal_decay
         self.recal_window_s = recal_window_s
+        # mise en place : un point ajouté peu après la calibration pèse plus (ou moins) que les autres
+        self.recal_mise_en_place_s = recal_mise_en_place_s
+        self.recal_mise_en_place_facteur = recal_mise_en_place_facteur
         self.base_model = None                             # modèle issu de la calibration (C)
         self.recal_delta = np.zeros(len(RECAL_PARAMS))     # correction apprise sur les points ajoutés
         self.recal_points = deque(maxlen=max(1, int(recal_max_points)))  # (mesures, cible brute, poids)
@@ -657,7 +835,7 @@ class GazeTracker:
     # --- état ---
     @property
     def calibrating(self):
-        return self.cal is not None
+        return self.cal is not None or self.ctrl is not None
 
     @property
     def calibrated(self):
@@ -669,14 +847,22 @@ class GazeTracker:
 
     @property
     def calibration_hint(self):
-        cal = self.cal
+        cal, ctrl = self.cal, self.ctrl
+        if ctrl is not None:
+            return "Détends-toi et regarde l'écran normalement" if ctrl.pause else None
         if cal is None:
             return None
         if cal.kind == "head":
-            return "Garde les yeux sur le point et bouge doucement la tête"
+            return "Garde les yeux sur le point et " + cal.consigne_tete(time.monotonic())
         if cal.plisser_actuel:
             return "Fixe le point, tête immobile, et plisse légèrement les yeux"
         return "Fixe le point, tête immobile"
+
+    def echantillons_calibration(self):
+        """Échantillons de la dernière calibration de la session (dict de tableaux pour
+        np.savez_compressed : landmarks utiles, bv, cible, groupe, type, yaw, pitch, dist, ap...), ou
+        None si aucune calibration n'a été faite. Permet de réajuster le modèle hors ligne."""
+        return self._echantillons
 
     # --- boucle ---
     def step(self):
@@ -729,6 +915,11 @@ class GazeTracker:
                 if obs is not None:
                     obs["ap"] = float(feats[4])   # ouverture des yeux, covariable de φ
         self.head_pose = None
+        # mesures de l'image pour le diagnostic (banc) : dict remplacé d'un bloc, jamais modifié
+        self.diag = None if feats is None else {
+            "ap": float(feats[4]), "fl": float(feats[2]), "bv": float(feats[3]), "lum": float(lum),
+            "theta": None if obs is None else float(obs["ang"][0]),
+            "phi": None if obs is None else float(obs["ang"][1])}
         if obs is not None:
             yaw, pitch, roll = euler_deg(obs["R"])
             self.head_pose = (yaw, pitch, roll, float(obs["O"][2]))
@@ -745,7 +936,7 @@ class GazeTracker:
                     th, ph = np.degrees(obs["ang"])
                     lines.append(f"oeil/tete theta {th:+.1f} phi {ph:+.1f}")
                 else:
-                    lines.append(f"fx {feats[0]:+.3f} fy {feats[1]:+.3f} bv {feats[2]:+.2f}")
+                    lines.append(f"fx {feats[0]:+.3f} fy {feats[1]:+.3f} bv {feats[3]:+.2f}")
                 draw_camera_overlay(image, result.face_landmarks[0], w, h, lines)
             else:
                 cv2.putText(image, "Pas de visage", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
@@ -754,18 +945,32 @@ class GazeTracker:
         if feats is not None and blink > self.blink_threshold:
             self.blink_until = now + BLINK_HOLD_S
         self._blink_prec = blink if feats is not None else None
-        usable = feats is not None and not is_blink and now >= self.blink_until
+        # l'image qui suit un clignement est jetée aussi (paupière qui se rouvre) ; celle qui le
+        # précède l'est par le tampon d'une image (SortieRegard en usage, _tampon_cal sinon)
+        usable = feats is not None and not is_blink and not self._clign_prec and now >= self.blink_until
+        self._clign_prec = is_blink
 
+        # calibration et contrôle : une image de retard, l'image précédente est jetée si elle précède
+        # un clignement. Le tampon garde les mesures brutes, chacun y prend ce qu'il lui faut.
+        prec = self._tampon_cal.update(
+            now, (lmk, float(feats[3]), float(feats[4]), obs) if usable else None, is_blink)
+        t_prec, ech = prec if prec is not None else (None, None)
         if self.cal is not None:
-            self.cal.update(now, (lmk, float(feats[2]), float(feats[4])) if usable else None)
+            if prec is not None:
+                self.cal.update(t_prec, None if ech is None else ech[:3], self.cam)
             if self.cal.done:
                 self._finish_calibration()
+        elif self.ctrl is not None:
+            if prec is not None:
+                self.ctrl.update(t_prec, None if ech is None or ech[3] is None else (ech[3], ech[1]))
+            if self.ctrl.done:
+                self._finish_controle()
         else:
             brut, donnee = None, None
             if usable and (self.model is None or obs is not None):
                 if self.model is not None:
-                    raw = self.model.predict(stack_obs([obs], [feats[2]]))[0]
-                    donnee = (obs, float(feats[2]))   # pour la recalibration au clic
+                    raw = self.model.predict(stack_obs([obs], [feats[3]]))[0]
+                    donnee = (obs, float(feats[3]))   # pour la recalibration au clic
                 else:
                     raw = fallback_gaze(feats)
                 brut = raw + self.offset
@@ -803,6 +1008,7 @@ class GazeTracker:
         else:
             self.head, self.model, train, cv, head_err, bouge = fitted
             self.base_model = self.model
+            self._echantillons = getattr(self.cal, "echantillons", None)
             self._clear_recal()
             self.offset = np.zeros(2)
             self.raw_hist.clear()
@@ -832,9 +1038,53 @@ class GazeTracker:
                                      "puis bouge-la doucement sur les derniers. Plisse les yeux quand la consigne le demande.")
             if self.calibration_file is not None:
                 self._save_now(self.calibration_file)
+            if self.controle_calibration_actif:
+                self.ctrl = ControleDerive()   # le modèle ajusté est déjà installé et sauvegardé
         self._reset_filters()
         self.last_valid = None
         self.cal = None
+        if self.ctrl is None:
+            self._fin_calibration = time.monotonic()
+
+    def _finish_controle(self):
+        """Fin du contrôle de dérive : biais moyen des cibles de contrôle (non utilisées pour
+        l'ajustement). Au-delà du seuil, la calibration est gardée mais à refaire."""
+        ctrl, self.ctrl = self.ctrl, None
+        biais = ctrl.biais(self.model)
+        if biais is not None:
+            taille = self.taille_ecran
+            tw, th = taille if taille else (1.0, 1.0)   # sans taille : fractions de la fenêtre
+            bx, by = float(biais[0] * tw), float(biais[1] * th)
+            norme = math.hypot(bx, by)
+            dist = self.distance_calibration
+            if taille and self.largeur_ecran_cm and dist:
+                seuil = math.tan(math.radians(CTRL_SEUIL_DEG)) * dist / self.largeur_ecran_cm * tw
+                seuil_txt = f"{CTRL_SEUIL_DEG:g}°"
+            else:
+                seuil, seuil_txt = CTRL_SEUIL_HAUTEUR * th, f"{CTRL_SEUIL_HAUTEUR * 100:g} % de la hauteur"
+            depasse = bool(norme > seuil)
+            self.controle_calibration = {"biais_px": [bx, by], "norme_px": float(norme), "seuil_px": float(seuil),
+                                         "depasse": depasse, "en_pixels": taille is not None}
+            unite = "px" if taille else "% de la fenêtre"
+            k = 1.0 if taille else 100.0
+            sens = [f"{abs(by) * k:.0f} {unite} vers le " + ("haut" if by < 0 else "bas")]
+            if abs(bx) >= 0.5 * norme:
+                sens.append(f"{abs(bx) * k:.0f} {unite} vers la " + ("gauche" if bx < 0 else "droite"))
+            decalage = "le regard s'est décalé depuis la calibration (" + ", ".join(sens) + ")"
+            self.status += f" | controle de derive: {norme * k:.0f} {unite} (seuil {seuil_txt})"
+            print(f"Controle de derive : biais ({bx:+.0f}, {by:+.0f}) {unite}, seuil {seuil_txt} -> "
+                  + ("DEPASSE" if depasse else "ok"))
+            if depasse:
+                self.status += " | ATTENTION : " + decalage + " - recommence (C)"
+                avant = self.message_calibration or "Calibration terminée"
+                if self.calibration_a_refaire:   # d'autres défauts : on les garde et on ajoute celui-ci
+                    self.message_calibration = avant.rsplit("\n", 1)[0].rstrip(".") + f" ; {decalage}.\nRecommence (C)."
+                else:
+                    self.message_calibration = f"Calibration terminée, mais {decalage} – recommence (C)."
+                self.calibration_a_refaire = True
+        self._fin_calibration = time.monotonic()
+        self._reset_filters()
+        self.last_valid = None
 
     def _reset_filters(self):
         """Repart de zéro : filtre One Euro et image en attente (après calibration, recentrage...)."""
@@ -887,13 +1137,21 @@ class GazeTracker:
     # --- commandes (thread-safe : exécutées par le thread du tracker) ---
     def start_calibration(self):
         def cmd():
-            self.cal = Calibration3D(head_phase=self.head_phase, plisser=self.plisser)
+            self.cal, self.ctrl = Calibration3D(head_phase=self.head_phase, plisser=self.plisser), None
+            self._tampon_cal.reset()
+            self.controle_calibration = None
             self.message_calibration, self.calibration_a_refaire = None, False
             print("Calibration : suis chaque point des yeux, tête naturelle et immobile.")
         self._cmds.put(cmd)
 
     def cancel_calibration(self):
         def cmd():
+            if self.cal is None and self.ctrl is not None:   # Échap pendant le contrôle : modèle gardé
+                self.ctrl = None
+                self._fin_calibration = time.monotonic()
+                self._reset_filters()
+                self.last_valid = None
+                return
             self.cal = None
             self.status = "Calibration annulee"
             self.message_calibration, self.calibration_a_refaire = "Calibration annulée", False
@@ -901,7 +1159,7 @@ class GazeTracker:
 
     def recenter(self):
         def cmd():
-            if self.cal is None and self.raw_hist:
+            if self.cal is None and self.ctrl is None and self.raw_hist:
                 self.offset = 0.5 - np.mean(self.raw_hist, axis=0)
                 self._reset_filters()
                 print("Recentre sur le milieu de la fenetre.")
@@ -919,14 +1177,19 @@ class GazeTracker:
             return
 
         def cmd():
-            if self.base_model is None or self.cal is not None:
+            if self.base_model is None or self.cal is not None or self.ctrl is not None:
                 return
             recent = [(o, bv) for ts, o, bv in self._recent if t - self.recal_window_s <= ts <= t]
             if len(recent) < 3:
                 return
             obs = stack_obs([o for o, _ in recent], [bv for _, bv in recent])
+            # mise en place : juste après la calibration, les premiers points pèsent plus (ou moins)
+            w = float(poids)
+            if (self._fin_calibration is not None and self.recal_mise_en_place_s > 0
+                    and t - self._fin_calibration < self.recal_mise_en_place_s):
+                w *= self.recal_mise_en_place_facteur
             # le modèle prédit le regard avant le décalage de recentrage : on retire ce décalage
-            self.recal_points.append((obs, target - self.offset, float(poids)))
+            self.recal_points.append((obs, target - self.offset, w))
             self._refit_recal()
         self._cmds.put(cmd)
 
@@ -936,6 +1199,7 @@ class GazeTracker:
             self.base_model = None
             self._clear_recal()
             self.head, self.model, self.cal, self.offset = None, None, None, np.zeros(2)
+            self.ctrl, self.controle_calibration, self._fin_calibration = None, None, None
             self.raw_hist.clear()
             self.status = "NON CALIBRE - appuie sur C"
             self._reset_filters()
@@ -945,7 +1209,8 @@ class GazeTracker:
     def _save_now(self, path):
         try:
             ecrire_calibration(path, "v2", self.cam_index, self.resolution, pts=self.head.pts,
-                               eyes=self.head.eyes, f_ratio=self.cam.f / self.cam.w, params=self.base_model.p, ap_ref=self.base_model.ap_ref)
+                               eyes=self.head.eyes, f_ratio=self.cam.f / self.cam.w, params=self.base_model.p, ap_ref=self.base_model.ap_ref,
+                               bv_index=np.array(BV_INDEX))
             print(f"Calibration sauvegardee dans {path}")
         except OSError as e:
             print(f"[CALIBRATION] sauvegarde impossible : {e}")
@@ -971,6 +1236,9 @@ class GazeTracker:
         if (d["pts"].shape != (len(RIGID_IDX), 3) or d["eyes"].shape != (2, 3)
                 or d["params"].shape != (N_PARAMS,) or d["f_ratio"].shape != ()):
             raise ErreurCalibration("Calibration d'une autre version : ignorée")
+        # avant la correction, la v2 lisait fl (feats[2]) à la place de bv : ces fichiers n'ont pas cette clé
+        if "bv_index" not in d or int(d["bv_index"]) != BV_INDEX:
+            raise ErreurCalibration("Calibration d'une autre version : ignorée")
 
         def cmd():
             if self.cam is None:  # pas encore d'image : résolution demandée
@@ -979,11 +1247,12 @@ class GazeTracker:
             self.cam.f = float(d["f_ratio"]) * self.cam.w
             self.head = HeadModel(d["pts"], d["eyes"], self.cam)
             self.model = self.base_model = GeoGazeModel(d["params"], float(d["ap_ref"]))
-            self.cal = None
+            self.cal, self.ctrl = None, None
             self._clear_recal()
             self.offset = np.zeros(2)
             self.raw_hist.clear()
             self._reset_filters()
+            self._fin_calibration = time.monotonic()
             self.status = "CALIBRE 3D (chargee)"
             print(f"Calibration chargee depuis {path}")
         if self._thread is None:
@@ -992,11 +1261,26 @@ class GazeTracker:
             self._cmds.put(cmd)
 
     def calibration_state(self):
-        """(cible (x, y) normalisée, progression 0..1, en collecte ?, index, total) ou None."""
-        cal = self.cal
+        """(cible (x, y) normalisée ou None, progression 0..1, en collecte ?, index, total, lignes de
+        consigne, extra) ou None. `extra` : dict facultatif pour l'interface : "titre" (remplace le titre),
+        "compte" (secondes restantes de la pause), "jauges" ([(nom, atteint, seuil, unité)] de la phase 2)."""
+        cal, ctrl = self.cal, self.ctrl
+        now = time.monotonic()
+        if ctrl is not None:
+            t = ctrl.phase_time(now)
+            total = len(ctrl.cibles)
+            if ctrl.pause:
+                titre = "Contrôle de la calibration   (Échap = passer)"
+                return None, min(t / CTRL_PAUSE_S, 1.0), False, 0, total, (), {
+                    "titre": titre, "compte": max(CTRL_PAUSE_S - t, 0.0)}
+            frac = min(t / (CTRL_SETTLE_S + CTRL_COLLECT_S), 1.0)
+            idx = min(ctrl.idx + 1, total)
+            return ctrl.target, frac, t >= CTRL_SETTLE_S, idx, total, (), {
+                "titre": f"Contrôle {idx}/{total} — regarde le point   (Échap = passer)"}
         if cal is None:
             return None
-        t = cal.phase_time(time.monotonic())
+        t = cal.phase_time(now)
         settle, collect = cal.durations()
         frac = min(t / (settle + collect), 1.0)
-        return cal.target, frac, t >= settle, min(cal.idx + 1, len(cal.steps)), len(cal.steps)
+        extra = {} if cal.kind != "head" else {"jauges": cal.jauges()}
+        return cal.target, frac, t >= settle, min(cal.idx + 1, len(cal.steps)), len(cal.steps), (), extra

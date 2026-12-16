@@ -306,3 +306,123 @@ def test_calibration_complete_par_step(tracker, horloge, visage, monkeypatch):
     regard.cible = (0.2, 0.7)
     avancer(tracker, horloge, 30)
     assert tracker.gaze == pytest.approx((0.2, 0.7), abs=0.03)
+
+
+# --- mise en place de la recalibration (A4) --------------------------------------------------------
+def poids_du_dernier_point(t):
+    return t.recal_points[-1][2]
+
+
+def point_a(t, instant_clic, poids=1.0):
+    """Ajoute un point de recalibration cliqué à `instant_clic` (images brutes juste avant)."""
+    remplir_recent(t, [(0.5, 0.5)], t0=instant_clic - 0.4)
+    t.add_calibration_point((0.55, 0.5), t=instant_clic, poids=poids)
+    vider_commandes(t)
+
+
+def test_mise_en_place_defauts_poids_inchange(tracker, horloge):
+    tracker.model = ModeleIdentite()
+    tracker._t_calibre = horloge.t
+    point_a(tracker, horloge.t + 1.0, poids=0.7)
+    assert poids_du_dernier_point(tracker) == 0.7
+
+
+def test_mise_en_place_multiplie_le_poids_dans_la_fenetre(faux_tracker, horloge):
+    t = faux_tracker("v1", recal_mise_en_place_s=60.0, recal_mise_en_place_facteur=2.0)
+    t.model = ModeleIdentite()
+    t._t_calibre = horloge.t
+    point_a(t, horloge.t + 10.0, poids=0.5)
+    assert poids_du_dernier_point(t) == pytest.approx(1.0)
+    point_a(t, horloge.t + 70.0, poids=0.5)         # hors de la fenêtre : poids normal
+    assert poids_du_dernier_point(t) == pytest.approx(0.5)
+    t.close()
+
+
+def test_mise_en_place_inactive_sans_calibration_de_la_session(faux_tracker, horloge):
+    t = faux_tracker("v1", recal_mise_en_place_s=60.0, recal_mise_en_place_facteur=2.0)
+    t.model = ModeleIdentite()                       # modèle installé sans passer par la calibration
+    point_a(t, horloge.t + 5.0)
+    assert poids_du_dernier_point(t) == 1.0
+    t.close()
+
+
+def test_mise_en_place_desactivee_a_zero_seconde(faux_tracker, horloge):
+    t = faux_tracker("v1", recal_mise_en_place_s=0.0, recal_mise_en_place_facteur=5.0)
+    t.model = ModeleIdentite()
+    t._t_calibre = horloge.t
+    point_a(t, horloge.t + 1.0)
+    assert poids_du_dernier_point(t) == 1.0
+    t.close()
+
+
+def test_mise_en_place_demarre_au_rechargement(faux_tracker, tmp_path, horloge):
+    from test_calibration_sauvegarde import modele_v1
+    fichier = tmp_path / "c.npz"
+    t = faux_tracker("v1", recal_mise_en_place_s=60.0, recal_mise_en_place_facteur=3.0)
+    t.model, _ = modele_v1()
+    t.save_calibration(fichier)
+    vider_commandes(t)
+    assert fichier.exists()
+    t2 = faux_tracker("v1", recal_mise_en_place_s=60.0, recal_mise_en_place_facteur=3.0)
+    t2.load_calibration(fichier)
+    point_a(t2, horloge.t + 2.0)
+    assert poids_du_dernier_point(t2) == pytest.approx(3.0)
+    t.close()
+    t2.close()
+
+
+# --- diag, échantillons de calibration, contrôle (v1) ----------------------------------------------
+def test_diag_none_sans_visage_puis_mesures(tracker, horloge, visage):
+    avancer(tracker, horloge)
+    assert tracker.diag is None
+    visage(tracker, lambda: (feats(0.0, 0.1, 1.0, 2.0), 0.0))
+    avancer(tracker, horloge)
+    assert set(tracker.diag) == {"ap", "fl", "bv", "lum"}
+    assert tracker.diag["ap"] == pytest.approx(0.3) and tracker.diag["fl"] == pytest.approx(0.1)
+    assert tracker.diag["bv"] == 0.0 and tracker.diag["lum"] == pytest.approx(128.0)
+    assert all(isinstance(v, float) for v in tracker.diag.values())
+    ancien = tracker.diag
+    avancer(tracker, horloge)
+    assert tracker.diag is not ancien                # remplacé d'un bloc à chaque image
+    visage(tracker, lambda: None)                    # visage non exploitable
+    tracker.landmarker.detect_for_video = lambda image, ts: SimpleNamespace(
+        face_landmarks=[], face_blendshapes=[], facial_transformation_matrixes=[])
+    avancer(tracker, horloge)
+    assert tracker.diag is None
+
+
+def test_controle_calibration_toujours_none_en_v1(tracker):
+    assert tracker.controle_calibration is None
+
+
+def test_echantillons_calibration_et_save(tracker, horloge, visage, monkeypatch, tmp_path):
+    assert tracker.echantillons_calibration() is None
+    monkeypatch.setattr(random, "shuffle", lambda x: None)
+    rng = np.random.default_rng(1)
+
+    def source():
+        cible = tracker.cal.target if tracker.cal is not None else (0.5, 0.5)
+        yaw, pitch = rng.normal(0, 2.0, 2)
+        return feats((cible[0] - 0.5) / 3 + 0.004 * yaw, (cible[1] - 0.5) / 6 + 0.003 * pitch, yaw, pitch), 0.0
+    visage(tracker, source)
+    tracker.start_calibration()
+    for _ in range(3000):
+        avancer(tracker, horloge)
+        if not tracker.calibrating:
+            break
+    assert tracker.calibrated
+    e = tracker.echantillons_calibration()
+    n = len(e["groupe"])
+    assert n > 100 and e["features"].shape == (n, 10) and e["cible"].shape == (n, 2)
+    for cle in ("yaw", "pitch", "ap"):
+        assert e[cle].shape == (n,)
+    np.testing.assert_array_equal(e["yaw"], e["features"][:, 5])
+    np.testing.assert_array_equal(e["ap"], e["features"][:, 4])
+    np.savez_compressed(tmp_path / "e.npz", **e)      # utilisable tel quel
+    fichier = tmp_path / "cal.npz"
+    tracker.save_calibration(fichier)
+    vider_commandes(tracker)
+    assert fichier.exists()
+    tracker.reset()
+    vider_commandes(tracker)
+    assert tracker.echantillons_calibration() is None

@@ -48,6 +48,8 @@ avance:
   images_par_seconde: 30         # fréquence de rafraîchissement de l'interface
   seuil_clignement: 0.6          # 0 à 1 : au-dessus, on considère que l'œil est fermé
   filtre_stabilite: 0.6          # plus bas = curseur plus stable mais plus lent
+  filtre_stabilite_vertical: 0.0 # coupure du filtre pour l'axe vertical seul (0 à 5) ; 0 = comme filtre_stabilite.
+                                 # Le bruit vertical (paupières) est plus lent et plus fort : essayer 0.3
   filtre_reactivite: 3.0         # plus haut = curseur plus réactif lors des grands mouvements
   delai_perte_regard: 0.5        # secondes sans visage détecté avant d'annuler la sélection en cours
   # Mode safe : regard hors de l'écran (au-delà de zone_safe % de sa taille) -> aucune sélection possible
@@ -79,6 +81,10 @@ avance:
   # Calibration du tracker v2 : sur ce nombre de cibles fixes, l'interface demande de plisser légèrement les
   # yeux, pour que le modèle apprenne l'effet des paupières sur le regard vertical (0 = pas de consigne).
   calibration_plisser: 3          # nombre de cibles (0 à 15)
+  recalibration_mise_en_place: 60.0       # secondes après la calibration (ou son rechargement) pendant lesquelles
+                                          # les clics pèsent plus (0 = désactivé) : rattrape la dérive du début
+  recalibration_mise_en_place_facteur: 2.0 # facteur de poids des clics pendant la mise en place (≥ 1)
+  controle_calibration: oui       # tracker v2 : contrôle de dérive en fin de calibration (ignoré par le v1)
   afficher_centres: oui           # petite croix au centre des cases (point visé par la recalibration)
   # Calibration gardée entre deux lancements (dossier calibration/, un fichier par tracker v1 / v2) :
   # sauvegardée après chaque calibration réussie, rechargée au démarrage, effacée par la touche R.

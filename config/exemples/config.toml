@@ -40,6 +40,7 @@ afficher_camera = false
 images_par_seconde = 30
 seuil_clignement = 0.6
 filtre_stabilite = 0.6
+filtre_stabilite_vertical = 0.0   # coupure du filtre pour l'axe vertical seul ; 0 = comme filtre_stabilite
 filtre_reactivite = 3.0
 delai_perte_regard = 0.5
 mode_safe = true
@@ -52,6 +53,9 @@ recalibration_oubli = 0.8          # à chaque clic, le poids des clics précéd
 recalibration_points_max = 20      # nombre de clics gardés (fenêtre glissante)
 recalibration_fenetre = 0.5        # secondes de regard avant le clic utilisées pour le point
 calibration_plisser = 3            # tracker v2 : cibles de calibration où l'on plisse légèrement les yeux (0 = aucune)
+recalibration_mise_en_place = 60.0        # secondes après la calibration où les clics pèsent plus (0 = désactivé)
+recalibration_mise_en_place_facteur = 2.0 # facteur de poids pendant la mise en place (>= 1)
+controle_calibration = true               # tracker v2 : contrôle de dérive en fin de calibration
 sauvegarder_calibration = true     # calibration rechargée au lancement (touche R : oubliée et effacée)
 
 # ---- Menu principal --------------------------------------------------------------------------

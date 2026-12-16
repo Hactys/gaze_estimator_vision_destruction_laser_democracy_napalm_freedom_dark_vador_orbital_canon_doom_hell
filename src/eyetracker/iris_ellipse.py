@@ -8,7 +8,9 @@ MediaPipe sert seulement à localiser l'œil. Ce module reprend ensuite l'image 
    les paupières cachent le haut et le bas de l'iris, et leur bord (sombre aussi) ferait dépendre la
    mesure verticale de l'ouverture de l'œil. Les secteurs situés à moins de `secteur_vertical_deg`
    de l'axe vertical sont donc masqués ;
-3. `ajuster_ellipse` ajuste une ellipse par RANSAC (graine fixe) puis l'affine sur les inliers ;
+3. `ajuster_cercle_ransac` ajuste un cercle par RANSAC (graine fixe, vectorisé) ; une ellipse n'est
+   gardée que si elle améliore nettement l'écart sur les mêmes inliers (`ajuster_ellipse`, RANSAC
+   d'ellipses, reste disponible hors temps réel) ;
 4. `normale_iris` déduit de l'ellipse la normale 3D du disque de l'iris.
 
 Tout est en numpy / cv2, sans MediaPipe ni caméra : `affiner_iris` enchaîne les étapes sur une image
@@ -33,7 +35,8 @@ GRADIENT_MIN = 0.04            # contraste minimal du limbe (fraction de la dyna
 RATIO_MIN = 0.55               # b / a minimal d'une ellipse plausible (iris incliné d'au plus ~57°)
 ECHELLE_MIN, ECHELLE_MAX = 0.55, 1.6   # axes plausibles, relativement au rayon estimé
 SEUIL_INLIER = 0.06            # distance max d'un inlier, en fractions du rayon estimé
-ITERATIONS = 120
+ITERATIONS = 120               # RANSAC d'ellipses (ajuster_ellipse, hors temps réel)
+ITERATIONS_CERCLE = 200        # RANSAC de cercles (ajuster_cercle_ransac, vectorisé)
 CONFIANCE_MIN = 0.5
 
 
@@ -216,6 +219,50 @@ def ajuster_cercle(pts):
     return float(sol[0] + m[0]), float(sol[1] + m[1]), math.sqrt(r2)
 
 
+def ajuster_cercle_ransac(pts, rayon, seuil=None, iterations=ITERATIONS_CERCLE, graine=GRAINE, centre_max=None):
+    """Cercle robuste par RANSAC sur des triplets de points, vectorisé (toutes les hypothèses d'un coup).
+
+    Les arcs latéraux seuls fixent bien un cercle (3 paramètres) mais mal une ellipse (5) : c'est donc
+    l'ajustement principal. `rayon` borne le rayon (ECHELLE_MIN à ECHELLE_MAX fois), `seuil` est la
+    distance d'un inlier (défaut SEUIL_INLIER * rayon), `centre_max` = (centre, distance max) rejette
+    un cercle trop loin du départ. Score MSAC, puis deux réajustements (Kåsa) sur les inliers.
+    Retourne (cx, cy, r, masque des inliers) ou None."""
+    pts = np.asarray(pts, dtype=float)
+    n = len(pts)
+    if n < 3:
+        return None
+    seuil = SEUIL_INLIER * rayon if seuil is None else float(seuil)
+    rng = np.random.default_rng(graine)
+    idx = np.argsort(rng.random((int(iterations), n)), axis=1)[:, :3]   # triplets sans répétition
+    a, b, c = pts[idx[:, 0]], pts[idx[:, 1]], pts[idx[:, 2]]
+    d = 2 * (a[:, 0] * (b[:, 1] - c[:, 1]) + b[:, 0] * (c[:, 1] - a[:, 1]) + c[:, 0] * (a[:, 1] - b[:, 1]))
+    ok = np.abs(d) > 1e-9
+    d = np.where(ok, d, 1.0)
+    na, nb, nc = (a ** 2).sum(1), (b ** 2).sum(1), (c ** 2).sum(1)
+    ux = (na * (b[:, 1] - c[:, 1]) + nb * (c[:, 1] - a[:, 1]) + nc * (a[:, 1] - b[:, 1])) / d
+    uy = (na * (c[:, 0] - b[:, 0]) + nb * (a[:, 0] - c[:, 0]) + nc * (b[:, 0] - a[:, 0])) / d
+    r = np.hypot(a[:, 0] - ux, a[:, 1] - uy)
+    ok &= (r >= ECHELLE_MIN * rayon) & (r <= ECHELLE_MAX * rayon)
+    if centre_max is not None:
+        ok &= np.hypot(ux - centre_max[0][0], uy - centre_max[0][1]) <= centre_max[1]
+    if not ok.any():
+        return None
+    dist = np.abs(np.hypot(pts[None, :, 0] - ux[:, None], pts[None, :, 1] - uy[:, None]) - r[:, None])
+    score = np.where(dist < seuil, 1.0 - (dist / seuil) ** 2, 0.0).sum(axis=1)
+    score[~ok] = -1.0
+    k = int(np.argmax(score))
+    cer = (ux[k], uy[k], r[k])
+    for _ in range(2):                    # affinage : on réajuste puis on recompte les inliers
+        inl = np.abs(np.hypot(pts[:, 0] - cer[0], pts[:, 1] - cer[1]) - cer[2]) < seuil
+        if inl.sum() < 3:
+            return None
+        cer = ajuster_cercle(pts[inl])
+        if cer is None or not (ECHELLE_MIN * rayon <= cer[2] <= ECHELLE_MAX * rayon):
+            return None
+    inl = np.abs(np.hypot(pts[:, 0] - cer[0], pts[:, 1] - cer[1]) - cer[2]) < seuil
+    return float(cer[0]), float(cer[1]), float(cer[2]), inl
+
+
 def ajuster_ellipse(pts, rayon, seuil=None, iterations=ITERATIONS, graine=GRAINE, centre_max=None):
     """Ajustement d'ellipse par RANSAC. `rayon` : rayon d'iris attendu (px), qui borne les axes.
 
@@ -284,14 +331,16 @@ def affiner_iris(image, centre, rayon, graine=GRAINE, secteur_vertical_deg=SECTE
     depart = (float(centre[0]), float(centre[1]))
     ell = None
     for _ in range(max(1, int(passes))):
+        # pas de seuil de confiance aux passes intermédiaires : partie d'un centre décalé, une passe a
+        # des rayons dissymétriques (donc moins d'inliers), mais elle suffit à recentrer la suivante
         nouvelle = _passe(image, centre if ell is None else ell.centre, rayon if ell is None else float(ell.axes[0]),
-                          graine, secteur_vertical_deg, confiance_min, decalage_max)
+                          graine, secteur_vertical_deg, 0.0, decalage_max)
         if nouvelle is None:
-            return ell
+            break
         if math.hypot(nouvelle.centre[0] - depart[0], nouvelle.centre[1] - depart[1]) > decalage_max * rayon:
             return None
         ell = nouvelle
-    return ell
+    return ell if ell is not None and ell.confiance >= confiance_min else None
 
 
 def _passe(image, centre, rayon, graine, secteur_vertical_deg, confiance_min, decalage_max):
@@ -305,20 +354,22 @@ def _passe(image, centre, rayon, graine, secteur_vertical_deg, confiance_min, de
     pts, ang, force = points_limbe(patch, rayon=rayon * s, secteur_vertical_deg=secteur_vertical_deg)
     if len(pts) < 8:
         return None
-    res = ajuster_ellipse(pts, rayon * s, graine=graine, centre_max=(np.array([TAILLE_PATCH / 2.0] * 2),
-                                                                      decalage_max * rayon * s))
+    res = ajuster_cercle_ransac(pts, rayon * s, graine=graine,
+                                centre_max=(np.array([TAILLE_PATCH / 2.0] * 2), decalage_max * rayon * s))
     if res is None:
         return None
-    cx, cy, a, b, theta, inl = res
+    cx, cy, a, inl = res
+    b, theta = a, 0.0
     n_in = int(inl.sum())
-    rms = float(np.sqrt(np.mean(distance_ellipse(pts[inl], (cx, cy, a, b, theta)) ** 2)))
-    # Les arcs latéraux seuls contraignent mal le rapport des axes (il se couple au centre vertical) :
-    # on garde le cercle tant que l'ellipse n'améliore pas nettement l'ajustement.
-    cer = ajuster_cercle(pts[inl])
-    if cer is not None:
-        rms_c = float(np.sqrt(np.mean(distance_ellipse(pts[inl], (cer[0], cer[1], cer[2], cer[2], 0.0)) ** 2)))
-        if rms_c <= 2.5 * rms + 0.02 * rayon * s:
-            cx, cy, a, b, theta, rms = cer[0], cer[1], cer[2], cer[2], 0.0, rms_c
+    rms = float(np.sqrt(np.mean(distance_ellipse(pts[inl], (cx, cy, a, a, 0.0)) ** 2)))
+    # Ellipse (5 paramètres) ajustée sur les mêmes inliers, gardée seulement si elle améliore nettement
+    # l'écart : les arcs latéraux contraignent mal le rapport des axes, couplé au centre vertical.
+    ell = ajuster_conique(pts[inl]) if n_in >= 6 else None
+    if ell is not None and _plausible(ell, rayon * s):
+        rms_e = float(np.sqrt(np.mean(distance_ellipse(pts[inl], ell) ** 2)))
+        if rms > 2.5 * rms_e + 0.02 * rayon * s:
+            cx, cy, a, b, theta = ell
+            rms = rms_e
     couv = _couverture(ang[inl]) / math.radians(2 * (90.0 - secteur_vertical_deg))
     confiance = float(np.clip((n_in / len(pts)) * min(1.0, couv) * math.exp(-rms / (0.1 * rayon * s)) *
                               min(1.0, n_in / 20.0), 0.0, 1.0))

@@ -110,6 +110,32 @@ def test_robuste_aux_outliers():
     assert inl[15:].sum() > 40 and inl[:15].sum() < 6
 
 
+def test_cercle_ransac_robuste_aux_outliers():
+    """RANSAC de cercles à 3 points (vectorisé) : 25 % d'aberrants, arcs latéraux seulement."""
+    rng = np.random.default_rng(6)
+    t = np.concatenate([rng.uniform(-0.6, 0.6, 30), rng.uniform(math.pi - 0.6, math.pi + 0.6, 30)])
+    pts = np.column_stack([48.3 + 20 * np.cos(t), 47.6 + 20 * np.sin(t)]) + rng.normal(0, 0.15, (60, 2))
+    pts[:15] = rng.uniform(20, 76, (15, 2))
+    res = ie.ajuster_cercle_ransac(pts, 20.0)
+    assert res is not None
+    cx, cy, r, inl = res
+    assert math.hypot(cx - 48.3, cy - 47.6) < 0.3 and abs(r - 20) < 0.3
+    assert inl[15:].sum() > 40 and inl[:15].sum() < 6
+    assert ie.ajuster_cercle_ransac(pts[:2], 20.0) is None
+    assert ie.ajuster_cercle_ransac(pts, 20.0, centre_max=(np.array([0.0, 0.0]), 5.0)) is None
+
+
+def test_affiner_iris_assez_rapide_pour_le_temps_reel():
+    """Deux yeux par image à 30 images/s : l'ajustement doit rester très en dessous de 33 ms."""
+    import time
+    img = oeil_synthetique(80.4, 60.2, bruit=4.0, graine=3, lid_haut=56.5, lid_bas=63.5)
+    ie.affiner_iris(img, (81, 59.5), 7.0)
+    t0 = time.perf_counter()
+    for _ in range(10):
+        e = ie.affiner_iris(img, (81, 59.5), 7.0)
+    assert e is not None and (time.perf_counter() - t0) / 10 < 0.008     # par œil (large marge en CI)
+
+
 def test_graine_fixe_donne_le_meme_resultat():
     img = oeil_synthetique(80.5, 60.5, bruit=5.0, graine=7)
     e1 = ie.affiner_iris(img, (80, 60), 7.0, graine=3)

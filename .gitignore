@@ -19,3 +19,6 @@ resultats_banc/
 
 # Calibrations sauvegardées (propres à l'utilisateur et à sa caméra)
 calibration/
+
+# Instruction spécifique de développement
+CLAUDE.md

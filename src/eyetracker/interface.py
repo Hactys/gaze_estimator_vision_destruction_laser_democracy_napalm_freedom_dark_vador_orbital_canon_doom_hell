@@ -67,20 +67,13 @@ class Disposition:
         self.entete = max(28, round(0.06 * h))
         self.cw = (w - 2 * self.bande) / self.colonnes
         self.ch = h / self.lignes
-        m = self.marge
 
-        # frontières des colonnes et des lignes (déplacées par la loupe du regard, voir deformer)
+        # frontières des colonnes et des lignes (déplacées par la loupe du regard, voir deformer) ;
+        # xs[0] et xs[-1] sont aussi les bords intérieurs des bandes latérales
         self.xs_base = [self.bande + c * self.cw for c in range(self.colonnes + 1)]
         self.ys_base = [r * self.ch for r in range(self.lignes + 1)]
         self.deforme, self.grille_px = False, None
         self._placer(self.xs_base, self.ys_base)
-
-        self.zone_centre = pygame.Rect(self.bande, self.entete, w - 2 * self.bande, h - self.entete)
-        self.bandes = {}
-        if self.bande > 0:
-            hb = h - self.entete - m
-            self.bandes[GAUCHE] = pygame.Rect(m, self.entete, self.bande - m - m // 2, hb)
-            self.bandes[DROITE] = pygame.Rect(w - self.bande + m // 2, self.entete, self.bande - m - m // 2, hb)
 
     def dans_zone_morte(self, x, y, marge=0.0):
         a, b = self.a + marge, self.b + marge
@@ -95,9 +88,9 @@ class Disposition:
         """MORTE, GAUCHE, DROITE ou l'index de la case (ordre de lecture)."""
         if self.dans_zone_morte(x, y):
             return MORTE
-        if x < self.bande:
+        if self.bandes and x < self.xs[0]:
             return GAUCHE
-        if x >= self.w - self.bande:
+        if self.bandes and x >= self.xs[-1]:
             return DROITE
         c = min(max(bisect.bisect_right(self.xs, x) - 1, 0), self.colonnes - 1)
         r = min(max(bisect.bisect_right(self.ys, y) - 1, 0), self.lignes - 1)
@@ -123,18 +116,26 @@ class Disposition:
                 e = min((xs[c + 1] - xs[c]) / self.cw, (ys[r + 1] - ys[r]) / self.ch)
                 self.echelles.append(1.0 if not self.deforme else max(0.125, round(e * 8) / 8))
         self.segments = [self._segment_visible(rc) for rc in self.cartes]
+
+        g, d = bx[0], bx[-1]   # bords intérieurs des bandes
+        self.zone_centre = pygame.Rect(g, self.entete, d - g, self.h - self.entete)
+        self.bandes = {}
+        if self.bande > 0:
+            hb = self.h - self.entete - m
+            self.bandes[GAUCHE] = pygame.Rect(m, self.entete, max(1, g - m - m // 2), hb)
+            self.bandes[DROITE] = pygame.Rect(d + m // 2, self.entete, max(1, self.w - d - m - m // 2), hb)
         return True
 
     def deformer(self, foyer, force):
-        """Loupe du regard : agrandit les colonnes et les lignes proches du point `foyer` (pixels) et
-        rétrécit les autres (voir `loupe`), sans toucher aux bandes ni à la zone morte. foyer None ou
-        force nulle : disposition de base. Renvoie True si les cartes ont changé."""
+        """Loupe du regard : agrandit les colonnes (bandes latérales comprises, en largeur) et les
+        lignes proches du point `foyer` (pixels) et rétrécit les autres (voir `loupe`), sur toute la
+        largeur de l'écran. L'en-tête et la zone morte ne bougent pas. foyer None ou force nulle :
+        disposition de base. Renvoie True si les cartes ou les bandes ont changé."""
         if foyer is None or force <= 0:
             self.deforme = False
             return self._placer(self.xs_base, self.ys_base)
         self.deforme = True
-        a, b = self.xs_base[0], self.xs_base[-1]
-        xs = [loupe(x, foyer[0], a, b, force) for x in self.xs_base]
+        xs = [loupe(x, foyer[0], 0, self.w, force) for x in self.xs_base]
         ys = [loupe(y, foyer[1], 0, self.h, force) for y in self.ys_base]
         return self._placer(xs, ys)
 
@@ -217,8 +218,9 @@ class Rendu:
         self.ep_anneau = max(3, round(0.006 * h))
         self.taille_texte = 0.055 * h * self.cfg.ecran.taille_texte / 100
         self.petit = max(12, round(self.d.entete * 0.42))
-        self._pages, self._survols, self._page_loupe = {}, {}, (None, None)
+        self._pages, self._survols, self._page_loupe, self._bandes_loupe = {}, {}, (None, None), {}
         self.sprite_morte, self.pos_morte = self._sprite_zone_morte()
+        self.larg_bande = max(1, self.d.bande - self.d.marge - self.d.marge // 2)  # sans loupe
         self.bandes = {k: {etat: self._sprite_bande(k, etat) for etat in ("normal", "survol", "inactif")}
                        for k in self.d.bandes}
         self.sprite_curseur = self._sprite_curseur(False)
@@ -245,6 +247,18 @@ class Rendu:
         pygame.gfxdraw.aapolygon(surf, inte, self.t["piste"])
         return surf, (x0, y0)
 
+    def _bande(self, cote, etat):
+        """Sprite de la bande à sa taille courante (la loupe change sa largeur)."""
+        sprite, taille = self.bandes[cote][etat], self.d.bandes[cote].size
+        if sprite.get_size() == taille:
+            return sprite
+        cle = (cote, etat, taille)
+        if cle not in self._bandes_loupe:
+            if len(self._bandes_loupe) > 48:
+                self._bandes_loupe.clear()
+            self._bandes_loupe[cle] = self._sprite_bande(cote, etat)
+        return self._bandes_loupe[cle]
+
     def _sprite_bande(self, cote, etat):
         r = self.d.bandes[cote]
         surf = pygame.Surface(r.size).convert()
@@ -260,7 +274,7 @@ class Rendu:
                 pygame.draw.rect(surf, self.accent, loc, max(2, self.ep_anneau // 2 + 1), border_radius=self.rayon)
             couleur = self.t["texte"] if etat == "survol" else self.t["texte_doux"]
         # chevron épais anti-aliasé
-        s = min(loc.w * 0.22, 26)
+        s = min(loc.w * 0.22, 26 * max(1.0, loc.w / self.larg_bande))  # le chevron grossit avec la loupe
         e = max(3, s * 0.4)
         cx, cy = loc.centerx, loc.centery
         if cote == GAUCHE:
@@ -400,7 +414,7 @@ class Rendu:
         f.blit(surf_page, (0, 0))
         f.fill(self.t["fond"], (0, 0, self.d.w, self.d.entete))
         for cote, r in self.d.bandes.items():
-            f.blit(self.bandes[cote]["normal" if npages > 1 else "inactif"], r)
+            f.blit(self._bande(cote, "normal" if npages > 1 else "inactif"), r)
         if self.sprite_morte is not None:
             f.blit(self.sprite_morte, self.pos_morte)
         cy = self.d.entete // 2
@@ -494,7 +508,7 @@ class Rendu:
 
         rects = []
         if survol in d.bandes and npages > 1:
-            rects.append(ecran.blit(self.bandes[survol]["survol"], d.bandes[survol]))
+            rects.append(ecran.blit(self._bande(survol, "survol"), d.bandes[survol]))
         elif isinstance(survol, int) and boutons[survol] is not None:
             rects.append(ecran.blit(self._survol(self.cle_page, survol, boutons[survol]), d.cartes[survol]))
             if self.sprite_morte is not None:

@@ -27,7 +27,7 @@ ecran:
   taille_texte: 100              # en % de la taille normale
   police: ""                     # chemin d'un fichier .ttf, vide = police du système
   animations: oui                # glissement lors du changement de page
-  loupe: 1.5                     # les boutons proches du regard grossissent : 0 = désactivée, 1 = ×2 au point regardé
+  loupe: 1.5                     # les boutons et les bandes proches du regard grossissent : 0 = désactivée, 1 = ×2 au point regardé
 
 # ---- Comportement -----------------------------------------------------------------------------
 reglages:

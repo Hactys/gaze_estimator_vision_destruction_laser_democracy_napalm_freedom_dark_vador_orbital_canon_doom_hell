@@ -658,7 +658,7 @@ $$
 
 ### 9.1 bis Loupe du regard (`loupe`, `Disposition.deformer`)
 
-Avec `ecran.loupe` = g > 0, les cases proches du regard grossissent et les autres rétrécissent, à la manière d'une projection hyperbolique. On applique la déformation « fisheye » de Sarkar et Brown aux **frontières** des colonnes, puis à celles des lignes, séparément. La grille reste donc rangée : une ligne garde la même hauteur et une colonne la même largeur d'une case à l'autre. Pour un foyer p sur l'intervalle [a, b] et un point x à la distance normalisée d = |x − p| / d_max (d_max = distance de p au bord situé du côté de x) :
+Avec `ecran.loupe` = g > 0, les cases et les bandes latérales proches du regard grossissent et les autres rétrécissent, à la manière d'une projection hyperbolique. On applique la déformation « fisheye » de Sarkar et Brown aux **frontières** des colonnes (les bords intérieurs des bandes compris), puis à celles des lignes, séparément. La grille reste donc rangée : une ligne garde la même hauteur et une colonne la même largeur d'une case à l'autre. Pour un foyer p sur l'intervalle [a, b] et un point x à la distance normalisée d = |x − p| / d_max (d_max = distance de p au bord situé du côté de x) :
 
 $$
 x' = p \pm d_{max} \, \frac{(g + 1)\, d}{g\, d + 1}
@@ -666,11 +666,11 @@ $$
 
 - Les bords et le foyer ne bougent pas. La fonction est croissante, donc les cases ne se croisent jamais. **Le point regardé désigne la même case avec ou sans loupe.**
 - Autour du foyer, les longueurs sont multipliées par g + 1 (×2 pour g = 1). Au bord opposé, elles sont divisées par g + 1.
-- Les colonnes se déforment sur la zone centrale (entre les bandes), les lignes sur toute la hauteur. Les bandes, l'en-tête et la zone morte ne bougent pas. `_segment_visible` est recalculé pour chaque case.
-- `deformer` renvoie `True` seulement si la grille a changé au pixel près (`grille_px`). `zone_at` cherche la colonne et la ligne par dichotomie (`bisect`) dans les frontières courantes (`xs`, `ys`).
+- Les colonnes se déforment sur toute la largeur de l'écran : les bandes sont traitées comme deux colonnes de plus. Elles changent de largeur et gardent leur hauteur. Regarder une bande l'élargit (ce qui facilite le défilement), regarder le centre les amincit. Les lignes se déforment sur toute la hauteur. L'en-tête et la zone morte ne bougent pas. `_placer` recalcule les cases, leur `_segment_visible`, les bandes et `zone_centre`.
+- `deformer` renvoie `True` seulement si la grille a changé au pixel près (`grille_px`). `zone_at` compare x aux bords intérieurs des bandes (`xs[0]`, `xs[-1]`), puis cherche la colonne et la ligne par dichotomie (`bisect`) dans les frontières courantes (`xs`, `ys`).
 - `echelles[i]` est l'agrandissement de la case i (minimum de ses deux rapports de taille), arrondi au 1/8 : le texte est rendu à `taille_texte × échelle`, et ce pas limite le nombre de tailles différentes dans les caches.
 
-Côté rendu, une page déformée n'est pas mise en cache : elle est redessinée dans une seule surface réutilisée (`_page_loupe`), et seulement quand la grille change. Le fond statique est reconstruit à ce moment-là (`grille_px` fait partie de sa clé). Pour le glissement de page, `glisser` en fait une copie figée. La carte survolée est mise en cache selon sa taille. La loupe coûte donc un redessin complet à chaque image où le foyer bouge : sur Raspberry Pi, une valeur modérée et une grille petite restent préférables. Le banc de mesure (`banc/`) n'applique pas la loupe : il rejoue les clics sur la grille de base.
+Côté rendu, une page déformée n'est pas mise en cache : elle est redessinée dans une seule surface réutilisée (`_page_loupe`), et seulement quand la grille change. Le fond statique est reconstruit à ce moment-là (`grille_px` fait partie de sa clé). Pour le glissement de page, `glisser` en fait une copie figée. La carte survolée est mise en cache selon sa taille, de même que les sprites des bandes (`_bande`). Le chevron grossit avec sa bande. La loupe coûte donc un redessin complet à chaque image où le foyer bouge : sur Raspberry Pi, une valeur modérée et une grille petite restent préférables. Le banc de mesure (`banc/`) n'applique pas la loupe : il rejoue les clics sur la grille de base.
 
 ### 9.2 Rendu optimisé pour Raspberry Pi (`Rendu`)
 
@@ -754,7 +754,7 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `ecran.taille_texte` | 100 | | % de la taille normale |
 | `ecran.police` | (système) | | Fichier `.ttf` |
 | `ecran.animations` | oui | | Glissement entre pages |
-| `ecran.loupe` | 0 | 1,5 | Loupe du regard (0 à 5) : les cases proches du regard grossissent, ×(1 + loupe) au point regardé ; 0 = désactivée (§ 9.1 bis) |
+| `ecran.loupe` | 0 | 1,5 | Loupe du regard (0 à 5) : les cases et les bandes proches du regard grossissent, ×(1 + loupe) au point regardé ; 0 = désactivée (§ 9.1 bis) |
 | `reglages.duree_clic` | 2,0 s | | Durée de fixation pour cliquer |
 | `reglages.retour_apres_action` | non | | Revenir à l'accueil après une action |
 | `reglages.texte_retour` | ← Retour | | Texte du bouton retour |

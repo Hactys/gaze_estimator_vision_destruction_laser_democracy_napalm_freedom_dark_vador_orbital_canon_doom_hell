@@ -40,7 +40,8 @@ REGLAGES = {
     "ecran.police": ("Police", "chemin d'un fichier .ttf, vide = police du système"),
     "ecran.animations": ("Animations", "glissement lors du changement de page"),
     "ecran.loupe": ("Loupe du regard",
-                    "les boutons proches du regard grossissent : 0 = désactivée, 1 = ×2 au point regardé"),
+                    "les boutons et les bandes proches du regard grossissent : "
+                    "0 = désactivée, 1 = ×2 au point regardé"),
     "reglages.duree_clic": ("Durée du clic", "secondes à fixer un bouton pour le déclencher"),
     "reglages.retour_apres_action": ("Retour après action",
                                      "revenir au menu principal après une action faite dans un sous-menu"),

@@ -1,12 +1,12 @@
-"""Loupe du regard (réglage ecran.loupe) : les cases proches du regard grossissent, les autres
-rétrécissent (déformation « fisheye » de Sarkar et Brown, appliquée séparément aux colonnes et aux
-lignes). Géométrie pure (interface.loupe, Disposition.deformer), rendu sur un affichage factice, et
+"""Loupe du regard (réglage ecran.loupe) : les cases et les bandes latérales proches du regard
+grossissent, les autres rétrécissent (déformation « fisheye » de Sarkar et Brown, appliquée
+séparément aux colonnes, bandes comprises, et aux lignes). Géométrie pure (interface.loupe, Disposition.deformer), rendu sur un affichage factice, et
 boucle principale en mode souris."""
 import pytest
 
 pygame = pytest.importorskip("pygame")
 from eyetracker import config  # noqa: E402
-from eyetracker.interface import MORTE, Disposition, Rendu, loupe  # noqa: E402
+from eyetracker.interface import DROITE, GAUCHE, MORTE, Disposition, Rendu, loupe  # noqa: E402
 
 W, H = 1200, 800
 
@@ -69,14 +69,18 @@ def test_la_case_regardee_grossit_et_les_autres_retrecissent():
     assert d.cartes[5].collidepoint(foyer)                  # le foyer reste dans sa case
 
 
-def test_cases_deformees_disjointes_et_dans_la_zone_centrale():
+def test_cases_et_bandes_deformees_disjointes_et_dans_l_ecran():
     d = disposition(largeur_bandes=10)
-    for foyer in [(d.bande + 5, 5), (W / 2, H / 2), (W - d.bande - 1, H - 1), (700, 333)]:
+    ecran_ = pygame.Rect(0, 0, W, H)
+    for foyer in [(5, 400), (d.bande + 5, 5), (W / 2, H / 2), (W - d.bande - 1, H - 1), (700, 333), (W - 1, 9)]:
         d.deformer(foyer, 3.0)
-        for i, r in enumerate(d.cartes):
+        zones = d.cartes + list(d.bandes.values())
+        for i, r in enumerate(zones):
             assert r.w > 0 and r.h > 0
-            assert d.zone_centre.contains(r) or r.top >= d.entete and r.left >= d.bande
-            assert all(not r.colliderect(autre) for autre in d.cartes[i + 1:])
+            assert ecran_.contains(r) and r.top >= d.entete
+            assert all(not r.colliderect(autre) for autre in zones[i + 1:])
+        assert d.zone_centre.left == d.bandes[GAUCHE].right + d.marge // 2
+        assert d.zone_centre.right == d.bandes[DROITE].left - d.marge // 2
         # la grille reste rangée : même ligne -> même hauteur, même colonne -> même largeur
         assert len({r.top for r in d.cartes[4:8]}) == 1
         assert len({r.left for r in d.cartes[1::4]}) == 1
@@ -117,12 +121,51 @@ def test_deformer_sans_changement_renvoie_faux():
     assert d.deformer((500.2, 300.1), 1.0) is False         # même grille au pixel près
 
 
-def test_zone_morte_et_bandes_ne_bougent_pas():
+def test_zone_morte_fixe():
     d = disposition(zone_morte={"largeur": 20, "hauteur": 30}, largeur_bandes=10)
-    bandes = dict(d.bandes)
+    contour = d.contour_zone_morte()
     d.deformer((d.bande + 10, 100), 3.0)
-    assert d.bandes == bandes
+    assert d.contour_zone_morte() == contour
     assert d.zone_at(W / 2, H / 2) == MORTE
+
+
+@pytest.mark.parametrize("cote", [GAUCHE, DROITE])
+def test_la_bande_regardee_grossit(cote):
+    d = disposition(largeur_bandes=8)
+    base = {k: r.copy() for k, r in d.bandes.items()}
+    autre = DROITE if cote == GAUCHE else GAUCHE
+    foyer = base[cote].center
+    assert d.deformer(foyer, 2.0) is True
+    assert d.bandes[cote].w > base[cote].w * 1.5
+    assert d.bandes[autre].w < base[autre].w
+    assert d.bandes[cote].top == base[cote].top and d.bandes[cote].h == base[cote].h   # hauteur inchangée
+    assert d.zone_at(*foyer) == cote                     # le foyer reste dans sa bande
+
+
+def test_regarder_le_centre_retrecit_les_bandes():
+    d = disposition(largeur_bandes=8)
+    base = {k: r.w for k, r in d.bandes.items()}
+    d.deformer((W / 2, H / 2), 2.0)
+    assert all(d.bandes[k].w < base[k] for k in base)
+    assert all(d.bandes[k].w > 0 for k in base)
+
+
+def test_zone_at_suit_les_bandes_deformees():
+    d = disposition(largeur_bandes=8)
+    d.deformer((30, 300), 2.0)
+    gauche, droite = d.bandes[GAUCHE], d.bandes[DROITE]
+    assert d.zone_at(gauche.right - 1, 300) == GAUCHE
+    assert d.zone_at(gauche.right + d.marge, 300) == 4      # juste après : première colonne
+    assert d.zone_at(droite.left + 1, 300) == DROITE
+    assert d.zone_at(droite.left - d.marge, 300) == 7
+
+
+def test_sans_bandes_la_loupe_marche_toujours():
+    d = disposition(largeur_bandes=0)
+    d.deformer((10, 10), 2.0)
+    assert d.bandes == {}
+    assert d.cartes[0].left == d.marge and d.cartes[3].right == W - d.marge
+    assert d.zone_at(0, 100) == 0 and d.zone_at(W - 1, 100) == 3
 
 
 def test_segments_recalcules_avec_la_zone_morte():
@@ -190,6 +233,20 @@ def test_rendu_texte_plus_grand_dans_la_case_grossie(affichage):
     r.d.deformer(r.d.cartes[0].center, 2.0)
     dessiner(r, [bouton("Bonjour"), None, None, None])
     assert max(tailles) > base
+
+
+def test_rendu_dessine_les_bandes_deformees(affichage):
+    r = Rendu(config.valider({"ecran": {"grille": "2x2", "animations": False, "largeur_bandes": 8}}, "config.yaml"))
+    r.construire(affichage)
+    base = r.d.bandes[GAUCHE].copy()
+    r.d.deformer(base.center, 2.0)
+    grande = r.d.bandes[GAUCHE]
+    assert grande.w > base.w
+    dessiner(r, [None] * 4, npages=2, survol=GAUCHE)
+    point = (base.right + 5, base.centery)                 # hors de la bande sans loupe
+    assert grande.collidepoint(point)
+    assert pixel(affichage, point) == pixel(affichage, (grande.left + 5, grande.centery))
+    assert r._bande(GAUCHE, "survol").get_size() == grande.size
 
 
 def test_glisser_fige_la_page_deformee(affichage):

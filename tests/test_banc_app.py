@@ -59,8 +59,9 @@ def edid(wmm, hmm, entete_cm=(0, 0)):
 def drm(tmp_path, monkeypatch):
     racine = tmp_path / "drm"
     racine.mkdir()
-    vrai_path = app.Path
-    monkeypatch.setattr(app, "Path", lambda p: racine if p == "/sys/class/drm" else vrai_path(p))
+    from eyetracker import ecran as module_ecran
+    vrai_path = module_ecran.Path
+    monkeypatch.setattr(module_ecran, "Path", lambda p: racine if p == "/sys/class/drm" else vrai_path(p))
 
     def ecran(nom, contenu, statut="connected"):
         c = racine / nom

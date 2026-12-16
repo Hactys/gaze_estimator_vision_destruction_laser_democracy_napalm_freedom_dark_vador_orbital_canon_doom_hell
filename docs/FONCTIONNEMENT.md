@@ -37,6 +37,7 @@ L'utilisateur fixe un bouton à l'écran ; au bout de `duree_clic` secondes (2 s
 | [src/eyetracker/actions.py](../src/eyetracker/actions.py) | Registre des actions, analyse de leur syntaxe, exécution dans un thread | gpiozero (optionnel) |
 | [src/eyetracker/azerty.py](../src/eyetracker/azerty.py) | Texte → touches physiques d'un clavier AZERTY (pour un futur backend uinput) | — |
 | [src/eyetracker/banc/](../src/eyetracker/banc/) | Banc de mesure `eyetracker-banc` : protocole, tracker simulé, analyse, rapport HTML (§ 12) | `main.py`, `interface.py`, matplotlib (extra `banc`) |
+| [src/eyetracker/ecran.py](../src/eyetracker/ecran.py) | Largeur physique de l'écran (EDID) (utilisée par le banc) | — |
 | [src/eyetracker/chemins.py](../src/eyetracker/chemins.py) | Emplacements des dossiers du projet (`config/`, `models/`, `calibration/`) | — |
 | [config/config.yaml](../config/config.yaml) | Configuration utilisée par défaut (menus, réglages), avec sa documentation en commentaires | — |
 | [config/exemples/](../config/exemples/) | La même configuration en TOML et en JSON | — |

@@ -931,6 +931,12 @@ class GazeTracker:
         model = self.model
         return None if model is None else {k: np.array(v, dtype=float) for k, v in model.parametres().items()}
 
+    def parametres_calibration(self):
+        """Copie des tableaux du modèle calibré (ceux du fichier de calibration), ou None. Lecture
+        seule : appelable depuis un autre thread (le modèle est remplacé d'un bloc, jamais modifié)."""
+        model = self.model
+        return None if model is None else {k: np.array(v, dtype=float) for k, v in model.parametres().items()}
+
     def gaze_fresh(self, max_age):
         """True si la dernière mesure de regard date de moins de max_age secondes."""
         last = self.last_valid

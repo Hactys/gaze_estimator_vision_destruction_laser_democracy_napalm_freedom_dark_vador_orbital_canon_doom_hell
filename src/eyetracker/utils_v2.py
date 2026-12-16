@@ -605,6 +605,16 @@ class GazeTracker:
         return {"pts": head.pts.copy(), "eyes": head.eyes.copy(), "f_ratio": np.array(cam.f / cam.w),
                 "params": model.p.copy()}
 
+    def parametres_calibration(self):
+        """Copie des tableaux du modèle calibré, sans la recalibration au clic (ceux du fichier de
+        calibration), ou None. Lecture seule : appelable depuis un autre thread (head et base_model
+        sont remplacés d'un bloc, jamais modifiés)."""
+        head, model, cam = self.head, self.base_model, self.cam
+        if head is None or model is None or cam is None:
+            return None
+        return {"pts": head.pts.copy(), "eyes": head.eyes.copy(), "f_ratio": np.array(cam.f / cam.w),
+                "params": model.p.copy()}
+
     def gaze_fresh(self, max_age):
         last = self.last_valid
         return last is not None and time.monotonic() - last <= max_age

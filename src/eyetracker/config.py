@@ -220,6 +220,7 @@ def _lire_menus(brut, dossier, reglages, erreurs):
         if brut:
             erreurs.append('menus : il manque le menu "principal" (celui affiché au démarrage)')
         brut = {"principal": [], **brut}
+    brut = {str(nom): boutons for nom, boutons in brut.items()}
     noms = list(brut)
     menus = {}
     for nom, boutons in brut.items():

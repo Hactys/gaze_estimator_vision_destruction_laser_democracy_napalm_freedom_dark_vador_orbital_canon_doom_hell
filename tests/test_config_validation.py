@@ -401,9 +401,6 @@ def test_bouton_est_navigation_calcule():
     assert not config.Bouton("A", [("touches", ["A"])]).navigue
 
 
-@pytest.mark.xfail(strict=True, reason="bug: un nom de menu non textuel (clé YAML « 2: ») fait planter "
-                                       "difflib.get_close_matches dans _verifier_ouvrir (TypeError au lieu "
-                                       "d'ErreurConfig) ; les noms de menus ne sont pas convertis en texte")
 def test_nom_de_menu_numerique(chemin):
     brut = {"menus": {"principal": [{"texte": "A", "action": "ouvrir 2"}], 2: [{"texte": "B", "action": "retour"}]}}
     try:

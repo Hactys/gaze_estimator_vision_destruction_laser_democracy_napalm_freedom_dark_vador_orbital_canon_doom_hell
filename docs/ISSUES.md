@@ -29,7 +29,7 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | [1](#1) | [x] fermé | haute | tracker | Une calibration sauvegardée incomplète fait planter l'application au lancement |
 | [2](#2) | [x] fermé | haute | éditeur | Fermer l'éditeur dès son ouverture le fait planter |
 | [3](#3) | [x] fermé | haute | banc | L'analyse plante avec une seule fixation exploitable |
-| [4](#4) | [ ] ouvert | haute | config | Un nom de menu numérique fait planter la validation |
+| [4](#4) | [x] fermé | haute | config | Un nom de menu numérique fait planter la validation |
 | [5](#5) | [ ] ouvert | haute | actions | `parler` plante si `voix.piper` est vide |
 | [6](#6) | [ ] ouvert | moyenne | éditeur | Un petit nombre décimal enregistré par l'éditeur rend le fichier invalide |
 | [7](#7) | [ ] ouvert | moyenne | actions | Le port d'une adresse HTTP n'est pas vérifié |
@@ -121,7 +121,7 @@ d'index : `IndexError`.
 
 ## <a id="4"></a>#4 — Un nom de menu numérique fait planter la validation de la config
 
-**État** : ouvert · **Priorité** : haute · **Étiquettes** : `plantage`, `validation`
+**État** : fermé · **Priorité** : haute · **Étiquettes** : `plantage`, `validation`
 **Où** : [config.py:218](../src/eyetracker/config.py#L218), utilisé par `_verifier_ouvrir`
 ([actions.py:181](../src/eyetracker/actions.py#L181))
 

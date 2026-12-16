@@ -530,24 +530,51 @@ class Rendu:
         pygame.display.flip()
         self.voile, self.tout, self.anim, self.toast = motif, True, None, None
 
+    def _jauges_calibration(self, jauges, cx, y):
+        """Trois petites jauges sous la cible (phase « tête en mouvement ») : amplitude déjà atteinte
+        par la tête, pleine quand le seuil de la calibration est franchi. [(nom, valeur, seuil, unité)]."""
+        ecran, h = self.ecran, round(self.petit * 0.5)
+        larg = round(self.petit * 7)
+        etiq = max(self.texte(nom, self.petit, self.t["texte_doux"]).get_width() for nom, *_ in jauges)
+        x0 = min(max(cx - (etiq + larg) // 2, self.d.marge), max(self.d.w - self.d.marge - etiq - larg, self.d.marge))
+        for k, (nom, val, seuil, unite) in enumerate(jauges):
+            ligne = y + k * round(self.petit * 1.5)
+            atteint = val >= seuil
+            img = self.texte(nom, self.petit, self.t["texte"] if atteint else self.t["texte_doux"])
+            ecran.blit(img, img.get_rect(midleft=(x0, ligne)))
+            barre = pygame.Rect(x0 + etiq + self.petit // 2, ligne - h // 2, larg - self.petit // 2, h)
+            pygame.draw.rect(ecran, self.t["piste"], barre, border_radius=h // 2)
+            plein = barre.copy()
+            plein.width = round(barre.width * min(val / seuil, 1.0)) if seuil > 0 else barre.width
+            if plein.width > 0:
+                pygame.draw.rect(ecran, self.accent if atteint else self.t["alerte"], plein, border_radius=h // 2)
+
     def dessiner_calibration(self, etat):
-        """etat = tracker.calibration_state() : (cible, fraction, en_collecte, index, total, consigne)."""
+        """etat = tracker.calibration_state() : (cible ou None, fraction, en_collecte, index, total,
+        consigne[, extra]). `extra` (v2) : "titre", "compte" (pause de contrôle), "jauges" (phase 2)."""
         ecran = self.ecran
         ecran.fill(self.t["fond"])
         if etat is not None:
-            (tx, ty), frac, collecte, idx, total, *reste = etat
+            cible, frac, collecte, idx, total, *reste = etat
             consigne = reste[0] if reste else ("", "")
-            x, y = round(tx * self.d.w), round(ty * self.d.h)
+            extra = reste[1] if len(reste) > 1 else {}
             R = self.r_anneau + 8
-            pygame.gfxdraw.aacircle(ecran, x, y, R, self.t["piste"])
-            col = self.accent if collecte else self.t["texte_doux"]
-            r = max(4, round(R * 0.85 * (1 - frac)))
-            pygame.gfxdraw.filled_circle(ecran, x, y, r, col)
-            pygame.gfxdraw.aacircle(ecran, x, y, r, col)
-            pygame.gfxdraw.filled_circle(ecran, x, y, 3, self.t["texte"])
-            img = self.texte(f"Calibration {idx}/{total} — fixe le point   (Échap = annuler)",
-                             self.petit, self.t["texte_doux"])
+            if cible is not None:
+                x, y = round(cible[0] * self.d.w), round(cible[1] * self.d.h)
+                pygame.gfxdraw.aacircle(ecran, x, y, R, self.t["piste"])
+                col = self.accent if collecte else self.t["texte_doux"]
+                r = max(4, round(R * 0.85 * (1 - frac)))
+                pygame.gfxdraw.filled_circle(ecran, x, y, r, col)
+                pygame.gfxdraw.aacircle(ecran, x, y, r, col)
+                pygame.gfxdraw.filled_circle(ecran, x, y, 3, self.t["texte"])
+                if extra.get("jauges"):
+                    self._jauges_calibration(extra["jauges"], x, y + R + self.petit)
+            titre = extra.get("titre") or f"Calibration {idx}/{total} — fixe le point   (Échap = annuler)"
+            img = self.texte(titre, self.petit, self.t["texte_doux"])
             ecran.blit(img, img.get_rect(midtop=(self.d.w // 2, self.d.marge)))
+            if extra.get("compte") is not None:   # pause de contrôle : le temps qui reste, au centre
+                img = self.texte(f"{math.ceil(extra['compte'])} s", round(self.petit * 2.2), self.t["texte"])
+                ecran.blit(img, img.get_rect(center=(self.d.w // 2, self.d.h // 2 + 2.2 * self.petit)))
             for k, ligne in enumerate(consigne):  # consigne au centre : aucune cible n'y est dessinée
                 if ligne:
                     img = self.texte(ligne, self.petit, self.t["texte"])

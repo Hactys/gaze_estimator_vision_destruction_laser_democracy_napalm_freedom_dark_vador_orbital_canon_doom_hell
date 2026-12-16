@@ -520,7 +520,7 @@ def scene(faux_tracker, horloge, tete):
     from types import SimpleNamespace
     cam_p = v2.Camera(PW, PH)
     rng = np.random.default_rng(8)
-    s = SimpleNamespace(cible=(0.5, 0.5), yaw=0.0, pitch=0.0, decalage=(0, 0, 0), trackers=[])
+    s = SimpleNamespace(cible=(0.5, 0.5), yaw=0.0, pitch=0.0, decalage=(0, 0, 0), derive=(0.0, 0.0), trackers=[])
 
     def brancher(t):
         t.cap.image = np.full((PH, PW, 3), 128, np.uint8)
@@ -529,6 +529,8 @@ def scene(faux_tracker, horloge, tete):
             if t.cal is not None:
                 sd_deg, sd_cm = (3.0, 1.0) if t.cal.kind == "head" else (0.3, 0.1)
                 lmk = regarder(tete, t.cal.target, cam_p, *rng.normal(0, sd_deg, 2), rng.normal(0, sd_cm, 3))
+            elif t.ctrl is not None and t.ctrl.target is not None:   # contrôle de dérive : cible + dérive simulée
+                lmk = regarder(tete, (t.ctrl.target[0] + s.derive[0], t.ctrl.target[1] + s.derive[1]), cam_p)
             else:
                 lmk = regarder(tete, s.cible, cam_p, s.yaw, s.pitch, s.decalage)
             return resultat(lmk, PW, PH)
@@ -560,13 +562,17 @@ def test_v2_calibration_complete_par_step(scene, tete, tmp_path, monkeypatch):
         if not t.calibrating:
             break
         hints.add(t.calibration_hint)
-    assert len(hints) == 2                            # consigne « immobile » puis « bouge la tête »
+    # consigne « immobile », puis les trois consignes de la phase « tête », puis la pause de contrôle
+    assert "Fixe le point, tête immobile" in hints and "Détends-toi et regarde l'écran normalement" in hints
+    assert {"Garde les yeux sur le point et " + c for c in v2.CAL_HEAD_CONSIGNES} <= hints
     assert t.calibrated, t.status
     assert not t.calibration_a_refaire, t.message_calibration
     assert t.status.startswith("CALIBRE 3D") and "ATTENTION" not in t.status
     assert np.all(t.erreur_calibration < 5e-3)
     assert t.distance_calibration == pytest.approx(51.0, abs=1.0)
     assert fichier.exists() and t.base_model is t.model
+    assert t.controle_calibration is not None and not t.controle_calibration["depasse"]
+    assert t.echantillons_calibration()["landmarks"].shape[0] > 500
 
     scene.cible, scene.yaw, scene.pitch, scene.decalage = (0.2, 0.3), 10.0, -6.0, (3, -2, 6)
     scene.avancer(t, 5)
@@ -657,12 +663,12 @@ def test_v2_calibration_hint_et_state(scene):
     t.start_calibration()
     scene.avancer(t)
     assert t.calibration_hint == "Fixe le point, tête immobile"
-    cible, frac, collecte, idx, total = t.calibration_state()
+    cible, frac, collecte, idx, total, *_ = t.calibration_state()
     assert (idx, total) == (1, 19) and not collecte and 0 <= frac < 1
     t.cal.idx = 16
     t.cal.t0 = v2.time.monotonic() - v2.CAL_HEAD_SETTLE_S - 0.5
-    assert "bouge doucement la tête" in t.calibration_hint
-    cible, frac, collecte, idx, _ = t.calibration_state()
+    assert t.calibration_hint.startswith("Garde les yeux sur le point et ")
+    cible, frac, collecte, idx, *_ = t.calibration_state()
     assert cible == v2.CAL_HEAD_TARGETS[0] and collecte and idx == 17
     t.cancel_calibration()
     scene.avancer(t)

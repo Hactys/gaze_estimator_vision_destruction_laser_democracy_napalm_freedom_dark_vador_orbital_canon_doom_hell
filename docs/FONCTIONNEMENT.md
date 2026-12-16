@@ -267,7 +267,7 @@ par moindres carrés pondérés (bruit `RECAL_NOISE` = 0,03 par image, poids `re
 
 La v2 ne cherche plus à *apprendre* comment la tête influence le point regardé : elle le *calcule* par géométrie. Elle reconstruit la tête en 3D, place les globes oculaires dedans, en déduit un rayon de regard en 3D et l'intersecte avec le plan de l'écran. Tourner ou déplacer la tête change la pose et l'origine du rayon, et la géométrie compense d'elle-même.
 
-L'API est la même que la v1 (`gaze`, `calibrating`, `calibrated`, `start_calibration`…). La v2 ajoute `head_pose`, `calibration_hint`, `save_calibration` et `load_calibration`.
+L'API est la même que la v1 (`gaze`, `calibrating`, `calibrated`, `start_calibration`…). La v2 ajoute `head_pose`, `calibration_hint`, `save_calibration` et `load_calibration`, ainsi que trois attributs pour le banc : `diag` (mesures de la dernière image : `ap`, `fl`, `bv`, `lum`, et les angles œil/tête `theta` et `phi` avant correction ; `None` sans visage ; dict remplacé d'un bloc à chaque image), `echantillons_calibration()` (échantillons bruts de la dernière calibration, prêts pour `np.savez_compressed`) et `controle_calibration` (résultat du contrôle de dérive, § 6.9).
 
 ### 6.1 Repères et conventions
 
@@ -359,7 +359,7 @@ Le modèle a **23 paramètres** :
 
 `predict_with(p, obs)` calcule :
 
-1. **Correction des angles** : avec la base `f = [1, θ, φ, θ², φ², θφ, bv]` (`bv` = blendshapes haut/bas),
+1. **Correction des angles** : avec la base `f = [1, θ, φ, θ², φ², θφ, bv]` (`bv` = `feats[3]`, les blendshapes `eyeLookDown − eyeLookUp`),
 
 $$
 \theta' = \theta + f \cdot p_{TH}, \qquad \varphi' = \varphi + f \cdot p_{PH}
@@ -396,14 +396,19 @@ $$
 
 ### 6.9 Calibration v2 (`Calibration3D`)
 
-Elle se fait en deux phases :
+Elle se fait en deux phases, suivies d'un contrôle de dérive :
 
 | Phase | Cibles | Stabilisation | Collecte | Minimum d'échantillons | Consigne |
 | --- | --- | --- | --- | --- | --- |
 | Tête fixe | 16 (grille 4×4, ordre aléatoire) | 0,8 s | 2,0 s | 15 | « Fixe le point, tête immobile » |
-| Tête en mouvement | 3 : (0,5 ; 0,5), (0,25 ; 0,3), (0,75 ; 0,7) | 1,0 s | 4,5 s | 30 | « Garde les yeux sur le point et bouge doucement la tête » |
+| Tête en mouvement | 3 : (0,5 ; 0,5), (0,25 ; 0,3), (0,75 ; 0,7) | 1,0 s | 4,5 s | 30 | « Garde les yeux sur le point et… » (consigne qui alterne, voir ci-dessous) |
+| Contrôle de dérive | pause de 10 s, puis 3 : (0,5 ; 0,5), (0,25 ; 0,8), (0,75 ; 0,8) | 0,8 s | 1,5 s | 10 | « Détends-toi et regarde l'écran normalement » (pause) |
 
-Durée totale : environ 61 s. Comme en v1, une cible ratée est recommencée jusqu'à 2 fois, puis ignorée.
+Durée totale : environ 61 s pour les deux phases, plus 17 s de contrôle (désactivable : `controle_calibration=False`).
+
+**Guidage de la phase 2.** L'interface a besoin de savoir si la tête bouge assez. Dès la première cible « tête », le tracker construit un modèle de tête provisoire avec les cibles fixes déjà collectées et mesure, image par image, la pose de la tête. `calibration_state()` expose alors (7ᵉ élément, clé `jauges`) l'amplitude déjà atteinte sur la cible en cours, en écart-type de yaw, de pitch (°) et de distance (cm), à comparer à `CAL_HEAD_MIN_SD_DEG` (2°) et `CAL_HEAD_MIN_SD_CM` (0,5 cm), seuils de `defauts_mouvement`. L'interface dessine trois petites jauges sous la cible, qui se remplissent jusqu'au seuil. `calibration_hint` alterne toutes les 1,5 s entre « tourne la tête à gauche et à droite », « lève et baisse la tête » et « avance et recule la tête ».
+
+Comme en v1, une cible ratée est recommencée jusqu'à 2 fois, puis ignorée.
 
 Particularité : la v2 garde les **landmarks bruts** de chaque échantillon, et non des mesures. Le modèle de tête n'existe pas encore pendant la calibration ; il est construit à la fin à partir de toutes les images, puis chaque échantillon est remesuré avec lui.
 
@@ -420,6 +425,10 @@ Particularité : la v2 garde les **landmarks bruts** de chaque échantillon, et 
    - phase 2 : yaw ou pitch sous `CAL_HEAD_MIN_SD_DEG` (2°), ou distance sous `CAL_HEAD_MIN_SD_CM` (0,5 cm) ⇒ « la tête n'a pas assez bougé sur les derniers points ».
 
    En cas de défaut, la calibration est **gardée**, mais `calibration_a_refaire` passe à vrai, le statut contient « ATTENTION » et le message conseille de recommencer. Comme en v1, on ne refuse pas : une v2 calibrée tête fixe reste exacte tant que la tête ne bouge pas (132 px au banc du 9/12), mais elle amplifie les mouvements de tête (215 px/° en yaw).
+
+**Contrôle de dérive (`ControleDerive`).** La validation croisée ne voit pas ce qui se passe *après* la calibration (le 16/12, erreur validée de 1,0° et regard décalé de 5° trente secondes plus tard : paupières qui se relâchent, posture). Une fois le modèle ajusté, installé et sauvegardé, le tracker laisse donc 10 s à l'utilisateur pour se détendre, puis lui présente trois cibles de contrôle. Elles sont prédites avec le modèle ajusté et **ne servent pas à l'ajustement**. Le biais moyen est la moyenne, sur les cibles, de (prédiction − cible). Si sa norme dépasse 1,5° (quand la taille physique de l'écran et la distance sont connues, comme pour `texte_erreur`), ou sinon 7 % de la hauteur de la fenêtre, la calibration est **gardée et sauvegardée**, mais `calibration_a_refaire` passe à vrai avec le message « le regard s'est décalé depuis la calibration (… px vers le haut/bas…) – recommence (C) ». `controle_calibration` contient `biais_px`, `norme_px`, `seuil_px`, `depasse` et `en_pixels` (faux si la taille de la fenêtre est inconnue : les valeurs sont alors des fractions de la fenêtre). Échap pendant le contrôle (pause comprise) garde le modèle ajusté, sans résultat de contrôle. Pendant le contrôle, `calibrating` reste vrai et la recalibration au clic est inactive.
+
+**Échantillons.** À la fin de l'ajustement, le tracker garde de quoi réajuster le modèle hors ligne (`echantillons_calibration()`) : landmarks utiles (points rigides, yeux, iris), `bv` (la valeur réellement utilisée), cible, groupe, type (`fix`/`head`), `yaw`, `pitch`, `dist` (pose mesurée avec le modèle final) et `ap` (ouverture des yeux), plus la taille de l'image et le rapport focale/largeur.
 
 La phase « tête en mouvement » est essentielle. Tête immobile, plusieurs paramètres ne se distinguent pas : le gain réel des angles d'œil et l'échelle de distance donnent le même point à l'écran. Faire bouger la tête en gardant les yeux sur la cible sépare ces effets. À l'inverse, bouger la tête pendant les 16 cibles fixes dégrade l'exactitude (banc du 9/12 : décalage vertical constant de ≈ 200 px).
 
@@ -445,7 +454,7 @@ Le point reçoit un **poids** (`poids_recalibration(regard, case)`) qui dépend 
 2. Au clic, il prend les mesures des `recalibration_fenetre` secondes (0,4 s) qui précèdent l'instant du clic. Il en faut au moins 3. Comme la fixation dure `duree_clic` (2 s), ces images sont bien prises pendant que l'œil était posé sur le bouton.
 3. Le point `(observations, cible − offset)` est ajouté à une **fenêtre glissante** de `recalibration_points_max` points (20). L'offset de recentrage est retiré, parce que le modèle prédit le regard avant recentrage.
 4. `_refit_recal` réajuste **seulement 4 paramètres** (`RECAL_PARAMS = [6, 13, 7, 15]`) : l'offset de θ, l'offset de φ, le gain de θ et le gain de φ. Ces corrections portent sur les angles œil/tête : elles restent donc valables quand la tête bouge, contrairement à un simple décalage du curseur.
-5. Poids d'un point d'âge `k` (0 = le plus récent) : `poids du clic × recalibration_poids × recalibration_oubli^k`, réparti entre ses images. Les vieux clics s'effacent exponentiellement.
+5. Poids d'un point d'âge `k` (0 = le plus récent) : `poids du clic × recalibration_poids × recalibration_oubli^k`, réparti entre ses images. **Mise en place :** un point ajouté moins de `recal_mise_en_place_s` secondes après la fin de la calibration (ou après `load_calibration`) a son poids de clic multiplié par `recal_mise_en_place_facteur`, parce que le regard se décale surtout pendant la première minute (§ 14). Par défaut (0 s, facteur 1), rien ne change. Ce sont deux paramètres du constructeur ; la configuration ne les passe pas encore. Les vieux clics s'effacent exponentiellement.
 6. La calibration (C) reste l'**ancre** : elle n'est pas réajustée, et un a priori `δ / RECAL_SIGMA` (0,15 rad pour les offsets, 0,2 pour les gains) ramène la correction vers 0. Quelques clics mal placés ne peuvent donc pas détruire la calibration.
 7. Levenberg-Marquardt en 15 itérations au plus, en repartant de la correction précédente. Le nouveau modèle vaut `paramètres de base + δ`.
 
@@ -453,7 +462,7 @@ Le point reçoit un **poids** (`poids_recalibration(regard, case)`) qui dépend 
 
 ### 6.11 Sauvegarde de la calibration
 
-Le fichier v2 contient la forme de la tête, les centres des globes, le rapport `focale / largeur` et les paramètres du modèle de base (sans la recalibration au clic). Au rechargement, la caméra est recréée si aucune image n'a encore été lue. Le mécanisme (automatique, commun aux deux trackers) est décrit au § 7 « Sauvegarde de la calibration ».
+Le fichier v2 contient la forme de la tête, les centres des globes, le rapport `focale / largeur`, les paramètres du modèle de base (sans la recalibration au clic) et `bv_index` (indice de la feature lue comme `bv`, 3). Un fichier sans cette clé date d'avant la correction de l'entrée `bv` (la v2 lisait alors `fl`) : il est refusé avec « Calibration d'une autre version : ignorée », sans toucher aux calibrations v1. Au rechargement, la caméra est recréée si aucune image n'a encore été lue. Le mécanisme (automatique, commun aux deux trackers) est décrit au § 7 « Sauvegarde de la calibration ».
 
 ### 6.12 Avant la calibration
 
@@ -1008,6 +1017,7 @@ Ces fichiers sont les étapes qui ont mené à `src/eyetracker/`. Ils ne sont pl
 - **Retard d'une image** : le tampon de `SortieRegard` ajoute ≈ 40 ms au regard, en échange du rejet des images aberrantes avant un clignement.
 - **Exposition fixe non testée** : `avance.exposition_camera` est codée et testée sans caméra, mais pas encore sur une vraie webcam ; l'unité dépend du pilote.
 - **Degrés dans l'application** : la largeur physique de l'écran n'y est pas connue, l'erreur de calibration ne s'affiche donc qu'en pixels (le banc, lui, renseigne `largeur_ecran_cm`).
-- **v2 : `bv`** : la v2 lit `feats[2]` (`fl`) là où elle croit lire `bv` (`feats[3]`). C'est cohérent entre calibration et prédiction ; le corriger invaliderait les calibrations sauvegardées.
+- **v2 : calibrations d'avant la correction de `bv`** : la v2 lisait `feats[2]` (`fl`, qui dépend des paupières) à la place de `bv` (`feats[3]`). Corrigé : les anciennes calibrations v2 sont refusées (« autre version ») et il faut recalibrer. Les calibrations v1 ne sont pas concernées.
+- **v2 : dérive après la calibration** : sur les passations du 14 et du 16/12, le regard dérivait vers le haut dans la minute suivant la calibration. La correction de `bv` est la piste principale, pas encore confirmée par une passation. En attendant, le contrôle de dérive (§ 6.9) prévient l'utilisateur, et la mise en place de la recalibration au clic (§ 6.10) accélère la correction.
 - **Géométrie supposée** : champ de la caméra de 60°, IPD de 6,3 cm, rayon du globe de 1,15 cm, écran dans le plan de la caméra. La calibration en corrige une partie (focale, inclinaison de l'écran, gains), mais une webcam très grand-angle ou un écran très éloigné de la caméra dégradent le résultat.
 - **Tests limités** : `tests/` couvre la configuration, l'analyse des actions, le filtre One Euro, la table AZERTY, le diagnostic de qualité, la sortie du regard (clignements, sauts, filtre), le `Selecteur` (tolérance de sortie), le poids de la recalibration au clic, les contrôles de fin de calibration, le banc de mesure (sur tracker simulé), la sauvegarde de la calibration (trackers construits avec une caméra et un détecteur factices, sans visage) et l'en-tête de l'interface ; pas encore la géométrie v2 ni le suivi sur un vrai visage.

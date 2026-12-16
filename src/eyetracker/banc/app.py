@@ -8,6 +8,7 @@
     eyetracker-banc --souris              # la souris remplace le regard (tester le déroulé)
     eyetracker-banc --etapes poursuite    # une seule étape ; plusieurs : --etapes fixation,tete
                                           # (fixation, poursuite, selection, tete ; toujours dans cet ordre)
+    eyetracker-banc --no-calib            # sans calibrer : recharge la calibration sauvegardée
     eyetracker-banc --analyser resultats_banc/2026-12-09_14h30_v1     # refaire l'analyse / le rapport
     eyetracker-banc --comparer DOSSIER_V1 DOSSIER_V2                  # tableau comparatif
 
@@ -17,6 +18,8 @@ rythme des cibles sont tirés au hasard (graine enregistrée). Résultats dans
 resultats_banc/<date>_<tracker>/ : mesures.csv, session.json, resultats.json, rapport.html.
 Avec --etapes, seules les étapes choisies sont passées (la calibration reste faite) : leurs cibles sont
 les mêmes que dans le protocole complet de même graine, et le rapport signale la passation partielle.
+Avec --no-calib, la calibration sauvegardée par l'application (calibration/) est rechargée au lieu d'en
+faire une nouvelle ; le banc s'arrête s'il n'y en a pas d'utilisable.
 """
 import argparse
 import math
@@ -362,6 +365,20 @@ def _creer_tracker(args, cfg):
     return creer_tracker(cfg.avance, args.v2), "v2" if args.v2 else "v1"
 
 
+def _recharger_calibration(tracker, cfg, v2):
+    """Option --no-calib : installe la calibration sauvegardée par l'application et la décrit pour le
+    rapport. Lève ValueError s'il n'y en a pas d'utilisable."""
+    from ..main import fichier_calibration
+    fichier = fichier_calibration(cfg.avance, v2)
+    if fichier is None:
+        raise ValueError("avance.sauvegarder_calibration est désactivé dans la configuration.")
+    if not fichier.exists():
+        raise ValueError(f"aucune calibration sauvegardée ({fichier}).")
+    tracker.load_calibration(fichier)
+    date = datetime.fromtimestamp(fichier.stat().st_mtime)
+    return f"rechargée (--no-calib), enregistrée le {date:%Y-%m-%d %H:%M}"
+
+
 def _phases_en_texte(phases):
     if len(phases) == 1:
         return f"une seule phase ({phases[0].titre.lower()})"
@@ -411,6 +428,15 @@ def passation(args):
         largeur_cm *= w / ecran_ref[0]
 
     tracker, nom = _creer_tracker(args, cfg)
+    recharge = None
+    if args.no_calib and nom in ("v1", "v2"):
+        try:
+            recharge = _recharger_calibration(tracker, cfg, args.v2)
+        except ValueError as e:  # utils.ErreurCalibration : fichier illisible, autre version, autre caméra
+            tracker.close()
+            pygame.quit()
+            print(f"Calibration impossible à recharger : {e}\nLance le banc sans --no-calib.")
+            sys.exit(1)
     if hasattr(tracker, "taille_ecran"):   # erreur de calibration affichée en px / degrés
         tracker.taille_ecran = (w, h)
     if hasattr(tracker, "largeur_ecran_cm"):
@@ -433,6 +459,8 @@ def passation(args):
 
     p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto, session=session)
     calib = "calibration " + ("≈ 65 s" if args.v2 else "≈ 45 s") if nom in ("v1", "v2") else "pas de calibration"
+    if recharge:
+        calib = "calibration sauvegardée rechargée"
     try:
         p.attendre([
             "Ce banc mesure la précision et la réactivité de l'eye tracker.",
@@ -442,7 +470,9 @@ def passation(args):
             "Installe-toi comme pour une utilisation normale, et regarde chaque point sans le quitter des yeux.",
             "Le curseur n'est pas affiché : c'est voulu, il ne faut pas le suivre."],
             "Banc de mesure de l'eye tracker", "Espace : commencer   ·   Échap : quitter")
-        if nom in ("v1", "v2"):
+        if recharge:
+            session["calibration"] = recharge
+        elif nom in ("v1", "v2"):
             session["calibration"] = p.calibrer()
         for k, ph in enumerate(phases, 1):
             p.phase(ph, k, len(phases))
@@ -503,6 +533,8 @@ def main(argv=None):
     ap.add_argument("--graine", type=int, help="graine de l'ordre et du rythme des cibles (défaut : au hasard)")
     ap.add_argument("--etapes", type=_etapes, metavar="NOM[,NOM...]",
                     help="ne passer que ces étapes : fixation, poursuite, selection, tete (défaut : toutes)")
+    ap.add_argument("--no-calib", action="store_true",
+                    help="ne pas calibrer : recharger la calibration sauvegardée par l'application")
     ap.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 

@@ -904,9 +904,12 @@ eyetracker-banc --analyser resultats_banc/<passation>
 eyetracker-banc --comparer resultats_banc/<a> resultats_banc/<b>
 eyetracker-banc --simulation                     # tracker simulé aux défauts connus, sans caméra
 eyetracker-banc --etapes poursuite               # une seule étape ; plusieurs : --etapes fixation,tete
+eyetracker-banc --no-calib                       # sans calibrer : recharge la calibration sauvegardée
 ```
 
 **Passer une partie du banc** (`--etapes`) : les noms possibles sont `fixation`, `poursuite`, `selection` et `tete`, séparés par des virgules. Les accents et les majuscules sont acceptés, un nom inconnu est refusé avec la liste des noms possibles (`protocole.lire_etapes`). Les étapes choisies sont toujours jouées dans l'ordre du protocole, et la calibration reste faite. `protocole.selectionner` construit le protocole complet, puis le filtre : avec la même `--graine`, une étape a exactement les mêmes cibles et le même rythme que dans une passation complète. `session.json` enregistre la liste dans `etapes` (`null` pour un banc complet, ou si les quatre étapes sont demandées). L'analyse ne calcule que les métriques des étapes présentes, et le rapport ajoute aux limites « Passation partielle (étapes : …) » : le verdict ne porte que sur les critères mesurés.
+
+**Passer sans calibrer** (`--no-calib`) : au lieu de calibrer, le banc recharge la calibration sauvegardée par l'application (`calibration/calibration_v1.npz`, ou `_v2` avec `--v2`). Il s'arrête avec un message s'il n'y en a pas, si le fichier est refusé (autre caméra, autre résolution) ou si `avance.sauvegarder_calibration` est désactivé. La ligne « Calibration » du rapport indique qu'elle a été rechargée, avec sa date d'enregistrement : les mesures incluent alors la dérive depuis cette date. Une calibration faite pendant le banc n'est pas sauvegardée. Sans effet avec `--souris` et `--simulation`.
 
 ### 12.1 Modules
 

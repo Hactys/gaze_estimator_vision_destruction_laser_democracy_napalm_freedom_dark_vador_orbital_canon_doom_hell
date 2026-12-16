@@ -61,6 +61,7 @@ eyetracker-banc --analyser resultats_banc/<passation>  # refaire l'analyse / le 
 eyetracker-banc --simulation          # démonstration sans caméra (tracker simulé aux défauts connus)
 eyetracker-banc --graine 12345        # rejouer un ordre de cibles donné (défaut : tiré au hasard)
 eyetracker-banc --etapes fixation,tete   # ne passer que certaines étapes (fixation, poursuite, selection, tete)
+eyetracker-banc --no-calib               # sans calibrer : recharge la calibration sauvegardée
 ```
 
 Moins de 3 minutes calibration comprise (≈ 110 s de mesures) : 15 fixations (exactitude, stabilité,

@@ -410,3 +410,56 @@ def test_etapes_invalides_refusees(capsys):
         app.main(["--simulation", "--etapes", "fixation,calibration"])
     assert e.value.code == 2
     assert "calibration" in capsys.readouterr().err
+
+
+# --- option --no-calib ----------------------------------------------------------------------------
+class TrackerRechargeable(FauxTracker):
+    """Tracker « réel » factice : sait relire une calibration, ne doit pas être recalibré."""
+    calibrating, calibrated, status = False, False, "non calibré"
+
+    def __init__(self, refus=None):
+        super().__init__()
+        self.refus, self.charges, self.ferme = refus, [], False
+
+    def load_calibration(self, fichier):
+        if self.refus:
+            raise ValueError(self.refus)
+        self.charges.append(fichier)
+        self.calibrated, self.status = True, "CALIBRE (rechargee)"
+
+    def start_calibration(self):
+        raise AssertionError("la calibration ne doit pas être lancée")
+
+    def close(self):
+        self.ferme = True
+
+
+def lancer_sans_calib(tmp_path, monkeypatch, tracker, *options):
+    from eyetracker import main
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+    monkeypatch.setattr(main, "DOSSIER_CALIBRATION", tmp_path)
+    monkeypatch.setattr(app, "_creer_tracker", lambda args, cfg: (tracker, "v2" if args.v2 else "v1"))
+    monkeypatch.setattr(app.Passation, "phase", lambda self, ph, k, n: None)
+    app.main([str(tmp_path / "absent.yaml"), "--no-calib", "--fenetre", "--auto", "--sortie",
+              str(tmp_path / "res"), *options])
+
+
+@pytest.mark.parametrize("options, version", [((), "v1"), (("--v2",), "v2")])
+def test_no_calib_recharge_la_calibration_sauvegardee(tmp_path, monkeypatch, options, version):
+    fichier = tmp_path / f"calibration_{version}.npz"
+    fichier.write_bytes(b"x")
+    tracker = TrackerRechargeable()
+    lancer_sans_calib(tmp_path, monkeypatch, tracker, *options)
+    assert tracker.charges == [fichier] and tracker.ferme
+
+
+@pytest.mark.parametrize("refus", [None, "autre caméra"])
+def test_no_calib_sans_calibration_utilisable(tmp_path, monkeypatch, capsys, refus):
+    if refus:
+        (tmp_path / "calibration_v1.npz").write_bytes(b"x")
+    tracker = TrackerRechargeable(refus)
+    with pytest.raises(SystemExit) as e:
+        lancer_sans_calib(tmp_path, monkeypatch, tracker)
+    assert e.value.code == 1 and tracker.ferme
+    assert (refus or "calibration_v1.npz") in capsys.readouterr().out

@@ -82,8 +82,14 @@ RECAL_WEIGHT = 1.0       # poids du point le plus récent (face à l'a priori qu
 RECAL_DECAY = 0.8        # à chaque nouveau point, le poids des précédents est multiplié par ce facteur
 RECAL_MAX_POINTS = 20    # taille de la fenêtre glissante
 RECAL_WINDOW_S = 0.5     # images prises avant l'instant du point
-RECAL_PARAMS = np.array([6, 13, 7, 15])   # offset θ, offset φ, gain θ, gain φ (voir P_TH / P_PH)
+# Paramètres recalibrés au clic : RECAL_PARAMS (offset θ, offset φ, gain θ, gain φ), défini avec P_TH / P_PH
 RECAL_SIGMA = np.array([0.15, 0.15, 0.2, 0.2])  # a priori : rad pour les offsets, sans unité pour les gains
+
+# Consigne « plisse légèrement les yeux » : fait varier l'ouverture `ap` pendant la calibration pour que
+# le modèle apprenne l'effet des paupières sur φ.
+CAL_PLISSER = 3          # nombre de cibles fixes où l'on plisse les yeux (0 = pas de consigne)
+CAL_AP_MIN_CV = 0.04     # variation relative minimale de l'ouverture (écart-type / moyenne) sur la calibration
+AP_ECHELLE = 0.1         # `ap` centré est divisé par cette échelle : le coefficient est en rad par 0,1 d'ouverture
 
 FIT_SIGMA = 0.03        # bruit typique par échantillon (fraction de fenêtre), échelle de la perte robuste
 MODEL_MAX_FRAMES = 150  # images utilisées pour construire le modèle de tête
@@ -247,20 +253,27 @@ class HeadModel:
 
 
 # --- Modèle de regard géométrique -----------------------------------------------------------------
-def _basis(ang, bv):
+def _basis(ang, bv, ap=None):
+    """Base de la correction des angles. `ap` : ouverture des yeux centrée et mise à l'échelle
+    (voir GeoGazeModel.ap_centre) ; None = terme nul."""
     th, ph = ang[:, 0], ang[:, 1]
-    return np.stack([np.ones_like(th), th, ph, th * th, ph * ph, th * ph, bv], axis=1)
+    ap = np.zeros_like(th) if ap is None else ap
+    return np.stack([np.ones_like(th), th, ph, th * th, ph * ph, th * ph, bv, ap], axis=1)
 
 
-N_BASIS = 7
-# Paramètres : 0-5 affine plan->fenêtre | 6-12 correction θ | 13-19 correction φ |
-#              20-21 inclinaison de l'écran (autour de x, y) | 22 log(facteur de focale)
-P_SCREEN, P_TH, P_PH, P_TILT, P_KF, N_PARAMS = 0, 6, 13, 20, 22, 23
+N_BASIS = 8
+# Paramètres : 0-5 affine plan->fenêtre | 6-13 correction θ | 14-21 correction φ |
+#              22-23 inclinaison de l'écran (autour de x, y) | 24 log(facteur de focale)
+# Dernier terme de chaque base : ouverture des yeux (paupières). Il n'agit que sur φ : l'a priori de θ
+# est quasi nul, ce qui le désactive.
+P_SCREEN, P_TH, P_PH, P_TILT, P_KF, N_PARAMS = 0, 6, 14, 22, 24, 25
+P_AP = N_BASIS - 1       # position du terme d'ouverture dans un bloc de correction
 PRIOR_SIGMA = np.full(N_PARAMS, np.inf)
-PRIOR_SIGMA[P_TH:P_TH + N_BASIS] = [0.15, 0.5, 0.2, 1.0, 1.0, 1.0, 0.2]
-PRIOR_SIGMA[P_PH:P_PH + N_BASIS] = [0.15, 0.2, 0.6, 1.0, 1.0, 1.0, 0.4]
+PRIOR_SIGMA[P_TH:P_TH + N_BASIS] = [0.15, 0.5, 0.2, 1.0, 1.0, 1.0, 0.2, 1e-3]
+PRIOR_SIGMA[P_PH:P_PH + N_BASIS] = [0.15, 0.2, 0.6, 1.0, 1.0, 1.0, 0.4, 0.15]
 PRIOR_SIGMA[P_TILT:P_TILT + 2] = 0.35
 PRIOR_SIGMA[P_KF] = 0.3
+RECAL_PARAMS = np.array([P_TH, P_PH, P_TH + 1, P_PH + 2])   # offset θ, offset φ, gain θ, gain φ
 
 
 def levenberg_marquardt(fun, p, iters=60, tol=1e-8):
@@ -294,12 +307,20 @@ def levenberg_marquardt(fun, p, iters=60, tol=1e-8):
 class GeoGazeModel:
     """Rayon de regard 3D (origine entre les yeux, direction R·g(θ',φ')) ∩ plan de l'écran."""
 
-    def __init__(self, params=None):
+    def __init__(self, params=None, ap_ref=0.0):
         self.p = params
+        self.ap_ref = float(ap_ref)   # ouverture moyenne de la calibration : le terme d'ouverture est centré dessus
 
     @staticmethod
-    def predict_with(p, obs):
-        f = _basis(obs["ang"], obs["bv"])
+    def ap_centre(obs, ap_ref):
+        """Ouverture des yeux centrée sur celle de la calibration, à l'échelle AP_ECHELLE (0 si absente)."""
+        if "ap" not in obs:
+            return None
+        return (np.asarray(obs["ap"], dtype=float) - ap_ref) / AP_ECHELLE
+
+    @staticmethod
+    def predict_with(p, obs, ap_ref=0.0):
+        f = _basis(obs["ang"], obs["bv"], GeoGazeModel.ap_centre(obs, ap_ref))
         th = obs["ang"][:, 0] + f @ p[P_TH:P_TH + N_BASIS]
         ph = obs["ang"][:, 1] + f @ p[P_PH:P_PH + N_BASIS]
         gh = np.stack([np.cos(ph) * np.sin(th), np.sin(ph), -np.cos(ph) * np.cos(th)], axis=1)
@@ -315,13 +336,19 @@ class GeoGazeModel:
         return np.stack([s[0] * a + s[1] * b + s[2], s[3] * a + s[4] * b + s[5]], axis=1)
 
     def predict(self, obs):
-        return self.predict_with(self.p, obs)
+        return self.predict_with(self.p, obs, self.ap_ref)
 
-    def fit(self, obs, targets, weights, p0=None, iters=60):
+    def fit(self, obs, targets, weights, p0=None, iters=60, ap_ref=None):
+        """`ap_ref` : ouverture de référence (défaut : moyenne pondérée des observations, soit celle de la
+        calibration). Un terme d'ouverture centré ne décale pas le modèle à l'ouverture moyenne."""
+        if ap_ref is None:
+            ap_ref = float(np.average(obs["ap"], weights=weights)) if "ap" in obs and weights.sum() > 0 else 0.0
+        self.ap_ref = float(ap_ref)
+        ref = self.ap_ref
         if p0 is None:
             p0 = np.zeros(N_PARAMS)
             p0[[0, 4]] = 1.0  # identité pour l'affine, puis vrai départ par moindres carrés linéaires
-            ab = self.predict_with(p0, obs)
+            ab = self.predict_with(p0, obs, ref)
             design = np.column_stack([ab, np.ones(len(ab))])
             sw = np.sqrt(weights)[:, None]
             coef = np.linalg.lstsq(design * sw, targets * sw, rcond=None)[0]
@@ -330,7 +357,7 @@ class GeoGazeModel:
         finite = np.isfinite(PRIOR_SIGMA)
 
         def residuals(p):
-            r = ((self.predict_with(p, obs) - targets) / FIT_SIGMA).ravel()
+            r = ((self.predict_with(p, obs, ref) - targets) / FIT_SIGMA).ravel()
             r = np.sign(r) * np.sqrt(2.0 * (np.sqrt(1.0 + r * r) - 1.0))  # perte soft-L1 (robuste)
             return np.concatenate([r * np.repeat(sw, 2), p[finite] / PRIOR_SIGMA[finite]])
 
@@ -338,9 +365,14 @@ class GeoGazeModel:
         return self
 
 
-def stack_obs(obs_list, bvs):
+def stack_obs(obs_list, bvs, aps=None):
+    """Empile des observations. `aps` : ouverture des yeux de chaque image (défaut : la clé « ap » de
+    chaque observation, 0 si elle manque)."""
+    if aps is None:
+        aps = [o.get("ap", 0.0) for o in obs_list]
     return {"O": np.array([o["O"] for o in obs_list]), "R": np.array([o["R"] for o in obs_list]),
-            "ang": np.array([o["ang"] for o in obs_list]), "bv": np.asarray(bvs, dtype=float)}
+            "ang": np.array([o["ang"] for o in obs_list]), "bv": np.asarray(bvs, dtype=float),
+            "ap": np.asarray(aps, dtype=float)}
 
 
 def subset(obs, mask):
@@ -366,6 +398,17 @@ def defauts_mouvement(fix, head):
     return defauts
 
 
+def defauts_ouverture(cv):
+    """Variation d'ouverture des yeux insuffisante : liste de textes courts (vide si tout va bien ou si la
+    consigne « plisse les yeux » n'était pas demandée, cv = None).
+
+    cv : écart-type / moyenne de l'ouverture `ap` sur les cibles fixes. Sans variation, le terme
+    d'ouverture n'est pas appris : il reste à 0 (a priori) et ne corrige rien."""
+    if cv is not None and cv < CAL_AP_MIN_CV:
+        return ["l'ouverture des yeux a trop peu varié (plisse légèrement les yeux quand la consigne le demande)"]
+    return []
+
+
 def group_weights(groups, kinds):
     w = np.zeros(len(groups))
     for g in np.unique(groups):
@@ -382,7 +425,9 @@ class Calibration3D:
     toutes les images, puis les mesures géométriques sont recalculées avec ce modèle.
     """
 
-    def __init__(self, head_phase=True):
+    def __init__(self, head_phase=True, plisser=0):
+        """plisser : nombre de cibles fixes où l'on demande de plisser légèrement les yeux (réparties
+        régulièrement, jamais la première), ou liste des rangs de cibles fixes à plisser."""
         grid = [(CAL_MARGIN + (1 - 2 * CAL_MARGIN) * c / (CAL_COLS - 1),
                  CAL_MARGIN + (1 - 2 * CAL_MARGIN) * r / (CAL_ROWS - 1))
                 for r in range(CAL_ROWS) for c in range(CAL_COLS)]
@@ -390,9 +435,15 @@ class Calibration3D:
         self.steps = [(t, "fix") for t in grid]
         if head_phase:
             self.steps += [(t, "head") for t in CAL_HEAD_TARGETS]
+        n_fix = len(grid)
+        if isinstance(plisser, (int, np.integer)):
+            n = max(0, min(int(plisser), n_fix - 1))
+            self.plisse = {int(round(i)) for i in np.linspace(0, n_fix, n + 2)[1:-1]} if n else set()
+        else:
+            self.plisse = {int(i) for i in plisser if 0 <= int(i) < n_fix}
         self.idx, self.t0, self.retries, self.skipped = 0, None, 0, 0
         self.cur = []
-        self.samples = []  # (landmarks, bv, cible, groupe, type)
+        self.samples = []  # (landmarks, bv, cible, groupe, type, ap)
 
     @property
     def done(self):
@@ -406,6 +457,11 @@ class Calibration3D:
     def kind(self):
         return self.steps[min(self.idx, len(self.steps) - 1)][1]
 
+    @property
+    def plisser_actuel(self):
+        """La cible courante demande de plisser légèrement les yeux."""
+        return not self.done and self.idx in self.plisse
+
     def durations(self):
         return (CAL_HEAD_SETTLE_S, CAL_HEAD_COLLECT_S) if self.kind == "head" else (CAL_SETTLE_S, CAL_COLLECT_S)
 
@@ -413,7 +469,7 @@ class Calibration3D:
         return 0.0 if self.t0 is None else now - self.t0
 
     def update(self, now, sample):
-        """sample = (landmarks (N, 3), bv) si exploitable, sinon None."""
+        """sample = (landmarks (N, 3), bv, ap) si exploitable (ap facultatif : 0), sinon None."""
         if self.t0 is None:
             self.t0 = now
             self._announce()
@@ -426,6 +482,8 @@ class Calibration3D:
             self._finish_point(now)
 
     def _announce(self):
+        if self.plisser_actuel:
+            print("Calibration : plisse légèrement les yeux sur cette cible.")
         if self.kind == "head" and (self.idx == 0 or self.steps[self.idx - 1][1] != "head"):
             print("Calibration : garde les yeux sur le point et bouge doucement la tête "
                   "(gauche-droite, haut-bas, avant-arrière).")
@@ -434,8 +492,8 @@ class Calibration3D:
         cur, self.cur = self.cur, []
         need = CAL_HEAD_MIN_SAMPLES if self.kind == "head" else CAL_MIN_SAMPLES
         if len(cur) >= need:
-            for lmk, bv in cur:
-                self.samples.append((lmk, bv, self.target, self.idx, self.kind))
+            for lmk, bv, *reste in cur:
+                self.samples.append((lmk, bv, self.target, self.idx, self.kind, reste[0] if reste else 0.0))
             self.idx += 1
             self.retries = 0
         elif self.retries < 2:
@@ -465,7 +523,7 @@ class Calibration3D:
                 obs_list.append(o)
                 keep.append(i)
         smp = [self.samples[i] for i in keep]
-        obs = stack_obs(obs_list, [s[1] for s in smp])
+        obs = stack_obs(obs_list, [s[1] for s in smp], [s[5] for s in smp])
         targets = np.array([s[2] for s in smp], dtype=float)
         groups = np.array([s[3] for s in smp])
         kinds = np.array([s[4] for s in smp])
@@ -491,7 +549,11 @@ class Calibration3D:
         def mouvement(sel):
             sds = [poses[groups == g].std(axis=0) for g in np.unique(groups[sel]) if (groups == g).sum() > 3]
             return np.mean(sds, axis=0) if sds else None
-        bouge = {"fix": mouvement(fix), "head": mouvement(~fix), "distance": float(np.median(poses[:, 2]))}
+        ap_fix = obs["ap"][fix]
+        ap_moy = float(ap_fix.mean())
+        bouge = {"fix": mouvement(fix), "head": mouvement(~fix), "distance": float(np.median(poses[:, 2])),
+                 # ouverture des yeux sur les cibles fixes : (moyenne, écart-type relatif)
+                 "ouverture": (ap_moy, float(ap_fix.std() / ap_moy) if ap_moy > 0 else 0.0)}
         train = err[fix].mean(axis=0)
         head_err = err[~fix].mean(axis=0) if (~fix).any() else None
 
@@ -499,7 +561,7 @@ class Calibration3D:
         for g in np.unique(groups[fix]):
             w = weights.copy()
             w[groups == g] = 0.0
-            m = GeoGazeModel().fit(obs, targets, w, p0=model.p.copy(), iters=3)
+            m = GeoGazeModel().fit(obs, targets, w, p0=model.p.copy(), iters=3, ap_ref=model.ap_ref)
             te = groups == g
             cv.append(np.abs(m.predict(subset(obs, te)) - targets[te]))
         cv = np.vstack(cv).mean(axis=0)
@@ -519,7 +581,8 @@ class GazeTracker:
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False, head_phase=True,
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
-                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0):
+                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0,
+                 plisser=CAL_PLISSER):
         ensure_model()
         self.cap = ouvrir_camera(cam_index, resolution, exposure)
         self.landmarker = creer_detecteur()
@@ -531,6 +594,7 @@ class GazeTracker:
         self.blink_threshold = blink_threshold
         self.annotate = annotate
         self.head_phase = head_phase
+        self.plisser = int(plisser)    # cibles de calibration où l'on plisse les yeux (0 = aucune)
         self.sortie = SortieRegard(min_cutoff, beta, ONE_EURO_D_CUTOFF)  # tampon d'une image, rejets, One Euro
         self.filters = self.sortie.filters   # réglables à chaud (main.appliquer_au_tracker)
         self.raw_hist = deque(maxlen=20)
@@ -608,6 +672,8 @@ class GazeTracker:
             return None
         if cal.kind == "head":
             return "Garde les yeux sur le point et bouge doucement la tête"
+        if cal.plisser_actuel:
+            return "Fixe le point, tête immobile, et plisse légèrement les yeux"
         return "Fixe le point, tête immobile"
 
     # --- boucle ---
@@ -652,6 +718,8 @@ class GazeTracker:
                         obs = self.head.observe(lmk)
                     except (np.linalg.LinAlgError, ValueError, ZeroDivisionError):
                         obs = None
+                if obs is not None:
+                    obs["ap"] = float(feats[4])   # ouverture des yeux, covariable de φ
         self.head_pose = None
         if obs is not None:
             yaw, pitch, roll = euler_deg(obs["R"])
@@ -681,7 +749,7 @@ class GazeTracker:
         usable = feats is not None and not is_blink and now >= self.blink_until
 
         if self.cal is not None:
-            self.cal.update(now, (lmk, float(feats[2])) if usable else None)
+            self.cal.update(now, (lmk, float(feats[2]), float(feats[4])) if usable else None)
             if self.cal.done:
                 self._finish_calibration()
         else:
@@ -740,6 +808,8 @@ class GazeTracker:
             if head_err is not None:
                 self.status += f" | tete en mouvement: {txt(head_err)}"
             defauts = defauts_mouvement(bouge["fix"], bouge["head"])
+            if getattr(self.cal, "plisse", None) and "ouverture" in bouge:
+                defauts += defauts_ouverture(bouge["ouverture"][1])
             for nom, sd in (("fixe", bouge["fix"]), ("en mouvement", bouge["head"])):
                 if sd is not None:
                     self.status += f" | tete {nom}: yaw {sd[0]:.1f} pitch {sd[1]:.1f} deg dist {sd[2]:.1f} cm"
@@ -751,7 +821,7 @@ class GazeTracker:
                   f"| focale x{math.exp(p[P_KF]):.2f} | inclinaison ecran {math.degrees(p[P_TILT]):+.0f} deg")
             self.message_calibration, self.calibration_a_refaire = message_fin_calibration(
                 erreur, cv, defauts, "Recommence (C) : tête immobile sur les premiers points, "
-                                     "puis bouge-la doucement sur les derniers.")
+                                     "puis bouge-la doucement sur les derniers. Plisse les yeux quand la consigne le demande.")
             if self.calibration_file is not None:
                 self._save_now(self.calibration_file)
         self._reset_filters()
@@ -788,12 +858,12 @@ class GazeTracker:
         sw = np.sqrt(np.concatenate([
             np.full(len(o["ang"]), poids * self.recal_weight * self.recal_decay ** (len(points) - 1 - i) / len(o["ang"]))
             for i, (o, _, poids) in enumerate(points)]))
-        p_base = self.base_model.p
+        p_base, p_ref = self.base_model.p, self.base_model.ap_ref
 
         def residuals(d):
             p = p_base.copy()
             p[RECAL_PARAMS] += d
-            r = ((GeoGazeModel.predict_with(p, obs) - targets) / FIT_SIGMA).ravel()
+            r = ((GeoGazeModel.predict_with(p, obs, p_ref) - targets) / FIT_SIGMA).ravel()
             r = np.sign(r) * np.sqrt(2.0 * (np.sqrt(1.0 + r * r) - 1.0))
             return np.concatenate([r * np.repeat(sw, 2), d / RECAL_SIGMA])
 
@@ -804,12 +874,12 @@ class GazeTracker:
             return
         p = p_base.copy()
         p[RECAL_PARAMS] += self.recal_delta
-        self.model = GeoGazeModel(p)
+        self.model = GeoGazeModel(p, p_ref)
 
     # --- commandes (thread-safe : exécutées par le thread du tracker) ---
     def start_calibration(self):
         def cmd():
-            self.cal = Calibration3D(head_phase=self.head_phase)
+            self.cal = Calibration3D(head_phase=self.head_phase, plisser=self.plisser)
             self.message_calibration, self.calibration_a_refaire = None, False
             print("Calibration : suis chaque point des yeux, tête naturelle et immobile.")
         self._cmds.put(cmd)
@@ -867,7 +937,7 @@ class GazeTracker:
     def _save_now(self, path):
         try:
             ecrire_calibration(path, "v2", self.cam_index, self.resolution, pts=self.head.pts,
-                               eyes=self.head.eyes, f_ratio=self.cam.f / self.cam.w, params=self.base_model.p)
+                               eyes=self.head.eyes, f_ratio=self.cam.f / self.cam.w, params=self.base_model.p, ap_ref=self.base_model.ap_ref)
             print(f"Calibration sauvegardee dans {path}")
         except OSError as e:
             print(f"[CALIBRATION] sauvegarde impossible : {e}")
@@ -888,6 +958,8 @@ class GazeTracker:
         d = lire_calibration(path, "v2", self.cam_index, self.resolution)
         if any(k not in d for k in ("pts", "eyes", "params", "f_ratio")):
             raise ErreurCalibration("Calibration incomplète : ignorée")
+        if "ap_ref" not in d or d["ap_ref"].shape != ():   # calibration d'avant l'ouverture des yeux
+            raise ErreurCalibration("Calibration d'une autre version : ignorée")
         if (d["pts"].shape != (len(RIGID_IDX), 3) or d["eyes"].shape != (2, 3)
                 or d["params"].shape != (N_PARAMS,) or d["f_ratio"].shape != ()):
             raise ErreurCalibration("Calibration d'une autre version : ignorée")
@@ -898,7 +970,7 @@ class GazeTracker:
                                   int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
             self.cam.f = float(d["f_ratio"]) * self.cam.w
             self.head = HeadModel(d["pts"], d["eyes"], self.cam)
-            self.model = self.base_model = GeoGazeModel(d["params"])
+            self.model = self.base_model = GeoGazeModel(d["params"], float(d["ap_ref"]))
             self.cal = None
             self._clear_recal()
             self.offset = np.zeros(2)

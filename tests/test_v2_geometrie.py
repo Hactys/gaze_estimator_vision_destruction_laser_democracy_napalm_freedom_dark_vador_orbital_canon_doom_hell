@@ -329,7 +329,7 @@ def test_fit_robuste_aux_aberrants():
 def test_stack_obs_subset_group_weights():
     o = {"O": np.zeros(3), "R": np.eye(3), "ang": np.array([0.1, 0.2]), "dirs": None}
     obs = v2.stack_obs([o, o, o], [0.0, 1.0, 2.0])
-    assert set(obs) == {"O", "R", "ang", "bv"} and obs["R"].shape == (3, 3, 3)
+    assert set(obs) == {"O", "R", "ang", "bv", "ap"} and obs["R"].shape == (3, 3, 3)
     assert v2.subset(obs, np.array([False, True, True]))["bv"].tolist() == [1.0, 2.0]
     groupes = np.array([0, 0, 0, 0, 1, 1, 2, 2])
     types = np.array(["fix"] * 6 + ["head"] * 2)
@@ -364,7 +364,7 @@ def test_calibration3d_collecte_retries_et_annonce(capsys):
     capsys.readouterr()
     cal._finish_point(10.0)
     assert cal.idx == 16 and len(cal.samples) == CAL_MIN_SAMPLES
-    assert cal.samples[0][3:] == (15, "fix")
+    assert cal.samples[0][3:5] == (15, "fix")
     assert "bouge doucement la tête" in capsys.readouterr().out   # annonce de la phase « tête »
     cal.cur = [("lmk", 0.0)] * CAL_MIN_SAMPLES        # assez pour une cible fixe, pas pour « tête »
     cal._finish_point(20.0)
@@ -372,7 +372,7 @@ def test_calibration3d_collecte_retries_et_annonce(capsys):
     cal.cur = [("lmk", 0.0)] * v2.CAL_HEAD_MIN_SAMPLES
     capsys.readouterr()
     cal._finish_point(30.0)
-    assert cal.idx == 17 and cal.samples[-1][3:] == (16, "head")
+    assert cal.idx == 17 and cal.samples[-1][3:5] == (16, "head")
     assert capsys.readouterr().out == ""              # pas d'annonce entre deux cibles « tête »
     for _ in range(3):
         cal._finish_point(40.0)
@@ -553,6 +553,7 @@ def test_v2_calibration_complete_par_step(scene, tete, tmp_path, monkeypatch):
     monkeypatch.setattr(random, "shuffle", lambda x: None)
     fichier = tmp_path / "calibration_v2.npz"
     t = scene.nouveau(calibration_file=fichier)
+    t.plisser = 0                                     # la scène synthétique n'a pas d'ouverture des yeux
     t.start_calibration()
     hints = set()
     for _ in range(3000):

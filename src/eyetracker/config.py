@@ -66,6 +66,7 @@ DEFAUTS = {
         "fixation_vitesse": 1500.0,
         "fixation_dispersion": 80.0,
         "fixation_duree_min": 0.15,
+        "calibration_plisser": 3,
         "afficher_centres": True,
         "sauvegarder_calibration": True,
     },
@@ -84,7 +85,7 @@ DEFAUTS = {
 # (min, max) pour les valeurs numériques
 # Réglages qui doivent être des nombres entiers (passés tels quels à la caméra ou utilisés comme compteurs)
 ENTIERS_STRICTS = {"avance.camera", "avance.resolution_camera", "avance.images_par_seconde",
-                   "avance.recalibration_points_max"}
+                   "avance.recalibration_points_max", "avance.calibration_plisser"}
 
 BORNES = {
     "ecran.largeur_bandes": (0, 30),
@@ -113,6 +114,7 @@ BORNES = {
     "avance.fixation_vitesse": (50, 20000),
     "avance.fixation_dispersion": (5, 1000),
     "avance.fixation_duree_min": (0.05, 2),
+    "avance.calibration_plisser": (0, 15),
     "voix.vitesse": (0.25, 4),
 }
 CHOIX = {"ecran.theme": ("sombre", "clair"), "avance.fixation_methode": ("ivt", "idt")}

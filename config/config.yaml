@@ -76,6 +76,9 @@ avance:
   fixation_vitesse: 1500          # pixels par seconde au-delà desquels c'est une saccade (ivt)
   fixation_dispersion: 80         # pixels : diamètre maximal d'une fixation (idt)
   fixation_duree_min: 0.15        # secondes de regard stable avant d'utiliser la médiane
+  # Calibration du tracker v2 : sur ce nombre de cibles fixes, l'interface demande de plisser légèrement les
+  # yeux, pour que le modèle apprenne l'effet des paupières sur le regard vertical (0 = pas de consigne).
+  calibration_plisser: 3          # nombre de cibles (0 à 15)
   afficher_centres: oui           # petite croix au centre des cases (point visé par la recalibration)
   # Calibration gardée entre deux lancements (dossier calibration/, un fichier par tracker v1 / v2) :
   # sauvegardée après chaque calibration réussie, rechargée au démarrage, effacée par la touche R.

@@ -8,13 +8,17 @@
     eyetracker-banc --souris              # la souris remplace le regard (tester le déroulé)
     eyetracker-banc --etapes poursuite    # une seule étape ; plusieurs : --etapes fixation,tete
                                           # (fixation, poursuite, selection, tete ; toujours dans cet ordre)
+    eyetracker-banc --recal-direct        # la sélection appelle la vraie recalibration au clic du tracker
+    eyetracker-banc --simulation --derive-y 600   # tracker simulé dont le regard dérive de 600 px/min vers le haut
     eyetracker-banc --analyser resultats_banc/2026-12-09_14h30_v1     # refaire l'analyse / le rapport
+    eyetracker-banc --analyser DOSSIER --disposition grille=2x2,zone_morte=30x20   # rejouer les clics autrement
     eyetracker-banc --comparer DOSSIER_V1 DOSSIER_V2                  # tableau comparatif
 
 Déroulé : calibration (touche C de l'application, ≈ 45 s en v1, ≈ 65 s en v2), puis 4 phases de mesure
 (≈ 110 s au total, 130 s au plus) séparées par des pauses au rythme de l'utilisateur. L'ordre et le
 rythme des cibles sont tirés au hasard (graine enregistrée). Résultats dans
-resultats_banc/<date>_<tracker>/ : mesures.csv, session.json, resultats.json, rapport.html.
+resultats_banc/<date>_<tracker>/ : mesures.csv, session.json, resultats.json, rapport.html, et, quand le
+tracker les fournit, calibration.npz et echantillons_calibration.npz (calibration faite par le banc).
 Avec --etapes, seules les étapes choisies sont passées (la calibration reste faite) : leurs cibles sont
 les mêmes que dans le protocole complet de même graine, et le rapport signale la passation partielle.
 """
@@ -126,7 +130,23 @@ def params_recalibration(cfg):
     return {k: v for k, v in vars(cfg.avance).items() if k.startswith("recalibration")}
 
 
-INFOS_CALIBRATION = ("message_calibration", "calibration_a_refaire", "erreur_calibration", "distance_calibration")
+INFOS_CALIBRATION = ("message_calibration", "calibration_a_refaire", "erreur_calibration", "distance_calibration",
+                     "controle_calibration")
+MOYENNES_CALIBRATION = ("yaw", "pitch", "dist", "ap")   # tableaux par échantillon dont on garde la moyenne
+
+
+def moyennes_calibration(echantillons):
+    """{nom: moyenne} des tableaux 1D par échantillon de la calibration (pose de la tête, ouverture des yeux)."""
+    res = {}
+    for k in MOYENNES_CALIBRATION:
+        v = echantillons.get(k)
+        if v is None:
+            continue
+        v = np.asarray(v, dtype=float).ravel()
+        v = v[np.isfinite(v)]
+        if len(v):
+            res[k] = float(v.mean())
+    return res
 
 
 # --- Passation ----------------------------------------------------------------------------------
@@ -135,8 +155,11 @@ class Arret(Exception):
 
 
 class Passation:
-    def __init__(self, cfg, ecran, tracker, rendu, phases, auto=False, session=None):
+    def __init__(self, cfg, ecran, tracker, rendu, phases, auto=False, session=None, dossier=None,
+                 recal_direct=False):
         self.auto = auto            # enchaîner sans attendre Espace (tests automatiques)
+        self.dossier = dossier      # dossier de la passation : y sont écrits calibration.npz, échantillons
+        self.recal_direct = recal_direct    # sélection : vraie recalibration au clic (add_calibration_point)
         self.session = session or {}
         self.cfg, self.ecran, self.tracker, self.rendu, self.phases = cfg, ecran, tracker, rendu, phases
         self.w, self.h = ecran.get_size()
@@ -248,7 +271,8 @@ class Passation:
         # t_capture : prise de vue de l'image dont vient le regard (trackers récents) ; t_sortie : maintenant
         self.lignes.append(simulation.ligne(tr.now, ph.nom, e.index, valide, tr.gaze, brut,
                                             getattr(tr, "head_pose", None), t_capture=getattr(tr, "t_capture", None),
-                                            t_sortie=time.monotonic()))
+                                            t_sortie=time.monotonic(),
+                                            diag=getattr(tr, "diag", None), paupieres=getattr(tr, "paupieres", None)))
         return self.lignes[-1]
 
     # --- étapes ---
@@ -277,11 +301,57 @@ class Passation:
                                       touches=(pygame.K_SPACE, pygame.K_c))
                     if k == pygame.K_c:
                         continue
+                self._sauver_calibration()
                 return tr.status
             lignes = message.split("\n") if message else [
                 "La calibration a échoué (visage perdu, trop de clignements ?).",
                 "Vérifie l'éclairage et ta position, puis recommence."]
             self.attendre(lignes, "Calibration échouée", "C : recommencer   ·   Échap : quitter", touches=(pygame.K_c,))
+
+    def _sauver_calibration(self):
+        """Écrit calibration.npz et echantillons_calibration.npz dans le dossier de la passation, et la moyenne
+        de la pose / de l'ouverture des yeux pendant la calibration dans la session. Tout ce que le tracker ne
+        propose pas est ignoré ; une erreur d'écriture n'interrompt pas la passation."""
+        tr = self.tracker
+        try:
+            ech = getattr(tr, "echantillons_calibration", None)
+            ech = ech() if callable(ech) else None
+            if ech:
+                moy = moyennes_calibration(ech)
+                if moy:
+                    self.session["calibration_moyennes"] = moy
+            if self.dossier is None:
+                return
+            sauver = getattr(tr, "save_calibration", None)
+            if not (callable(sauver) or ech):
+                return
+            Path(self.dossier).mkdir(parents=True, exist_ok=True)
+            if callable(sauver):
+                sauver(str(Path(self.dossier) / "calibration.npz"))
+            if ech:
+                np.savez_compressed(Path(self.dossier) / "echantillons_calibration.npz", **ech)
+        except Exception as e:  # noqa: BLE001 : la calibration enregistrée est un plus, pas une condition du banc
+            print(f"Calibration non enregistrée : {e}")
+
+    def _recalibrer(self, cible):
+        """--recal-direct : comme main.py, un point de calibration entre le centre de la case et le regard,
+        pondéré par l'écart du regard au centre de la case. Sans effet si le tracker ne le propose pas."""
+        tr = self.tracker
+        if not (self.recal_direct and getattr(tr, "calibrated", False) and hasattr(tr, "add_calibration_point")):
+            return
+        if not isinstance(cible, int):          # bandes et zone morte : pas de recalibration
+            return
+        from .. import main
+        w, h = self.w, self.h
+        gx = min(max(tr.gaze[0], 0.0), 1.0) * (w - 1)
+        gy = min(max(tr.gaze[1], 0.0), 1.0) * (h - 1)
+        case = self.rendu.d.cartes[cible]
+        poids = main.poids_recalibration((gx, gy), case)
+        if poids <= 0:
+            return
+        a = getattr(self.cfg.avance, "recalibration_part_centre", analyse.REJEU_PART_CENTRE)
+        tr.add_calibration_point(((a * case.centerx + (1 - a) * gx) / (w - 1),
+                                  (a * case.centery + (1 - a) * gy) / (h - 1)), time.monotonic(), poids=poids)
 
     def _guide(self, x, y):
         """Repère « nez » de la phase tête : anneau creux, à viser avec le nez (pas avec les yeux)."""
@@ -316,8 +386,9 @@ class Passation:
                 tr = self.tracker
                 if sd is not None and tr.now >= e.debut:
                     valide = tr.last_valid is not None and tr.last_valid == tr.now
-                    _, clic = sd.pas(tr.now, valide, tr.gaze)
-                    if clic:  # clic déclenché : encore SELECTION_APRES s de mesures, puis essai suivant
+                    zone, clic = sd.pas(tr.now, valide, tr.gaze)
+                    if clic:
+                        self._recalibrer(zone)  # clic déclenché : encore SELECTION_APRES s de mesures, puis essai suivant
                         fin = min(fin, time.monotonic() + protocole.SELECTION_APRES)
                         sd = None
                 now = time.monotonic()
@@ -352,10 +423,12 @@ class Passation:
         self.courant = None
 
 
-def _creer_tracker(args, cfg):
+def _creer_tracker(args, cfg, hauteur=None):
     if args.simulation:
         return simulation.TrackerSimule(graine=int(time.time()), min_cutoff=cfg.avance.filtre_stabilite,
-                                        beta=cfg.avance.filtre_reactivite), "simulation"
+                                        beta=cfg.avance.filtre_reactivite,
+                                        derive_y_px_min=getattr(args, "derive_y", None) or 0.0,
+                                        hauteur_px=hauteur), "simulation"
     if args.souris:
         return TrackerSourisBanc(), "souris"
     from ..main import creer_tracker
@@ -372,6 +445,14 @@ def _etapes(texte):
     """Type argparse de --etapes : le message de lire_etapes est repris tel quel."""
     try:
         return protocole.lire_etapes(texte)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def _disposition(texte):
+    """Type argparse de --disposition."""
+    try:
+        return analyse.lire_disposition(texte)
     except ValueError as e:
         raise argparse.ArgumentTypeError(str(e)) from None
 
@@ -410,7 +491,7 @@ def passation(args):
     if largeur_cm is not None:
         largeur_cm *= w / ecran_ref[0]
 
-    tracker, nom = _creer_tracker(args, cfg)
+    tracker, nom = _creer_tracker(args, cfg, h)
     if hasattr(tracker, "taille_ecran"):   # erreur de calibration affichée en px / degrés
         tracker.taille_ecran = (w, h)
     if hasattr(tracker, "largeur_ecran_cm"):
@@ -429,9 +510,12 @@ def passation(args):
         filtres=dict(min_cutoff=cfg.avance.filtre_stabilite, beta=cfg.avance.filtre_reactivite),
         date=date.strftime("%Y-%m-%d %H:%M"), graine=graine, selection=params_selection(cfg), safe=params_safe(cfg),
         recalibration=params_recalibration(cfg), etapes=etapes)
+    recal_direct = bool(getattr(args, "recal_direct", False))
+    session["recal_direct"] = recal_direct
     dossier = Path(args.sortie) / f"{date.strftime('%Y-%m-%d_%Hh%M')}_{nom}"
 
-    p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto, session=session)
+    p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto, session=session, dossier=dossier,
+                   recal_direct=recal_direct)
     calib = "calibration " + ("≈ 65 s" if args.v2 else "≈ 45 s") if nom in ("v1", "v2") else "pas de calibration"
     try:
         p.attendre([
@@ -503,8 +587,19 @@ def main(argv=None):
     ap.add_argument("--graine", type=int, help="graine de l'ordre et du rythme des cibles (défaut : au hasard)")
     ap.add_argument("--etapes", type=_etapes, metavar="NOM[,NOM...]",
                     help="ne passer que ces étapes : fixation, poursuite, selection, tete (défaut : toutes)")
+    ap.add_argument("--recal-direct", action="store_true",
+                    help="sélection : appeler la vraie recalibration au clic du tracker (add_calibration_point)")
+    ap.add_argument("--disposition", type=_disposition, metavar="CLE=VAL[,...]",
+                    help="avec --analyser : rejouer la sélection avec une autre disposition, "
+                         "par ex. grille=2x2,zone_morte=30x20 (clés : grille, zone_morte, bandes)")
+    ap.add_argument("--derive-y", type=float, metavar="PX_PAR_MIN",
+                    help="avec --simulation : dérive verticale lente du regard simulé vers le haut, en px/min")
     ap.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    if args.disposition and not args.analyser:
+        ap.error("--disposition s'utilise avec --analyser")
+    if args.derive_y is not None and not args.simulation:
+        ap.error("--derive-y s'utilise avec --simulation")
 
     if args.analyser:
         session, lignes = analyse.charger(args.analyser)
@@ -512,7 +607,8 @@ def main(argv=None):
             session["ecran"].update(largeur_cm=args.ecran_cm, source_largeur="option --ecran-cm")
         if args.distance_cm:
             session["distance_cm"] = args.distance_cm
-        r, _ = rapport.generer(args.analyser, session, lignes, figures=not args.sans_figures)
+        r, _ = rapport.generer(args.analyser, session, lignes, figures=not args.sans_figures,
+                               disposition=args.disposition)
         afficher_resume(r, Path(args.analyser))
         return
     if args.comparer:

@@ -28,7 +28,9 @@ def test_ligne_valide():
     li = simulation.ligne(1.0, "fixation", 3, True, (0.1, 0.2), np.array([0.3, 0.4]), (5.0, -2.0, 0.0, 61.0),
                           t_capture=0.95, t_sortie=1.0, t_affiche=1.01)
     assert li == dict(t=1.0, phase="fixation", essai=3, valide=1, gx=0.1, gy=0.2, rx=0.3, ry=0.4, yaw=5.0,
-                      pitch=-2.0, dist=61.0, t_capture=0.95, t_sortie=1.0, t_affiche=1.01)
+                      pitch=-2.0, dist=61.0, t_capture=0.95, t_sortie=1.0, t_affiche=1.01,
+                      **{k: pytest.approx(math.nan, nan_ok=True) for k in simulation.DIAG_CLES},
+                      paupiere_g=pytest.approx(math.nan, nan_ok=True), paupiere_d=pytest.approx(math.nan, nan_ok=True))
     assert all(type(v) in (float, int, str) for v in li.values())       # pas de types numpy dans le CSV
 
 
@@ -156,3 +158,28 @@ def test_tracker_simule_interface(mp):
     assert tr.t_capture == pytest.approx(tr.now - 0.05)
     assert len(tr.raw_hist) == 20 and tr.head_pose[3] > 0
     assert tr.start_calibration() is None and tr.recenter() is None and tr.close() is None
+
+
+# --- diagnostics et dérive verticale ----------------------------------------------------------------
+def test_ligne_avec_diagnostics_et_paupieres():
+    diag = dict(ap=0.31, fl=0.52, bv=-0.1, lum=118.0, theta=0.2, phi=None)
+    li = simulation.ligne(1.0, "fixation", 0, True, (0.1, 0.2), (0.1, 0.2), None, diag=diag, paupieres=(0.4, 0.5))
+    assert (li["ap"], li["fl"], li["bv"], li["lum"], li["theta"]) == (0.31, 0.52, -0.1, 118.0, 0.2)
+    assert math.isnan(li["phi"]) and (li["paupiere_g"], li["paupiere_d"]) == (0.4, 0.5)
+    assert all(type(v) in (float, int, str) for v in li.values())
+
+
+def test_derive_verticale_en_pixels_par_minute(mp):
+    m = simulation.ModeleSimule(graine=0, derive_y_px_min=600, hauteur_px=1200)
+    assert m.derive[1] == pytest.approx(-0.5) and m.derive[0] == 0.0     # 600 px/min vers le haut, sur 1200 px
+    assert simulation.ModeleSimule(graine=0).derive[1] == 0.0
+
+
+def test_tracker_simule_expose_un_diagnostic_qui_suit_la_derive(mp):
+    tr = simulation.TrackerSimule(graine=0, derive_y_px_min=600, hauteur_px=1000)
+    assert tr.diag is None
+    tr.step()
+    assert set(tr.diag) >= {"ap", "fl", "bv", "lum"} and tr.diag["lum"] == 120.0
+    tr.modele.t0 -= 60.0                      # une minute de plus : le regard a dérivé de 0,6 de la hauteur
+    tr.step()
+    assert tr.diag["fl"] == pytest.approx(0.5 + 0.6, abs=0.02)

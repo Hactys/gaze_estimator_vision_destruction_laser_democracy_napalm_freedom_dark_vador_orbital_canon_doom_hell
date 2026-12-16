@@ -40,7 +40,9 @@ reglages:
 # ---- Réglages avancés (à ne modifier que si nécessaire) ---------------------------------------
 avance:
   camera: 0                      # numéro de la webcam
-  resolution_camera: [1280, 720]  # 640x480 plus rapide ; 1920x1080 plus précis ; si la caméra refuse, repli journalisé
+  resolution_camera: [1280, 720]  # 640x480 plus rapide ; 1920x1080 plus précis ; si la caméra refuse, repli journalisé.
+                                 # Le gain de précision vient surtout avec iris_ellipse (pleine résolution) : sans lui,
+                                 # MediaPipe ramène le visage à 256 px, et 640x480 suffit sans doute (à vérifier au banc).
   exposition_camera: 0           # 0 = automatique. Sinon exposition fixe (évite la baisse d'images/s quand la
                                  # lumière baisse) ; unité du pilote : Linux / Raspberry Pi en 1/10 000 s
                                  # (ex : 150 = 15 ms), Windows en log2 de secondes (ex : -5). Pris au redémarrage.

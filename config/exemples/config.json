@@ -46,7 +46,13 @@
     "recalibration_mise_en_place": 60.0,
     "recalibration_mise_en_place_facteur": 2.0,
     "controle_calibration": true,
-    "sauvegarder_calibration": "oui"
+    "sauvegarder_calibration": "oui",
+    "fixation_mediane": false,
+    "fixation_methode": "idt",
+    "fixation_vitesse": 1.0,
+    "fixation_dispersion": 0.1,
+    "fixation_duree_min": 0.15,
+    "iris_ellipse": false
   },
   "menus": {
     "principal": [

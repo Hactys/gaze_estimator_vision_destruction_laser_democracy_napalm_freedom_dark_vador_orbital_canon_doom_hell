@@ -57,6 +57,12 @@ recalibration_mise_en_place = 60.0        # secondes après la calibration où l
 recalibration_mise_en_place_facteur = 2.0 # facteur de poids pendant la mise en place (>= 1)
 controle_calibration = true               # tracker v2 : contrôle de dérive en fin de calibration
 sauvegarder_calibration = true     # calibration rechargée au lancement (touche R : oubliée et effacée)
+fixation_mediane = false           # survol décidé par la médiane du regard pendant la fixation
+fixation_methode = "idt"           # idt : dispersion ; ivt : seuil de vitesse
+fixation_vitesse = 1.0             # largeurs d'écran par seconde : au-delà, saccade (ivt)
+fixation_dispersion = 0.1          # largeur d'écran : diamètre maximal d'une fixation (idt)
+fixation_duree_min = 0.15          # secondes de regard stable avant d'utiliser la médiane
+iris_ellipse = false               # centre d'iris au sous-pixel (relancer puis recalibrer après un changement)
 
 # ---- Menu principal --------------------------------------------------------------------------
 [[menus.principal]]

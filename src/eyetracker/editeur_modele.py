@@ -109,7 +109,7 @@ REGLAGES = {
                                        "rechargée au lancement ; la touche R l'oublie et efface le fichier"),
     "avance.iris_ellipse": ("Centre d'iris par ellipse",
                             "affine le centre de l'iris au sous-pixel sur les bords latéraux du limbe (les "
-                            "paupières ne comptent plus) ; à refaire : recalibrer après un changement"),
+                            "paupières ne comptent plus) ; relancer puis recalibrer après un changement"),
     "voix.piper": ("Commande Piper", 'commande qui lance Piper (ex : "python -m piper" ou /opt/piper/piper)'),
     "voix.modele": ("Modèle de voix", "fichier .onnx de la voix (chemin relatif au fichier de configuration)"),
     "voix.vitesse": ("Vitesse", "0.25 à 4 : plus haut = parle plus vite"),

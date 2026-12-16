@@ -656,20 +656,24 @@ class ErreurCalibration(ValueError):
     """Fichier de calibration inutilisable ; le message (court) est affiché à l'écran."""
 
 
-def ecrire_calibration(path, version, camera, resolution, **tableaux):
-    """Écrit la calibration dans un .npz, de façon atomique (fichier temporaire puis renommage)."""
+def ecrire_calibration(path, version, camera, resolution, iris_ellipse=False, **tableaux):
+    """Écrit la calibration dans un .npz, de façon atomique (fichier temporaire puis renommage).
+    iris_ellipse : mode du centre d'iris (avance.iris_ellipse) avec lequel le modèle a été appris."""
     path = os.fspath(path)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = path + ".part"
     with open(tmp, "wb") as f:
         np.savez(f, format=CALIBRATION_FORMAT, version=version, camera=camera,
-                 resolution=np.asarray(resolution, dtype=int), **tableaux)
+                 resolution=np.asarray(resolution, dtype=int), iris_ellipse=np.array(bool(iris_ellipse)),
+                 **tableaux)
     os.replace(tmp, path)
 
 
-def lire_calibration(path, version, camera, resolution):
+def lire_calibration(path, version, camera, resolution, iris_ellipse=False):
     """Relit un .npz écrit par ecrire_calibration -> dict de tableaux. Lève ErreurCalibration si le
-    fichier est illisible, d'une autre version du tracker ou d'une autre caméra / résolution."""
+    fichier est illisible, d'une autre version du tracker, d'une autre caméra / résolution, ou appris
+    avec un autre centre d'iris (iris_ellipse : il change les mesures, donc le modèle). Un fichier
+    sans la clé `iris_ellipse` date d'avant ce réglage : centre MediaPipe."""
     try:
         with np.load(path, allow_pickle=False) as d:
             d = {k: d[k] for k in d.files}
@@ -687,6 +691,8 @@ def lire_calibration(path, version, camera, resolution):
         raise ErreurCalibration("Calibration d'une autre version : ignorée")
     if not meme_camera:
         raise ErreurCalibration("Calibration d'une autre caméra : ignorée")
+    if bool(d.get("iris_ellipse", False)) != bool(iris_ellipse):
+        raise ErreurCalibration("Calibration faite avec un autre centre d'iris (iris_ellipse) : ignorée")
     return d
 
 
@@ -941,7 +947,7 @@ class GazeTracker:
 
         self.blink_threshold = blink_threshold
         self.annotate = annotate
-        self.iris_ellipse = bool(iris_ellipse)   # centre d'iris au sous-pixel (réglable à chaud)
+        self.iris_ellipse = bool(iris_ellipse)   # centre d'iris au sous-pixel (fixé au lancement : il change le modèle)
         self.iris_details = None                 # dernier détail de l'ajustement (diagnostic)
         self.sortie = SortieRegard(min_cutoff, beta, ONE_EURO_D_CUTOFF, min_cutoff_y=min_cutoff_y)
         self.filters = self.sortie.filters   # réglables à chaud (main.appliquer_au_tracker)
@@ -1275,7 +1281,8 @@ class GazeTracker:
         if self.calibration_file is None or self.model is None:
             return
         try:
-            ecrire_calibration(self.calibration_file, "v1", self.cam_index, self.resolution, **self.model.parametres())
+            ecrire_calibration(self.calibration_file, "v1", self.cam_index, self.resolution,
+                               iris_ellipse=self.iris_ellipse, **self.model.parametres())
             print(f"Calibration sauvegardee dans {self.calibration_file}")
         except OSError as e:
             print(f"[CALIBRATION] sauvegarde impossible : {e}")
@@ -1287,7 +1294,8 @@ class GazeTracker:
                 print("Rien a sauvegarder : pas de calibration.")
                 return
             try:
-                ecrire_calibration(path, "v1", self.cam_index, self.resolution, **self.model.parametres())
+                ecrire_calibration(path, "v1", self.cam_index, self.resolution, iris_ellipse=self.iris_ellipse,
+                                   **self.model.parametres())
                 print(f"Calibration sauvegardee dans {path}")
             except OSError as e:
                 print(f"[CALIBRATION] sauvegarde impossible : {e}")
@@ -1297,7 +1305,8 @@ class GazeTracker:
         """Relit une calibration sauvegardée. Le fichier est lu et vérifié tout de suite (lève
         ErreurCalibration s'il est inutilisable) ; le modèle est installé par le thread du tracker
         (immédiatement si le thread n'est pas encore lancé)."""
-        model = GazeModel.depuis_parametres(lire_calibration(path, "v1", self.cam_index, self.resolution))
+        model = GazeModel.depuis_parametres(lire_calibration(path, "v1", self.cam_index, self.resolution,
+                                                                      self.iris_ellipse))
 
         def cmd():
             self.model, self.cal = model, None

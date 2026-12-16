@@ -794,7 +794,7 @@ class GazeTracker:
         self.annotate = annotate
         self.head_phase = head_phase
         self.plisser = int(plisser)    # cibles de calibration où l'on plisse les yeux (0 = aucune)
-        self.iris_ellipse = bool(iris_ellipse)   # centre d'iris au sous-pixel (réglable à chaud)
+        self.iris_ellipse = bool(iris_ellipse)   # centre d'iris au sous-pixel (fixé au lancement : il change le modèle)
         self.iris_details = None                 # dernier détail de l'ajustement (diagnostic)
         self.controle_calibration_actif = bool(controle_calibration)  # pause + cibles de contrôle (A3)
         self.sortie = SortieRegard(min_cutoff, beta, ONE_EURO_D_CUTOFF)  # tampon d'une image, rejets, One Euro
@@ -1240,9 +1240,9 @@ class GazeTracker:
 
     def _save_now(self, path):
         try:
-            ecrire_calibration(path, "v2", self.cam_index, self.resolution, pts=self.head.pts,
-                               eyes=self.head.eyes, f_ratio=self.cam.f / self.cam.w, params=self.base_model.p, ap_ref=self.base_model.ap_ref,
-                               bv_index=np.array(BV_INDEX))
+            ecrire_calibration(path, "v2", self.cam_index, self.resolution, iris_ellipse=self.iris_ellipse,
+                               pts=self.head.pts, eyes=self.head.eyes, f_ratio=self.cam.f / self.cam.w,
+                               params=self.base_model.p, ap_ref=self.base_model.ap_ref, bv_index=np.array(BV_INDEX))
             print(f"Calibration sauvegardee dans {path}")
         except OSError as e:
             print(f"[CALIBRATION] sauvegarde impossible : {e}")
@@ -1260,7 +1260,7 @@ class GazeTracker:
         """Relit une calibration sauvegardée. Le fichier est lu et vérifié tout de suite (lève
         ErreurCalibration s'il est inutilisable) ; le modèle est installé par le thread du tracker
         (immédiatement si le thread n'est pas encore lancé)."""
-        d = lire_calibration(path, "v2", self.cam_index, self.resolution)
+        d = lire_calibration(path, "v2", self.cam_index, self.resolution, self.iris_ellipse)
         if any(k not in d for k in ("pts", "eyes", "params", "f_ratio")):
             raise ErreurCalibration("Calibration incomplète : ignorée")
         if "ap_ref" not in d or d["ap_ref"].shape != ():   # calibration d'avant l'ouverture des yeux

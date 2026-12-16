@@ -258,3 +258,43 @@ def test_v2_sauvegarde_impossible_et_chargement_differe(faux_tracker, tmp_path, 
     assert not t2.calibrated
     vider_commandes(t2)
     assert t2.calibrated
+
+
+# --- mode du centre d'iris (avance.iris_ellipse) -------------------------------------------------
+def test_lire_calibration_refuse_un_autre_centre_d_iris(tmp_path):
+    chemin = tmp_path / "cal.npz"
+    ecrire_calibration(chemin, "v1", 0, (640, 480), iris_ellipse=True, a=np.arange(3))
+    assert lire_calibration(chemin, "v1", 0, (640, 480), iris_ellipse=True)["a"].tolist() == [0, 1, 2]
+    with pytest.raises(ErreurCalibration, match="autre centre d'iris"):
+        lire_calibration(chemin, "v1", 0, (640, 480))            # défaut : centre MediaPipe
+
+
+def test_ancien_fichier_sans_mode_vaut_centre_mediapipe(tmp_path):
+    chemin = tmp_path / "cal.npz"
+    ecrire_calibration(chemin, "v1", 0, (640, 480), a=np.arange(3))
+    with np.load(chemin) as d:
+        assert not bool(d["iris_ellipse"])                    # le mode est toujours écrit
+    ancien = tmp_path / "ancien.npz"
+    with np.load(chemin) as d:
+        np.savez(ancien, **{k: d[k] for k in d.files if k != "iris_ellipse"})
+    lire_calibration(ancien, "v1", 0, (640, 480))             # sans la clé : centre MediaPipe
+    with pytest.raises(ErreurCalibration, match="autre centre d'iris"):
+        lire_calibration(ancien, "v1", 0, (640, 480), iris_ellipse=True)
+
+
+@pytest.mark.parametrize("version", ["v1", "v2"])
+def test_tracker_sauvegarde_le_mode_iris_et_refuse_l_autre(faux_tracker, tmp_path, version):
+    fichier = tmp_path / "c.npz"
+    t = faux_tracker(version, calibration_file=fichier, iris_ellipse=True)
+    if version == "v1":
+        t.model, _ = modele_v1()
+        t._save_calibration()
+    else:
+        rng = np.random.default_rng(1)
+        t.cam = utils_v2.Camera(640, 480)
+        t.head = utils_v2.HeadModel(rng.normal(size=(len(utils_v2.RIGID_IDX), 3)), rng.normal(size=(2, 3)), t.cam)
+        t.model = t.base_model = utils_v2.GeoGazeModel(np.zeros(utils_v2.N_PARAMS))
+        t._save_now(fichier)
+    faux_tracker(version, iris_ellipse=True).load_calibration(fichier)
+    with pytest.raises(ErreurCalibration, match="autre centre d'iris"):
+        faux_tracker(version, iris_ellipse=False).load_calibration(fichier)

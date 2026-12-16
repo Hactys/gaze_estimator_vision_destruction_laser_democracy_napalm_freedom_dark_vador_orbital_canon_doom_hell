@@ -487,9 +487,10 @@ def main():
                     tracker.annotate = afficher_camera
                 if (cfg.avance.camera != ancienne.avance.camera
                         or cfg.avance.resolution_camera != ancienne.avance.resolution_camera
-                        or cfg.avance.exposition_camera != ancienne.avance.exposition_camera):
-                    print("[CONFIG] camera / resolution_camera / exposition_camera : relancer le programme "
-                          "pour les appliquer.")
+                        or cfg.avance.exposition_camera != ancienne.avance.exposition_camera
+                        or cfg.avance.iris_ellipse != ancienne.avance.iris_ellipse):
+                    print("[CONFIG] camera / resolution_camera / exposition_camera / iris_ellipse : relancer le "
+                          "programme pour les appliquer.")
                 selecteur.grace = cfg.reglages.tolerance_sortie
                 fixation = creer_fixation(cfg.avance)
                 appliquer_au_tracker(tracker, cfg.avance, fichier_calibration(cfg.avance, v2))

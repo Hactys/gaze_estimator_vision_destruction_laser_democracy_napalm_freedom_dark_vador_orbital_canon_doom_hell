@@ -263,7 +263,7 @@ class Passation:
 
     def _garder_modele(self):
         """Paramètres ajustés par la calibration -> session["modele_calibration"] (listes), pour les
-        statistiques sur plusieurs passations."""
+        statistiques sur plusieurs passations (eyetracker-qualif)."""
         lire = getattr(self.tracker, "parametres_calibration", None)
         modele = lire() if lire is not None else None
         if modele is not None:
@@ -425,7 +425,7 @@ def passation(args):
         tracker.taille_ecran = (w, h)
     if hasattr(tracker, "largeur_ecran_cm"):
         tracker.largeur_ecran_cm = largeur_cm
-    if hasattr(tracker, "contexte"):       # archivé avec la calibration
+    if hasattr(tracker, "contexte"):       # archivé avec la calibration (eyetracker-qualif)
         tracker.contexte = {"origine": "banc", "ecran": desc_ecran, "distance_cm": args.distance_cm}
     if not args.souris:
         pygame.mouse.set_visible(False)

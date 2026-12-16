@@ -1,5 +1,5 @@
 """Écran physique : largeur lue dans l'EDID (Linux) et description de l'écran utilisé, archivée avec
-chaque calibration (utils.archiver_calibration_du_tracker)."""
+chaque calibration (utils.archiver_calibration_du_tracker) pour eyetracker-qualif."""
 from pathlib import Path
 
 

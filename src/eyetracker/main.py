@@ -368,7 +368,7 @@ def main():
     else:
         tracker = creer_tracker(cfg.avance, v2, fichier_calibration(cfg.avance, v2), DOSSIER_HISTORIQUE)
         recharge = charger_calibration(tracker, tracker.calibration_file)  # avant start : pas d'état transitoire
-        tracker.contexte = {"origine": "application",   # archivé avec chaque calibration
+        tracker.contexte = {"origine": "application",   # archivé avec chaque calibration (eyetracker-qualif)
                             "ecran": contexte_ecran(pygame.display.get_desktop_sizes()[0], plein_ecran)}
     tracker.start()
     rendu = creer_rendu(cfg, ecran, tracker)

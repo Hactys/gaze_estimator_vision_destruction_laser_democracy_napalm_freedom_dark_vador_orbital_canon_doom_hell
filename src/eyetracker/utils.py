@@ -653,8 +653,8 @@ def supprimer_calibration(path):
 
 
 def archiver_calibration(dossier, version, camera, resolution, infos, date=None, **tableaux):
-    """Copie horodatée d'une calibration dans `dossier` (historique, jamais écrasé), pour les
-    statistiques sur plusieurs calibrations. Les tableaux du modèle sont ceux du fichier de calibration (relisible par
+    """Copie horodatée d'une calibration dans `dossier` (historique, jamais écrasé), analysée par
+    eyetracker-qualif. Les tableaux du modèle sont ceux du fichier de calibration (relisible par
     lire_calibration) ; `infos` (dict : qualité de la calibration, caméra, écran, système, réglages)
     est rangé en JSON sous la clé « infos ». Renvoie le chemin."""
     date = date or datetime.now()

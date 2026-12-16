@@ -16,8 +16,9 @@ Ce document explique comment le projet transforme une webcam en « souris oculai
 10. [Configuration (`config.py`, `config.yaml`)](#10-configuration-configpy-configyaml)
 11. [Actions (`actions.py`)](#11-actions-actionspy)
 12. [Banc de mesure (`banc/`)](#12-banc-de-mesure-banc)
-13. [Prototypes (`prototypes/`)](#13-prototypes-prototypes)
-14. [Points d'attention et limites connues](#14-points-dattention-et-limites-connues)
+13. [Qualification des calibrations (`qualif.py`)](#13-qualification-des-calibrations-qualifpy)
+14. [Prototypes (`prototypes/`)](#14-prototypes-prototypes)
+15. [Points d'attention et limites connues](#15-points-dattention-et-limites-connues)
 
 ---
 
@@ -37,6 +38,7 @@ L'utilisateur fixe un bouton à l'écran ; au bout de `duree_clic` secondes (2 s
 | [src/eyetracker/actions.py](../src/eyetracker/actions.py) | Registre des actions, analyse de leur syntaxe, exécution dans un thread | gpiozero (optionnel) |
 | [src/eyetracker/azerty.py](../src/eyetracker/azerty.py) | Texte → touches physiques d'un clavier AZERTY (pour un futur backend uinput) | — |
 | [src/eyetracker/banc/](../src/eyetracker/banc/) | Banc de mesure `eyetracker-banc` : protocole, tracker simulé, analyse, rapport HTML (§ 12) | `main.py`, `interface.py`, matplotlib (extra `banc`) |
+| [src/eyetracker/qualif.py](../src/eyetracker/qualif.py) | `eyetracker-qualif` : analyse de toutes les calibrations archivées (statistiques des paramètres, caméras, écrans, corrélations) (§ 13) | NumPy |
 | [src/eyetracker/ecran.py](../src/eyetracker/ecran.py) | Largeur physique de l'écran (EDID) et description de l'écran archivée avec chaque calibration | — |
 | [src/eyetracker/chemins.py](../src/eyetracker/chemins.py) | Emplacements des dossiers du projet (`config/`, `models/`, `calibration/`) | — |
 | [config/config.yaml](../config/config.yaml) | Configuration utilisée par défaut (menus, réglages), avec sa documentation en commentaires | — |
@@ -560,7 +562,7 @@ Avec `avance.sauvegarder_calibration: oui` (défaut), `main.py` passe au tracker
 - `reglages` : seuil de clignement, filtre One Euro ; v2 : champ de caméra supposé (`CAM_HFOV_DEG`) et phase « tête » ;
 - `distance_mesuree_cm` : distance œil-écran donnée au banc (`--distance-cm`), s'il y en a une.
 
-`tracker.contexte` est un simple dict, remplacé d'un bloc par l'application au lancement (`main.main`) ou par le banc, et lu par le thread du tracker à la fin de la calibration. Une calibration échouée ou annulée n'est pas archivée. Une erreur d'écriture est affichée (`[CALIBRATION] archivage impossible`) sans interrompre le suivi.
+`tracker.contexte` est un simple dict, remplacé d'un bloc par l'application au lancement (`main.main`) ou par le banc, et lu par le thread du tracker à la fin de la calibration. Une calibration échouée ou annulée n'est pas archivée. Une erreur d'écriture est affichée (`[CALIBRATION] archivage impossible`) sans interrompre le suivi. L'historique est analysé par `eyetracker-qualif` (§ 13).
 
 Le `.npz` contient, en plus des tableaux du modèle (v1 : `lam`, `mu`, `sd`, `ym`, `w` de `GazeModel.parametres()` ; v2 : § 6.11), un numéro de format (`CALIBRATION_FORMAT`), la version du tracker, l'index de la caméra et la résolution demandée. `lire_calibration` lève `ErreurCalibration` (son message est affiché à l'écran, et l'on continue non calibré) si le fichier est illisible ou tronqué (« Calibration illisible : ignorée »), s'il vient d'une autre version du tracker ou d'un autre format, ou si les tableaux n'ont pas la bonne taille (« Calibration d'une autre version : ignorée »), ou s'il a été fait avec une autre caméra ou une autre résolution (« Calibration d'une autre caméra : ignorée »). Un fichier ignoré n'est pas effacé ; il sera remplacé à la prochaine calibration réussie.
 
@@ -924,7 +926,7 @@ eyetracker-banc --no-calib                       # sans calibrer : recharge la c
 
 **Passer sans calibrer** (`--no-calib`) : au lieu de calibrer, le banc recharge la calibration sauvegardée par l'application (`calibration/calibration_v1.npz`, ou `_v2` avec `--v2`). Il s'arrête avec un message s'il n'y en a pas, si le fichier est refusé (autre caméra, autre résolution) ou si `avance.sauvegarder_calibration` est désactivé. La ligne « Calibration » du rapport indique qu'elle a été rechargée, avec sa date d'enregistrement : les mesures incluent alors la dérive depuis cette date. Une calibration faite pendant le banc n'est pas sauvegardée. Sans effet avec `--souris` et `--simulation`.
 
-**Paramètres de la calibration** : après chaque calibration réussie, `Passation.calibrer` enregistre dans `session.json`, sous `modele_calibration`, les tableaux que renvoie `tracker.parametres_calibration()` (les mêmes que ceux du fichier de calibration). La calibration est aussi archivée dans `calibration/historique/` avec la description de la caméra et de l'écran (`tracker.contexte` : origine `banc`, écran, `--distance-cm`), comme dans l'application (§ 7).
+**Paramètres de la calibration** : après chaque calibration réussie, `Passation.calibrer` enregistre dans `session.json`, sous `modele_calibration`, les tableaux que renvoie `tracker.parametres_calibration()` (les mêmes que ceux du fichier de calibration). La calibration est aussi archivée dans `calibration/historique/` avec la description de la caméra et de l'écran (`tracker.contexte` : origine `banc`, écran, `--distance-cm`), comme dans l'application (§ 7). L'analyse de toutes ces calibrations est faite par `eyetracker-qualif` (§ 13).
 
 ### 12.1 Modules
 
@@ -981,7 +983,34 @@ Limites : la recalibration au clic est rejouée comme un simple décalage (le tr
 
 ---
 
-## 13. Prototypes (`prototypes/`)
+## 13. Qualification des calibrations (`qualif.py`)
+
+```bash
+eyetracker-qualif                          # calibration/historique/ et resultats_banc/
+eyetracker-qualif calibration/historique   # une ou plusieurs sources : dossiers, .npz, passations
+eyetracker-qualif --avec-a-refaire         # garder aussi les calibrations jugées à refaire
+eyetracker-qualif --seuil-correlation 0.5  # corrélations affichées à partir de |r| = 0,5 (défaut 0,6)
+```
+
+But : mieux régler le modèle (valeurs de départ, a priori, constantes comme le champ de la caméra) à partir des calibrations réellement obtenues, et voir de quoi dépend leur qualité. Le compte rendu est affiché, et le détail est écrit dans `calibration/qualif.json` (`--sortie` pour un autre fichier).
+
+**Sources.** Par défaut, l'historique `calibration/historique/` (§ 7) et `resultats_banc/` à la racine du dépôt. Une source peut aussi être un dossier de passation, un dossier qui contient des `.npz` et/ou des passations, ou un fichier `.npz`. Chaque calibration devient une « fiche » : tracker, date, statut, quantités de qualité, paramètres du modèle s'ils sont connus, et contexte (caméra, écran, système, réglages).
+
+- Une archive (`lire_npz`) donne tout. Un ancien fichier `calibration_v2.npz` ne donne que les paramètres.
+- Une passation du banc (`lire_session`) donne l'écran et la qualité, relue dans `session.json`, ou à défaut dans le message de statut pour les anciennes passations (`quantites_du_statut`). Elle donne aussi les paramètres si elle a `modele_calibration`.
+- Une même calibration lue deux fois (son archive et sa passation) n'est comptée qu'une fois : la première lue, l'archive par défaut. Les calibrations rechargées (`--no-calib`) et celles « à refaire » sont écartées (sauf `--avec-a-refaire` pour les secondes).
+
+**Analyses** (`analyser`) :
+
+1. **Configurations matérielles** (`configurations`) : les calibrations sont regroupées par tracker, caméra (nom et résolution) et écran (taille du bureau, largeur physique). Pour chaque groupe : nombre de calibrations, dates, erreur moyenne et distance moyenne.
+2. **Statistiques par tracker** : pour chaque grandeur, n, moyenne, écart-type, variance, intervalle de confiance à 95 % de la moyenne (quantile de Student tabulé : la valeur inférieure la plus proche, donc un intervalle un peu large), min, médiane et max. Les grandeurs sont la qualité de la calibration, le contexte numérique (largeur de la fenêtre en cm et en px, résolution de la caméra, exposition), les paramètres nommés du modèle (23 paramètres et position des globes en v2, ridge en v1) et, en v2, des grandeurs physiques (`grandeurs_physiques_v2`) : gain et offset (kappa) des angles de l'œil, effet de la paupière, inclinaison de l'écran, facteur de focale et champ horizontal équivalent, écart, profondeur et hauteur des globes.
+3. **A priori de la v2** (`comparer_a_priori`) : chaque paramètre est comparé à son a priori (centré sur 0, écart-type `PRIOR_SIGMA`, § 6.8). Le programme signale une moyenne à plus d'un σ de l'a priori (« le centrer sur la moyenne ») ou une dispersion plus large que lui (« l'élargir »), puis propose `P0_MOYEN`, la moyenne des 23 paramètres.
+4. **Champ des caméras** (`cameras_v2`) : champ horizontal équivalent moyen de chaque caméra (`2·atan(1 / (2·f_ratio·facteur de focale))`), face au champ supposé par le modèle (`CAM_HFOV_DEG`, 60°). Un écart net et stable indique de changer cette constante pour cette caméra.
+5. **Corrélations** (`correlations`) : r de Pearson, par tracker, entre les variables de contexte (distance, taille de la fenêtre, résolution de la caméra, exposition, mouvement de la tête) et la qualité ou les grandeurs physiques. Il faut au moins 4 calibrations par tracker, et seules les corrélations avec |r| ≥ 0,6 sont affichées. Une grandeur constante n'est pas corrélée.
+
+Avec moins de 5 modèles par tracker, le programme signale que les variances sont peu fiables. Le dossier `calibration/` est propre à la machine : pour regrouper plusieurs machines, copier leurs `calibration/historique/` et les passer en sources (le nom de la caméra et le système distinguent les configurations).
+
+## 14. Prototypes (`prototypes/`)
 
 Ces fichiers sont les étapes qui ont mené à `src/eyetracker/`. Ils ne sont plus utilisés par l'interface.
 
@@ -994,7 +1023,7 @@ Ces fichiers sont les étapes qui ont mené à `src/eyetracker/`. Ils ne sont pl
 
 ---
 
-## 14. Points d'attention et limites connues
+## 15. Points d'attention et limites connues
 
 - **Clavier non branché** : `touches` et `ecrire` ne font qu'afficher dans la console (§ 11.5). La table AZERTY d'`ecrire` pour uinput est prête (`azerty.py`).
 - **Calibration sauvegardée liée à la fenêtre** : le regard est normalisé dans la fenêtre ; une calibration faite en plein écran et rechargée dans une fenêtre de taille différente (ou après avoir déplacé l'écran / la caméra) est faussée. Recalibrer (C) dans ce cas.

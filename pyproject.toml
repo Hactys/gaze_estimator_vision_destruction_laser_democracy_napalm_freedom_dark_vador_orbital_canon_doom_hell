@@ -29,6 +29,7 @@ dev = [
 eyetracker = "eyetracker.main:main"
 eyetracker-editeur = "eyetracker.editeur:main"
 eyetracker-banc = "eyetracker.banc.app:main"
+eyetracker-qualif = "eyetracker.qualif:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

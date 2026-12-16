@@ -371,6 +371,24 @@ def test_ensure_model_telecharge_une_seule_fois(monkeypatch, tmp_path):
 
 
 # --- archivage de chaque calibration (calibration/historique/) -------------------------------------
+def test_v1_chaque_calibration_reussie_est_archivee(faux_tracker, tmp_path):
+    from eyetracker import qualif
+    t = faux_tracker("v1", historique=tmp_path)
+    t.taille_ecran, t.largeur_ecran_cm = (3840, 2160), 29.4
+    for _ in range(2):                                  # deux calibrations : deux fichiers, aucun écrasé
+        t.cal, model = fausse_calibration_v1([2.7, 2.6])
+        t._finish_calibration()
+    fichiers = sorted(tmp_path.glob("*_v1*.npz"))
+    assert len(fichiers) == 2
+    d = utils.lire_calibration(fichiers[-1], "v1", 0, (640, 480))   # relisible comme une calibration
+    np.testing.assert_allclose(GazeModel.depuis_parametres(d).w, model.w)
+    f = qualif.lire_npz(fichiers[-1])
+    assert f["tracker"] == "v1" and not f["a_refaire"] and f["statut"] == t.status
+    assert f["quantites"]["erreur y (fraction de fenêtre)"] == pytest.approx(0.028)
+    assert f["quantites"]["distance à la caméra (cm)"] == 37.4
+    assert f["quantites"]["tête fixe : σ pitch (°)"] == 2.6
+
+
 def test_archive_decrit_camera_ecran_systeme_et_reglages(faux_tracker, tmp_path):
     t = faux_tracker("v1", historique=tmp_path, exposure=150, blink_threshold=0.4)
     t.taille_ecran, t.largeur_ecran_cm = (1600, 900), 25.0
@@ -409,3 +427,26 @@ def test_archivage_impossible_signale_sans_interrompre(faux_tracker, tmp_path, c
     t.cal, model = fausse_calibration_v1([2.7, 2.6])
     t._finish_calibration()
     assert t.model is model and "archivage impossible" in capsys.readouterr().out
+
+
+def test_v2_calibration_archivee_avec_sa_qualite(faux_tracker, tmp_path):
+    from eyetracker import qualif
+    t = faux_tracker("v2", historique=tmp_path)
+    t.cam = utils_v2.Camera(640, 480)
+    rng = np.random.default_rng(1)
+    head = utils_v2.HeadModel(rng.normal(size=(len(utils_v2.RIGID_IDX), 3)), rng.normal(size=(2, 3)), t.cam)
+    model = utils_v2.GeoGazeModel(rng.normal(size=utils_v2.N_PARAMS) * 0.01)
+    bouge = {"fix": np.array([0.2, 0.3, 0.1]), "head": np.array([0.3, 0.2, 0.1]), "distance": 38.9}
+    t.cal = SimpleNamespace(fit=lambda cam: (head, model, np.array([0.02, 0.04]), np.array([0.01, 0.03]),
+                                             None, bouge), skipped=1)
+    t._finish_calibration()
+    fichier, = tmp_path.glob("*_v2.npz")
+    f = qualif.lire_npz(fichier)
+    np.testing.assert_allclose(f["modele"]["params"], model.p)
+    assert f["a_refaire"]                                # la tête n'a pas assez bougé
+    q = f["quantites"]
+    assert q["erreur x (fraction de fenêtre)"] == 0.01 and q["distance à la caméra (cm)"] == 38.9   # erreur validée
+    assert q["tête en mouvement : σ distance (cm)"] == pytest.approx(0.1) and q["cibles ignorées"] == 1
+    assert "erreur tête en mouvement x (fraction de fenêtre)" not in q            # None : omis
+    assert f["contexte"]["reglages"]["champ_camera_suppose_deg"] == utils_v2.CAM_HFOV_DEG
+    assert f["contexte"]["reglages"]["phase_tete"] is True

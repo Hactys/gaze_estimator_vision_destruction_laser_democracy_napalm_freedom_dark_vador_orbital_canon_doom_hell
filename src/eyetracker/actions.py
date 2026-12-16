@@ -534,6 +534,8 @@ def _can_id(texte):
 
 def _can_donnees(args):
     """['01', 'FF', '00'] ou ['01FF00'] ou ['01.FF.00'] -> b'\\x01\\xff\\x00' (8 octets max)."""
+    if len(args) > 1 and any(len(re.sub(r"[.:]", "", a)) % 2 for a in args):
+        raise ValueError("données CAN invalides : deux chiffres par octet, ex : 01 02 (et non 1 2)")
     t = "".join(args).replace(".", "").replace(":", "")
     if not re.fullmatch(r"(?:[0-9A-Fa-f]{2}){0,8}", t):
         raise ValueError("données CAN invalides : jusqu'à 8 octets en hexadécimal, ex : 01 FF 00")

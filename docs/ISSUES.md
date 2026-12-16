@@ -35,7 +35,7 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | [7](#7) | [x] fermé | moyenne | actions | Le port d'une adresse HTTP n'est pas vérifié |
 | [8](#8) | [x] fermé | moyenne | banc | Une perte du regard en fin de phase compte la pause qui suit |
 | [9](#9) | [x] fermé | moyenne | banc | Le rapport affiche « IC95 nan–nan » avec moins de 3 fixations |
-| [10](#10) | [ ] ouvert | moyenne | actions | `can_envoyer 123 1 2` envoie un seul octet 0x12 |
+| [10](#10) | [x] fermé | moyenne | actions | `can_envoyer 123 1 2` envoie un seul octet 0x12 |
 | [11](#11) | [ ] ouvert | moyenne | config | Les réglages entiers acceptent un nombre décimal |
 | [12](#12) | [ ] ouvert | basse | actions | `http_post` refuse un corps vide |
 | [13](#13) | [ ] ouvert | basse | actions | Message d'erreur GPIO vide quand l'exception n'a pas de message |
@@ -237,7 +237,7 @@ valeurs.
 
 ## <a id="10"></a>#10 — `can_envoyer 123 1 2` envoie un seul octet 0x12
 
-**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `résultat faux`, `à discuter`
+**État** : fermé · **Priorité** : moyenne · **Étiquettes** : `résultat faux`, `à discuter`
 **Où** : [actions.py:531](../src/eyetracker/actions.py#L531) (`_can_donnees`)
 
 Les arguments sont collés avant d'être découpés en octets : `["1", "2"]` devient `"12"`, donc

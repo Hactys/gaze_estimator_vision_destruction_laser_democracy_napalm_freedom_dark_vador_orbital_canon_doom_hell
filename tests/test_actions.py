@@ -297,8 +297,6 @@ def test_can_donnees(args, attendu):
     assert actions._can_donnees(args) == attendu
 
 
-@pytest.mark.xfail(strict=True, reason="bug suspecté: _can_donnees concatène les arguments avant de lire les "
-                                       "octets ; « can_envoyer 123 1 2 » envoie l'octet 0x12 au lieu de 01 02")
 def test_can_donnees_octets_d_un_chiffre():
     try:
         donnees = actions._can_donnees(["1", "2"])

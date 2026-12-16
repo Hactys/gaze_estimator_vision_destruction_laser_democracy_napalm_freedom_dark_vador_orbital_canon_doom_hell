@@ -124,7 +124,7 @@ flowchart TD
     C --> D[extract_features<br/>features v1 + score de clignement]
     D --> E[HeadModel.observe<br/>pose de la tête R, O<br/>angles œil/tête θ, φ]
     E -->|tête tournée > 50°| X
-    E --> F{clignement ?<br/>score > 0,6, montée rapide<br/>ou moins de 150 ms après}
+    E --> F{clignement ?<br/>score > 0,6, montée rapide,<br/>image qui suit un clignement<br/>ou moins de 150 ms après}
     F -->|oui| X
     F -->|non| G["GeoGazeModel.predict<br/>point (x, y) normalisé"]
     G --> H[+ offset de recentrage]
@@ -479,6 +479,11 @@ Ces mécanismes sont identiques dans les deux trackers (`step()`).
 Si le score de clignement dépasse `seuil_clignement` (0,6), l'image est jetée **et** les 0,15 s suivantes aussi (`BLINK_HOLD_S`), le temps que la paupière remonte. Sans cela, chaque clignement ferait sauter le curseur vers le bas. Pendant la calibration, ces images ne sont pas collectées.
 
 `debut_clignement(score, précédent, seuil)` détecte aussi le **début** d'un clignement : une montée du score de plus de `BLINK_MONTEE` (0,2) en une image, jusqu'au-dessus de `BLINK_MONTEE_PART` × seuil (0,3). L'image est alors jetée, sans déclencher le gel de 0,15 s.
+
+**Images voisines.** Autour de chaque image n reconnue comme clignement, les images n−1 et n+1 sont jetées elles aussi, pour ne fausser ni les mesures ni le filtre :
+
+- **n+1** : l'image qui suit un clignement (seuil ou montée) n'est pas exploitable (`_clign_prec`), même sans gel de 0,15 s ;
+- **n−1** : en usage, c'est le tampon de `SortieRegard` (ci-dessous) qui la jette. Pendant la calibration et le contrôle de dérive (v2), `utils.TamponClignement` fait de même : chaque échantillon n'est remis à `Calibration` / `Calibration3D` / `ControleDerive` qu'à l'image suivante, avec son propre instant de capture, et il est jeté si cette image suivante est un clignement. La calibration a donc elle aussi une image de retard, sans effet visible.
 
 ### Sortie du regard (`SortieRegard`)
 

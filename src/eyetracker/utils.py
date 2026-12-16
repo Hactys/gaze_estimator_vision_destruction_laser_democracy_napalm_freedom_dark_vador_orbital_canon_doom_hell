@@ -228,6 +228,29 @@ class SortieRegard:
         return t, brut, filtre, donnee
 
 
+class TamponClignement:
+    """Tampon d'une image pour la calibration et le contrôle de dérive (le regard en usage passe par
+    SortieRegard, qui a son propre tampon) : chaque échantillon n'est rendu qu'à l'image suivante, et
+    jeté si cette image suivante est un clignement (la paupière qui commence à se fermer fausse déjà
+    l'iris de l'image qui précède).
+
+    update(t, echantillon, clignement) renvoie (instant, échantillon ou None) de l'image précédente,
+    ou None s'il n'y en a pas encore. L'image du clignement est jetée elle aussi ; celle qui le suit
+    doit être passée à None par l'appelant (il sait qu'elle suit un clignement)."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self._attente = None
+
+    def update(self, t, echantillon, clignement):
+        attente, self._attente = self._attente, (t, None if clignement else echantillon)
+        if attente is None:
+            return None
+        return attente[0], None if clignement else attente[1]
+
+
 def texte_erreur(err, taille_px=None, largeur_cm=None, distance_cm=None):
     """Erreur (x, y) en fraction de fenêtre -> texte. En pixels si la taille de la fenêtre est connue
     (les % de chaque axe sont trompeurs : 5 % de la hauteur valent à peu près 2,6 % de la largeur),
@@ -892,6 +915,8 @@ class GazeTracker:
         self.status = "NON CALIBRE - appuie sur C"
         self.blink_until, self.last_ts, self.fps, self.last_frame = 0.0, -1, 0.0, None
         self._blink_prec = None  # score de clignement de l'image précédente (None : pas de visage)
+        self._clign_prec = False # l'image précédente était un clignement : l'image courante est jetée
+        self._tampon_cal = TamponClignement()   # calibration : jette l'image qui précède un clignement
         self.paupieres = None    # (gauche, droite) : fermeture de chaque paupière, voir scores_paupieres
         self.last_valid = None   # instant de la dernière mesure de regard exploitable
         self.t_capture = None    # instant de capture de l'image dont vient self.gaze
@@ -996,12 +1021,17 @@ class GazeTracker:
         if feats is not None and blink > self.blink_threshold:
             self.blink_until = now + BLINK_HOLD_S
         self._blink_prec = blink if feats is not None else None
-        usable = feats is not None and not is_blink and now >= self.blink_until
+        # l'image qui suit un clignement est jetée aussi (paupière qui se rouvre) ; celle qui le
+        # précède l'est par le tampon d'une image (SortieRegard en usage, _tampon_cal en calibration)
+        usable = feats is not None and not is_blink and not self._clign_prec and now >= self.blink_until
+        self._clign_prec = is_blink
         if usable and (abs(feats[5]) > MAX_YAW_DEG or abs(feats[6]) > MAX_PITCH_DEG):
             usable = False  # visage trop de profil : l'estimation de l'iris n'est plus fiable
 
+        prec = self._tampon_cal.update(now, feats if usable else None, is_blink)
         if self.cal is not None:
-            self.cal.update(now, feats if usable else None)
+            if prec is not None:      # une image de retard : l'image précédente, jetée si elle précède un clignement
+                self.cal.update(*prec)
             if self.cal.done:
                 self._finish_calibration()
         else:
@@ -1126,6 +1156,7 @@ class GazeTracker:
     def start_calibration(self):
         def cmd():
             self.cal = Calibration()
+            self._tampon_cal.reset()
             self.message_calibration, self.calibration_a_refaire = None, False
             print("Calibration : fixe chaque point des yeux et bouge DOUCEMENT la tete (petits cercles) pendant ce temps.")
         self._cmds.put(cmd)

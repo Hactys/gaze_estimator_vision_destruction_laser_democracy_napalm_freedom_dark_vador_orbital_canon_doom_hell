@@ -52,7 +52,7 @@ import numpy as np
 from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_HEIGHT, CAM_WIDTH, CAL_COLLECT_S,
                    CAL_COLS, CAL_MARGIN, CAL_MIN_POINTS, CAL_MIN_SAMPLES, CAL_ROWS, CAL_SETTLE_S,
                    EYE_A, EYE_B, ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF,
-                   ErreurCalibration, Qualite, SortieRegard, creer_detecteur, debut_clignement, diagnostic,
+                   ErreurCalibration, Qualite, SortieRegard, TamponClignement, creer_detecteur, debut_clignement, diagnostic,
                    draw_camera_overlay, ecrire_calibration, ensure_model, extract_features, fallback_gaze,
                    scores_paupieres,
                    instabilite, lire_calibration, luminosite, message_fin_calibration, ouvrir_camera,
@@ -710,6 +710,8 @@ class GazeTracker:
         self.status = "NON CALIBRE - appuie sur C"
         self.blink_until, self.last_ts, self.fps, self.last_frame = 0.0, -1, 0.0, None
         self._blink_prec = None
+        self._clign_prec = False # l'image précédente était un clignement : l'image courante est jetée
+        self._tampon_cal = TamponClignement()   # calibration et contrôle : jette l'image qui précède un clignement
         self.paupieres = None    # (gauche, droite) : fermeture de chaque paupière, voir scores_paupieres
         self.last_valid = None
         self.t_capture = None
@@ -861,14 +863,24 @@ class GazeTracker:
         if feats is not None and blink > self.blink_threshold:
             self.blink_until = now + BLINK_HOLD_S
         self._blink_prec = blink if feats is not None else None
-        usable = feats is not None and not is_blink and now >= self.blink_until
+        # l'image qui suit un clignement est jetée aussi (paupière qui se rouvre) ; celle qui le
+        # précède l'est par le tampon d'une image (SortieRegard en usage, _tampon_cal sinon)
+        usable = feats is not None and not is_blink and not self._clign_prec and now >= self.blink_until
+        self._clign_prec = is_blink
 
+        # calibration et contrôle : une image de retard, l'image précédente est jetée si elle précède
+        # un clignement. Le tampon garde les mesures brutes, chacun y prend ce qu'il lui faut.
+        prec = self._tampon_cal.update(
+            now, (lmk, float(feats[3]), float(feats[4]), obs) if usable else None, is_blink)
+        t_prec, ech = prec if prec is not None else (None, None)
         if self.cal is not None:
-            self.cal.update(now, (lmk, float(feats[3]), float(feats[4])) if usable else None, self.cam)
+            if prec is not None:
+                self.cal.update(t_prec, None if ech is None else ech[:3], self.cam)
             if self.cal.done:
                 self._finish_calibration()
         elif self.ctrl is not None:
-            self.ctrl.update(now, (obs, float(feats[3])) if usable and obs is not None else None)
+            if prec is not None:
+                self.ctrl.update(t_prec, None if ech is None or ech[3] is None else (ech[3], ech[1]))
             if self.ctrl.done:
                 self._finish_controle()
         else:
@@ -1042,6 +1054,7 @@ class GazeTracker:
     def start_calibration(self):
         def cmd():
             self.cal, self.ctrl = Calibration3D(head_phase=self.head_phase), None
+            self._tampon_cal.reset()
             self.controle_calibration = None
             self.message_calibration, self.calibration_a_refaire = None, False
             print("Calibration : suis chaque point des yeux, tête naturelle et immobile.")

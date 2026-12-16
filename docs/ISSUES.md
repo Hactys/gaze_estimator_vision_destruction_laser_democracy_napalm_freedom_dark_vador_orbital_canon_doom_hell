@@ -31,12 +31,12 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | [3](#3) | [x] fermé | haute | banc | L'analyse plante avec une seule fixation exploitable |
 | [4](#4) | [x] fermé | haute | config | Un nom de menu numérique fait planter la validation |
 | [5](#5) | [x] fermé | haute | actions | `parler` plante si `voix.piper` est vide |
-| [6](#6) | [ ] ouvert | moyenne | éditeur | Un petit nombre décimal enregistré par l'éditeur rend le fichier invalide |
-| [7](#7) | [ ] ouvert | moyenne | actions | Le port d'une adresse HTTP n'est pas vérifié |
-| [8](#8) | [ ] ouvert | moyenne | banc | Une perte du regard en fin de phase compte la pause qui suit |
-| [9](#9) | [ ] ouvert | moyenne | banc | Le rapport affiche « IC95 nan–nan » avec moins de 3 fixations |
-| [10](#10) | [ ] ouvert | moyenne | actions | `can_envoyer 123 1 2` envoie un seul octet 0x12 |
-| [11](#11) | [ ] ouvert | moyenne | config | Les réglages entiers acceptent un nombre décimal |
+| [6](#6) | [x] fermé | moyenne | éditeur | Un petit nombre décimal enregistré par l'éditeur rend le fichier invalide |
+| [7](#7) | [x] fermé | moyenne | actions | Le port d'une adresse HTTP n'est pas vérifié |
+| [8](#8) | [x] fermé | moyenne | banc | Une perte du regard en fin de phase compte la pause qui suit |
+| [9](#9) | [x] fermé | moyenne | banc | Le rapport affiche « IC95 nan–nan » avec moins de 3 fixations |
+| [10](#10) | [x] fermé | moyenne | actions | `can_envoyer 123 1 2` envoie un seul octet 0x12 |
+| [11](#11) | [x] fermé | moyenne | config | Les réglages entiers acceptent un nombre décimal |
 | [12](#12) | [ ] ouvert | basse | actions | `http_post` refuse un corps vide |
 | [13](#13) | [ ] ouvert | basse | actions | Message d'erreur GPIO vide quand l'exception n'a pas de message |
 | [14](#14) | [ ] ouvert | basse | config | Une faute de frappe sur `menus:` ne suggère pas « menus » |
@@ -168,7 +168,7 @@ L'exécuteur l'attrape, mais l'utilisateur ne voit que « Erreur : parler », sa
 
 ## <a id="6"></a>#6 — Un petit nombre décimal enregistré par l'éditeur rend le fichier invalide
 
-**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `résultat faux`
+**État** : fermé · **Priorité** : moyenne · **Étiquettes** : `résultat faux`
 **Où** : [editeur_modele.py:359](../src/eyetracker/editeur_modele.py#L359) (`yaml_valeur`)
 
 Les flottants sont écrits avec `repr()`. `0.00001` devient `1e-05`, que PyYAML (YAML 1.1) relit
@@ -187,7 +187,7 @@ avec un point dans la mantisse (`1.0e-05`, que PyYAML relit comme un nombre).
 
 ## <a id="7"></a>#7 — Le port d'une adresse HTTP n'est pas vérifié
 
-**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `validation`
+**État** : fermé · **Priorité** : moyenne · **Étiquettes** : `validation`
 **Où** : [actions.py:381](../src/eyetracker/actions.py#L381) (`_verifier_http`)
 
 La vérification au chargement regarde le nom d'hôte mais jamais `urlsplit(...).port`.
@@ -204,7 +204,7 @@ La vérification au chargement regarde le nom d'hôte mais jamais `urlsplit(...)
 
 ## <a id="8"></a>#8 — Banc : une perte du regard en fin de phase compte la pause qui suit
 
-**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `résultat faux`
+**État** : fermé · **Priorité** : moyenne · **Étiquettes** : `résultat faux`
 **Où** : [banc/analyse.py:865](../src/eyetracker/banc/analyse.py#L865) (`analyser_signal`)
 
 Le calcul des « trous » ne regarde pas la phase. Un trou commencé à la fin d'une phase ne se
@@ -221,7 +221,7 @@ interruption » (`trou_max`) peut alors valoir plusieurs dizaines de secondes.
 
 ## <a id="9"></a>#9 — Banc : le rapport affiche « IC95 nan–nan » avec moins de 3 fixations
 
-**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `message`
+**État** : fermé · **Priorité** : moyenne · **Étiquettes** : `message`
 **Où** : [banc/analyse.py:955](../src/eyetracker/banc/analyse.py#L955),
 [banc/rapport.py:383](../src/eyetracker/banc/rapport.py#L383)
 
@@ -237,7 +237,7 @@ valeurs.
 
 ## <a id="10"></a>#10 — `can_envoyer 123 1 2` envoie un seul octet 0x12
 
-**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `résultat faux`, `à discuter`
+**État** : fermé · **Priorité** : moyenne · **Étiquettes** : `résultat faux`, `à discuter`
 **Où** : [actions.py:531](../src/eyetracker/actions.py#L531) (`_can_donnees`)
 
 Les arguments sont collés avant d'être découpés en octets : `["1", "2"]` devient `"12"`, donc
@@ -250,7 +250,7 @@ il faudrait au moins refuser un argument d'un seul chiffre au lieu de le recolle
 
 ## <a id="11"></a>#11 — Les réglages entiers acceptent un nombre décimal
 
-**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `validation`
+**État** : fermé · **Priorité** : moyenne · **Étiquettes** : `validation`
 **Où** : [config.py:177](../src/eyetracker/config.py#L177)
 
 La validation accepte tout `int` ou `float` quand la valeur par défaut est un nombre.

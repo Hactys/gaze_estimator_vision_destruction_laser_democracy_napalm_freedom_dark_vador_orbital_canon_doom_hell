@@ -524,8 +524,6 @@ def test_signal_sans_mesures():
     assert sig["nb_trous"] == 0 and math.isnan(sig["clignements"]["par_minute"])
 
 
-@pytest.mark.xfail(strict=True, reason="bug: analyse.py:865-871 — une perte du regard en fin de phase compte la "
-                   "pause non enregistrée qui suit comme une interruption (trou_max de plusieurs dizaines de s)")
 def test_signal_trou_ne_traverse_pas_les_pauses():
     lignes = [sim.ligne(i / FPS, "fixation", 0, i < 25, (0.5, 0.5), (0.5, 0.5), TETE) for i in range(30)]
     lignes += [sim.ligne(30.0 + i / FPS, "poursuite", 0, True, (0.5, 0.5), (0.5, 0.5), TETE) for i in range(30)]

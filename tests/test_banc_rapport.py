@@ -150,8 +150,6 @@ def test_rapport_sans_aucune_mesure(tmp_path):
     assert "Mesures insuffisantes." in texte and "Exactitude spatiale" not in texte
 
 
-@pytest.mark.xfail(strict=True, reason="bug: analyse.py:955 et rapport.py:383 — avec moins de 3 fixations "
-                   "exploitables l'intervalle bootstrap vaut (nan, nan) et le rapport affiche « IC95 nan–nan px »")
 def test_rapport_deux_fixations_sans_nan(tmp_path):
     session, lignes = passation_partielle(2)
     rapport.generer(tmp_path, session, lignes, figures=False)

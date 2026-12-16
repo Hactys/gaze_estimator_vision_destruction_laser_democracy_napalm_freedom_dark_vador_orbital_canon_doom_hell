@@ -380,7 +380,8 @@ def _html(r, u, session, figs):
                  "sont exclues.</p>")
         ic = fx["exactitude_ic95"]
         o.append(_table(["Indicateur", "Valeur"], [
-            ["Exactitude moyenne", f"{T(fx['exactitude_moyenne'])} (IC95 % : {ic[0]:.0f}–{ic[1]:.0f} px)"],
+            ["Exactitude moyenne", f"{T(fx['exactitude_moyenne'])}"
+             + (f" (IC95 % : {ic[0]:.0f}–{ic[1]:.0f} px)" if np.isfinite(ic).all() else "")],
             ["Exactitude médiane / pire cible", f"{T(fx['exactitude_mediane'])} / {T(fx['exactitude_max'])}"],
             ["Erreur horizontale / verticale moyenne", f"{T(fx['exactitude_x'])} / {T(fx['exactitude_y'])}"],
             ["Biais global (x, y)", f"{fx['biais_global'][0]:+.0f} px, {fx['biais_global'][1]:+.0f} px"],

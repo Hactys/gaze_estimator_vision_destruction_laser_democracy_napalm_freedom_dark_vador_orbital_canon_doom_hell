@@ -183,9 +183,6 @@ def test_valeur_fautive_remplacee_par_le_defaut_et_erreurs_comptees(chemin):
         config.valider({"reglages": {"duree_clic": 0, "duree_message": "x"}, "ecran": {"theme": "bleu"}}, chemin)
 
 
-@pytest.mark.xfail(strict=True, reason="bug suspecté: les réglages entiers (avance.camera, voir ENTIERS dans "
-                                       "editeur_modele.py) acceptent un décimal ; main.py passe avance.camera tel "
-                                       "quel à la caméra")
 def test_camera_doit_etre_un_entier(chemin):
     une_erreur({"avance": {"camera": 1.5}}, chemin)
 

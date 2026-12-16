@@ -193,7 +193,7 @@ def test_v2_fichier_sans_tableau_du_modele(faux_tracker, tmp_path):
 ])
 def test_v2_fichier_de_forme_inattendue(faux_tracker, tmp_path, cle, valeur):
     tableaux = {"pts": np.zeros((len(utils_v2.RIGID_IDX), 3)), "eyes": np.zeros((2, 3)), "f_ratio": 0.9,
-                "params": np.zeros(utils_v2.N_PARAMS)}
+                "params": np.zeros(utils_v2.N_PARAMS), "ap_ref": 0.3}
     tableaux[cle] = valeur
     ecrire_calibration(tmp_path / "c.npz", "v2", 0, (640, 480), **tableaux)
     t = faux_tracker("v2")

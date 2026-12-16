@@ -61,6 +61,7 @@ DEFAUTS = {
         "recalibration_oubli": 0.8,
         "recalibration_points_max": 20,
         "recalibration_fenetre": 0.5,
+        "calibration_plisser": 3,
         "afficher_centres": True,
         "sauvegarder_calibration": True,
     },
@@ -79,7 +80,7 @@ DEFAUTS = {
 # (min, max) pour les valeurs numériques
 # Réglages qui doivent être des nombres entiers (passés tels quels à la caméra ou utilisés comme compteurs)
 ENTIERS_STRICTS = {"avance.camera", "avance.resolution_camera", "avance.images_par_seconde",
-                   "avance.recalibration_points_max"}
+                   "avance.recalibration_points_max", "avance.calibration_plisser"}
 
 BORNES = {
     "ecran.largeur_bandes": (0, 30),
@@ -105,6 +106,7 @@ BORNES = {
     "avance.recalibration_oubli": (0, 1),
     "avance.recalibration_points_max": (1, 200),
     "avance.recalibration_fenetre": (0.05, 5),
+    "avance.calibration_plisser": (0, 15),
     "voix.vitesse": (0.25, 4),
 }
 CHOIX = {"ecran.theme": ("sombre", "clair")}

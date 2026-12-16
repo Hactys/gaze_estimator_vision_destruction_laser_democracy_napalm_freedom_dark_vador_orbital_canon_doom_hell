@@ -304,13 +304,14 @@ def creer_tracker(av, v2, fichier=None):
         from .utils_v2 import GazeTracker
     else:
         from .utils import GazeTracker
+    options = {"plisser": int(av.calibration_plisser)} if v2 else {}   # propre à la v2
     return GazeTracker(cam_index=av.camera, resolution=tuple(int(v) for v in av.resolution_camera),
                        blink_threshold=av.seuil_clignement, min_cutoff=av.filtre_stabilite,
                        beta=av.filtre_reactivite, annotate=av.afficher_camera,
                        recal_weight=av.recalibration_poids, recal_decay=av.recalibration_oubli,
                        recal_max_points=int(av.recalibration_points_max),
                        recal_window_s=av.recalibration_fenetre, calibration_file=fichier,
-                       exposure=av.exposition_camera)
+                       exposure=av.exposition_camera, **options)
 
 
 def creer_rendu(cfg, ecran, tracker):

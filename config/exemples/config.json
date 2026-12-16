@@ -41,6 +41,7 @@
     "recalibration_oubli": 0.8,
     "recalibration_points_max": 20,
     "recalibration_fenetre": 0.5,
+    "calibration_plisser": 3,
     "sauvegarder_calibration": "oui"
   },
   "menus": {

@@ -82,6 +82,8 @@ REGLAGES = {
     "avance.recalibration_points_max": ("Recalibration : clics gardés", "nombre de clics gardés (fenêtre glissante)"),
     "avance.recalibration_fenetre": ("Recalibration : fenêtre",
                                      "secondes de regard avant le clic utilisées pour le point"),
+    "avance.calibration_plisser": ("Calibration : cibles à plisser",
+                                   "tracker v2 : nombre de cibles où l'on plisse légèrement les yeux (0 = aucune)"),
     "avance.afficher_centres": ("Afficher les centres",
                                 "petite croix au centre des cases (point visé par la recalibration)"),
     "avance.sauvegarder_calibration": ("Sauvegarder la calibration",
@@ -96,7 +98,7 @@ REGLAGES = {
 # réglages qui doivent être des entiers (les autres nombres acceptent les décimales)
 ENTIERS = {"ecran.taille_fenetre", "avance.camera", "avance.resolution_camera", "avance.exposition_camera",
            "avance.images_par_seconde",
-           "avance.recalibration_points_max", "ecran.taille_texte", "avance.zone_safe"}
+           "avance.recalibration_points_max", "avance.calibration_plisser", "ecran.taille_texte", "avance.zone_safe"}
 
 ENTETES_FICHIER = {
     "ecran": "Écran",

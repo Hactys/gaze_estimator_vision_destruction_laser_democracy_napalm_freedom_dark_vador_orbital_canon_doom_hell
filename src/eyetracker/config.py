@@ -41,7 +41,7 @@ DEFAUTS = {
     },
     "avance": {
         "camera": 0,
-        "resolution_camera": [640, 480],
+        "resolution_camera": [1280, 720],
         "exposition_camera": 0,
         "afficher_camera": False,
         "images_par_seconde": 30,

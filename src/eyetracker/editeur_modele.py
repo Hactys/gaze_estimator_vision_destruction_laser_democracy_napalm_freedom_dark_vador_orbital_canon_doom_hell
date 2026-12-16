@@ -49,7 +49,7 @@ REGLAGES = {
                                   "la fixation à zéro ; 0 = aucune tolérance"),
     "avance.camera": ("Caméra", "numéro de la webcam (pris en compte au redémarrage)"),
     "avance.resolution_camera": ("Résolution caméra",
-                                 "plus bas = plus rapide, plus haut = plus précis (pris en compte au redémarrage)"),
+                                 "1280x720 par défaut ; 640x480 plus rapide, 1920x1080 plus précis ; si la caméra refuse, la résolution obtenue est journalisée (pris en compte au redémarrage)"),
     "avance.exposition_camera": ("Exposition caméra",
                                  "0 = automatique ; sinon exposition fixe, unité du pilote (Linux : 1/10 000 s, "
                                  "ex : 150) (pris en compte au redémarrage)"),

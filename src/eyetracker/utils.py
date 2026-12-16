@@ -41,7 +41,7 @@ EYE_B = {"outer": 263, "inner": 362, "top": 386, "bottom": 374, "iris": 473, "co
 NOSE_TIP = 1
 
 # --- Réglages ---------------------------------------------------------------------------------
-CAM_WIDTH, CAM_HEIGHT, CAM_FPS = 640, 480, 30   # 640x480 : bien moins coûteux sur Raspberry Pi
+CAM_WIDTH, CAM_HEIGHT, CAM_FPS = 1280, 720, 30   # plus de pixels sur l'œil ; 640x480 si le Raspberry Pi peine
 
 CAL_COLS, CAL_ROWS = 4, 4        # grille de calibration (16 points, ~45 s)
 CAL_MARGIN = 0.05                # marge des cibles par rapport au bord (les bandes latérales font 7 % : on les couvre)
@@ -758,20 +758,43 @@ def ouvrir_picamera2(cam_index, resolution, exposition=0):
     return cam
 
 
+def resolution_obtenue(cap, demandee):
+    """Résolution (largeur, hauteur) réellement fournie par la caméra, relue par CAP_PROP.
+    Si le pilote ne la donne pas, on retombe sur la résolution demandée."""
+    try:
+        l, h = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    except Exception:
+        l = h = 0
+    return (l, h) if l > 0 and h > 0 else (int(demandee[0]), int(demandee[1]))
+
+
+def _reglages_inferieurs(resolution):
+    """Résolutions de repli, de la plus grande à la plus petite, strictement sous `resolution`."""
+    return [r for r in ((1920, 1080), (1280, 720), (640, 480)) if r[0] < resolution[0]]
+
+
 def ouvrir_camera(cam_index, resolution, exposition=0):
     """Ouvre la webcam (trackers v1 et v2). exposition : 0 = automatique, sinon voir fixer_exposition.
-    Si OpenCV n'ouvre pas la caméra ou n'en reçoit aucune image (caméra CSI du Raspberry Pi 5),
-    on essaie picamera2."""
+    La résolution obtenue est relue et journalisée si elle diffère de la demande ; si la caméra ne
+    donne aucune image à cette résolution, on essaie les résolutions inférieures (resolution_obtenue
+    donne celle qui est finalement utilisée). Si OpenCV n'ouvre pas la caméra ou n'en reçoit aucune
+    image (caméra CSI du Raspberry Pi 5), on essaie picamera2."""
     cap = cv2.VideoCapture(cam_index)
     if cap.isOpened():
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, resolution[0])
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, resolution[1])
-        cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        if cap.read()[0]:
-            if exposition:
-                fixer_exposition(cap, exposition)
-            return cap
+        demandee = (int(resolution[0]), int(resolution[1]))
+        for essai in [demandee] + _reglages_inferieurs(demandee):
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, essai[0])
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, essai[1])
+            cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            if cap.read()[0]:
+                obtenue = resolution_obtenue(cap, essai)
+                if obtenue != demandee:
+                    print(f"[CAMERA] résolution demandée {demandee[0]}x{demandee[1]}, "
+                          f"obtenue {obtenue[0]}x{obtenue[1]}")
+                if exposition:
+                    fixer_exposition(cap, exposition)
+                return cap
         cap.release()
         picam = ouvrir_picamera2(cam_index, resolution, exposition)
         if picam is not None:
@@ -858,7 +881,9 @@ class GazeTracker:
         ensure_model()
         self.cap = ouvrir_camera(cam_index, resolution, exposure)
         self.landmarker = creer_detecteur()
-        self.cam_index, self.resolution = cam_index, tuple(int(v) for v in resolution)
+        self.cam_index = cam_index
+        self.resolution_demandee = tuple(int(v) for v in resolution)
+        self.resolution = resolution_obtenue(self.cap, self.resolution_demandee)  # celle de la caméra
         self.calibration_file = calibration_file
 
         self.blink_threshold = blink_threshold

@@ -55,7 +55,7 @@ from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_HEIGHT, CAM_WIDTH, CAL_CO
                    ErreurCalibration, Qualite, SortieRegard, creer_detecteur, debut_clignement, diagnostic,
                    draw_camera_overlay, ecrire_calibration, ensure_model, extract_features, fallback_gaze,
                    scores_paupieres,
-                   instabilite, lire_calibration, luminosite, message_fin_calibration, ouvrir_camera,
+                   instabilite, lire_calibration, luminosite, message_fin_calibration, ouvrir_camera, resolution_obtenue,
                    supprimer_calibration, texte_erreur)
 
 # --- Réglages géométriques ----------------------------------------------------------------------
@@ -523,7 +523,9 @@ class GazeTracker:
         ensure_model()
         self.cap = ouvrir_camera(cam_index, resolution, exposure)
         self.landmarker = creer_detecteur()
-        self.cam_index, self.resolution = cam_index, tuple(int(v) for v in resolution)
+        self.cam_index = cam_index
+        self.resolution_demandee = tuple(int(v) for v in resolution)
+        self.resolution = resolution_obtenue(self.cap, self.resolution_demandee)  # celle de la caméra
         self.calibration_file = calibration_file
 
         self.blink_threshold = blink_threshold

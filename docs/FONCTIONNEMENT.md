@@ -728,7 +728,7 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `reglages.duree_message` | 1,5 s | | Durée d'affichage des bulles |
 | `reglages.tolerance_sortie` | 0,2 s | | Sortie de la cible plus brève sans remise à zéro du chrono (0 à 2 s ; § 8.1) |
 | `avance.camera` | 0 | | Index de la webcam |
-| `avance.resolution_camera` | [640, 480] | | Résolution demandée |
+| `avance.resolution_camera` | [1280, 720] | | Résolution demandée (640x480, 1280x720 ou 1920x1080). La résolution réellement obtenue est relue (`CAP_PROP`) et journalisée si elle diffère ; si la caméra ne donne aucune image, repli sur une résolution inférieure. Les calibrations sont propres à une résolution |
 | `avance.exposition_camera` | 0 | | 0 = auto-exposition ; sinon exposition fixe (unité propre au pilote : V4L2 `AUTO_EXPOSURE=1` puis `EXPOSURE`, DirectShow/MSMF 0,25). Évite la baisse d'images/s quand la lumière baisse. Pris en compte au redémarrage |
 | `avance.afficher_camera` | non | | Vignette debug (touche D) |
 | `avance.images_par_seconde` | 30 | | Cadence de l'interface |

@@ -40,7 +40,7 @@ reglages:
 # ---- Réglages avancés (à ne modifier que si nécessaire) ---------------------------------------
 avance:
   camera: 0                      # numéro de la webcam
-  resolution_camera: [640, 480]  # plus bas = plus rapide, plus haut = plus précis
+  resolution_camera: [1280, 720]  # 640x480 plus rapide ; 1920x1080 plus précis ; si la caméra refuse, repli journalisé
   exposition_camera: 0           # 0 = automatique. Sinon exposition fixe (évite la baisse d'images/s quand la
                                  # lumière baisse) ; unité du pilote : Linux / Raspberry Pi en 1/10 000 s
                                  # (ex : 150 = 15 ms), Windows en log2 de secondes (ex : -5). Pris au redémarrage.

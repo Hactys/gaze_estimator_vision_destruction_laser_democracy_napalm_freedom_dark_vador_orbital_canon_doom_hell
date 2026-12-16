@@ -19,7 +19,8 @@ import pygame
 
 from . import actions
 from . import config
-from .chemins import DOSSIER_CALIBRATION, DOSSIER_CONFIG
+from .chemins import DOSSIER_CALIBRATION, DOSSIER_CONFIG, DOSSIER_HISTORIQUE
+from .ecran import contexte_ecran
 from .interface import DROITE, GAUCHE, MORTE, Rendu
 
 # Période de grâce du Selecteur : une sortie de case plus brève ne remet pas le chrono à zéro. Un
@@ -296,9 +297,10 @@ def charger_calibration(tracker, fichier):
     return "Calibration rechargée"
 
 
-def creer_tracker(av, v2, fichier=None):
+def creer_tracker(av, v2, fichier=None, historique=None):
     """Tracker v1 (utils) par défaut, tracker 3D (utils_v2) avec --v2.
     `fichier` : sauvegarde automatique de la calibration (voir fichier_calibration).
+    `historique` : dossier où chaque calibration réussie est archivée (DOSSIER_HISTORIQUE), ou None.
     Import tardif : MediaPipe est long à charger."""
     if v2:
         from .utils_v2 import GazeTracker
@@ -310,7 +312,7 @@ def creer_tracker(av, v2, fichier=None):
                        recal_weight=av.recalibration_poids, recal_decay=av.recalibration_oubli,
                        recal_max_points=int(av.recalibration_points_max),
                        recal_window_s=av.recalibration_fenetre, calibration_file=fichier,
-                       exposure=av.exposition_camera)
+                       exposure=av.exposition_camera, historique=historique)
 
 
 def creer_rendu(cfg, ecran, tracker):
@@ -364,8 +366,10 @@ def main():
     if souris:
         tracker, recharge = TrackerSouris(), None
     else:
-        tracker = creer_tracker(cfg.avance, v2, fichier_calibration(cfg.avance, v2))
+        tracker = creer_tracker(cfg.avance, v2, fichier_calibration(cfg.avance, v2), DOSSIER_HISTORIQUE)
         recharge = charger_calibration(tracker, tracker.calibration_file)  # avant start : pas d'état transitoire
+        tracker.contexte = {"origine": "application",   # archivé avec chaque calibration
+                            "ecran": contexte_ecran(pygame.display.get_desktop_sizes()[0], plein_ecran)}
     tracker.start()
     rendu = creer_rendu(cfg, ecran, tracker)
     if recharge:

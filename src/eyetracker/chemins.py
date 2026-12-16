@@ -10,3 +10,4 @@ RACINE = Path(os.environ.get("EYETRACKER_RACINE", Path(__file__).resolve().paren
 DOSSIER_CONFIG = RACINE / "config"
 DOSSIER_MODELES = RACINE / "models"
 DOSSIER_CALIBRATION = RACINE / "calibration"   # calibrations sauvegardées (propres à l'utilisateur, hors git)
+DOSSIER_HISTORIQUE = DOSSIER_CALIBRATION / "historique"   # une copie horodatée par calibration réussie

@@ -10,8 +10,10 @@ Usage typique (tracker dans un thread de fond, l'interface lit tracker.gaze quan
 Le modèle de regard (calibration 16 points + ridge, compensation de la tête, One Euro,
 gel pendant les clignements) est identique à test_xav.py.
 """
+import json
 import math
 import os
+import platform
 import queue
 import random
 import sys
@@ -19,6 +21,8 @@ import threading
 import time
 import urllib.request
 from collections import deque
+from datetime import datetime
+from pathlib import Path
 
 import cv2
 import mediapipe as mp
@@ -648,6 +652,93 @@ def supprimer_calibration(path):
         print(f"[CALIBRATION] impossible d'effacer {path} : {e}")
 
 
+def archiver_calibration(dossier, version, camera, resolution, infos, date=None, **tableaux):
+    """Copie horodatée d'une calibration dans `dossier` (historique, jamais écrasé), pour les
+    statistiques sur plusieurs calibrations. Les tableaux du modèle sont ceux du fichier de calibration (relisible par
+    lire_calibration) ; `infos` (dict : qualité de la calibration, caméra, écran, système, réglages)
+    est rangé en JSON sous la clé « infos ». Renvoie le chemin."""
+    date = date or datetime.now()
+    base = f"{date:%Y-%m-%d_%Hh%M%S}_{version}"
+    path, k = Path(dossier) / f"{base}.npz", 2
+    while path.exists():
+        path, k = Path(dossier) / f"{base}_{k}.npz", k + 1
+    infos = {"date": date.strftime("%Y-%m-%d %H:%M:%S"), **infos}
+    ecrire_calibration(path, version, camera, resolution, **tableaux,
+                       infos=np.array(json.dumps(infos, ensure_ascii=False, default=_json_numpy)))
+    return path
+
+
+def lire_infos_archive(d):
+    """Dict `infos` d'une archive (tableaux lus par np.load ou lire_calibration), {} s'il n'y en a pas."""
+    return json.loads(str(d["infos"])) if "infos" in d else {}
+
+
+def _json_numpy(o):
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, (np.floating, np.integer, np.bool_)):
+        return o.item()
+    raise TypeError(type(o))
+
+
+def _lire_texte(chemin):
+    try:
+        return Path(chemin).read_text(errors="replace").strip("\x00\n ") or None
+    except OSError:
+        return None
+
+
+def infos_camera(tracker):
+    """Ce que l'on sait de la caméra du tracker : nom du périphérique (Linux), pilote, résolution
+    demandée et réelle, images par seconde annoncées, exposition demandée."""
+    cap = tracker.cap
+    d = {"index": tracker.cam_index, "pilote": type(cap).__name__, "resolution_demandee": list(tracker.resolution),
+         "exposition": tracker.exposition,
+         "nom": getattr(cap, "nom", None) or _lire_texte(f"/sys/class/video4linux/video{tracker.cam_index}/name")}
+    try:
+        d["backend"] = cap.getBackendName()
+        d["fps_annonce"] = float(cap.get(cv2.CAP_PROP_FPS)) or None
+    except Exception:  # caméra fermée, pilote incomplet
+        pass
+    image = getattr(tracker, "frame", None)
+    if image is not None:
+        d["resolution_image"] = [int(image.shape[1]), int(image.shape[0])]
+    return d
+
+
+def infos_systeme():
+    """Machine et versions des bibliothèques (sans nom d'hôte ni utilisateur)."""
+    return {"systeme": platform.system(), "machine": platform.machine(),
+            "modele": _lire_texte("/proc/device-tree/model"),   # Raspberry Pi
+            "python": platform.python_version(), "mediapipe": getattr(mp, "__version__", None),
+            "opencv": cv2.__version__, "numpy": np.__version__}
+
+
+def archiver_calibration_du_tracker(tracker, version, qualite, **extra):
+    """Appelé par le thread du tracker après une calibration réussie, si tracker.historique est un
+    dossier. `qualite` : erreur, distance, mouvement de la tête… ; s'y ajoutent la caméra, l'écran
+    (tracker.contexte, renseigné par l'application ou le banc, et la taille de la fenêtre), le système
+    et les réglages du tracker. Une erreur d'écriture est signalée sans interrompre le suivi."""
+    if tracker.historique is None:
+        return
+    filtre = tracker.filters[0] if getattr(tracker, "filters", None) else None
+    infos = {"qualite": qualite, "camera": infos_camera(tracker), "systeme": infos_systeme(),
+             "ecran": {"fenetre_px": tracker.taille_ecran, "largeur_cm": tracker.largeur_ecran_cm,
+                       **tracker.contexte.get("ecran", {})},
+             "origine": tracker.contexte.get("origine"),
+             "reglages": {"seuil_clignement": tracker.blink_threshold,
+                          "filtre_stabilite": getattr(filtre, "min_cutoff", None),
+                          "filtre_reactivite": getattr(filtre, "beta", None), **extra}}
+    if tracker.contexte.get("distance_cm") is not None:
+        infos["distance_mesuree_cm"] = tracker.contexte["distance_cm"]
+    try:
+        chemin = archiver_calibration(tracker.historique, version, tracker.cam_index, tracker.resolution, infos,
+                                      **tracker.parametres_calibration())
+        print(f"Calibration archivee dans {chemin}")
+    except (OSError, TypeError, ValueError) as e:
+        print(f"[CALIBRATION] archivage impossible : {e}")
+
+
 # --- Caméra / modèle --------------------------------------------------------------------------
 def ensure_model():
     if os.path.exists(MODEL_PATH):
@@ -687,6 +778,7 @@ class CameraPicamera2:
     """Caméra CSI du Raspberry Pi (libcamera) avec l'interface de cv2.VideoCapture utilisée ici :
     read, get, set, isOpened, release, getBackendName. Sur le Pi 5, OpenCV ouvre bien la caméra
     CSI en V4L2 mais n'en reçoit aucune image : il faut passer par picamera2."""
+    nom = None   # modèle du capteur (renseigné par ouvrir_picamera2), archivé avec les calibrations
 
     def __init__(self, picam, resolution):
         self.picam, self.taille = picam, (int(resolution[0]), int(resolution[1]))
@@ -747,6 +839,7 @@ def ouvrir_picamera2(cam_index, resolution, exposition=0):
         if cam_index >= len(Picamera2.global_camera_info()):
             return None
         cam = CameraPicamera2(Picamera2(cam_index), resolution)
+        cam.nom = Picamera2.global_camera_info()[cam_index].get("Model")
     except Exception as e:  # caméra occupée par un autre programme, erreur libcamera
         print(f"[CAMERA] picamera2 : {e}")
         return None
@@ -852,12 +945,15 @@ class GazeTracker:
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False,
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
-                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0):
+                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0, historique=None):
         ensure_model()
         self.cap = ouvrir_camera(cam_index, resolution, exposure)
         self.landmarker = creer_detecteur()
         self.cam_index, self.resolution = cam_index, tuple(int(v) for v in resolution)
         self.calibration_file = calibration_file
+        self.historique = historique   # dossier où archiver chaque calibration réussie (ou None)
+        self.exposition = exposure
+        self.contexte = {}   # écran, origine (application / banc) : renseigné par l'interface, archivé
 
         self.blink_threshold = blink_threshold
         self.annotate = annotate
@@ -924,12 +1020,6 @@ class GazeTracker:
     @property
     def calibrated(self):
         return self.model is not None
-
-    def parametres_calibration(self):
-        """Copie des tableaux du modèle calibré (ceux du fichier de calibration), ou None. Lecture
-        seule : appelable depuis un autre thread (le modèle est remplacé d'un bloc, jamais modifié)."""
-        model = self.model
-        return None if model is None else {k: np.array(v, dtype=float) for k, v in model.parametres().items()}
 
     def parametres_calibration(self):
         """Copie des tableaux du modèle calibré (ceux du fichier de calibration), ou None. Lecture
@@ -1059,6 +1149,9 @@ class GazeTracker:
             self.message_calibration, self.calibration_a_refaire = message_fin_calibration(
                 erreur, cv, defauts, conseil)
             self._save_calibration()
+            archiver_calibration_du_tracker(self, "v1", {
+                "statut": self.status, "erreur": cv, "erreur_train": train, "distance_cm": dist,
+                "a_refaire": self.calibration_a_refaire, "tete_fixe": head, "cibles_ignorees": self.cal.skipped})
         self._reset_filters()
         self.last_valid = None
         self.cal = None

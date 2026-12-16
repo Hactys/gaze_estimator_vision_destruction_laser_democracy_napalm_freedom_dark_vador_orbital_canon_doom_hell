@@ -368,3 +368,44 @@ def test_ensure_model_telecharge_une_seule_fois(monkeypatch, tmp_path):
     utils.ensure_model()
     assert appels == [utils.MODEL_URL] and chemin.read_bytes() == b"modele"
     assert not (tmp_path / "modeles" / "face_landmarker.task.part").exists()
+
+
+# --- archivage de chaque calibration (calibration/historique/) -------------------------------------
+def test_archive_decrit_camera_ecran_systeme_et_reglages(faux_tracker, tmp_path):
+    t = faux_tracker("v1", historique=tmp_path, exposure=150, blink_threshold=0.4)
+    t.taille_ecran, t.largeur_ecran_cm = (1600, 900), 25.0
+    t.contexte = {"origine": "banc", "distance_cm": 60.0,
+                  "ecran": {"bureau_px": [3840, 2160], "plein_ecran": False, "largeur_ecran_cm": 60.0}}
+    t.step()                                            # une image : résolution réelle connue
+    t.cal, _ = fausse_calibration_v1([2.7, 2.6])
+    t._finish_calibration()
+    fichier, = tmp_path.glob("*.npz")
+    with np.load(fichier) as d:
+        infos = utils.lire_infos_archive(d)
+    assert infos["origine"] == "banc" and infos["distance_mesuree_cm"] == 60.0
+    assert infos["camera"]["index"] == 0 and infos["camera"]["exposition"] == 150
+    assert infos["camera"]["resolution_demandee"] == [640, 480] and infos["camera"]["resolution_image"] == [640, 480]
+    assert "pilote" in infos["camera"] and "nom" in infos["camera"]
+    assert infos["ecran"] == {"fenetre_px": [1600, 900], "largeur_cm": 25.0, "bureau_px": [3840, 2160],
+                              "plein_ecran": False, "largeur_ecran_cm": 60.0}
+    assert infos["systeme"]["python"] and "machine" in infos["systeme"]
+    assert infos["reglages"]["seuil_clignement"] == 0.4 and infos["reglages"]["filtre_stabilite"] is not None
+    assert infos["qualite"]["distance_cm"] == 37.4 and infos["qualite"]["a_refaire"] is False
+
+
+def test_pas_d_archive_sans_historique_ni_apres_un_echec(faux_tracker, tmp_path):
+    t = faux_tracker("v1")                              # historique=None (défaut, tests) : rien d'écrit
+    t.cal, _ = fausse_calibration_v1([2.7, 2.6])
+    t._finish_calibration()
+    t = faux_tracker("v1", historique=tmp_path)
+    t.cal = SimpleNamespace(fit=lambda: None, skipped=0)
+    t._finish_calibration()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_archivage_impossible_signale_sans_interrompre(faux_tracker, tmp_path, capsys):
+    (tmp_path / "fichier").write_text("")
+    t = faux_tracker("v1", historique=tmp_path / "fichier")   # un fichier à la place du dossier
+    t.cal, model = fausse_calibration_v1([2.7, 2.6])
+    t._finish_calibration()
+    assert t.model is model and "archivage impossible" in capsys.readouterr().out

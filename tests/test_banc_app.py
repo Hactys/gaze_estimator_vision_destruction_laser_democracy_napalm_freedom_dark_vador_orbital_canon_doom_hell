@@ -430,6 +430,15 @@ def test_etapes_invalides_refusees(capsys):
     assert "calibration" in capsys.readouterr().err
 
 
+def test_contexte_ecran(drm):
+    from eyetracker.ecran import contexte_ecran
+    drm("card1-eDP-1", edid(345, 194))
+    assert contexte_ecran((1920, 1080), True) == {"bureau_px": [1920, 1080], "plein_ecran": True,
+                                                  "largeur_ecran_cm": 34.5, "source_largeur": "EDID de l'écran eDP-1"}
+    c = contexte_ecran((1920, 1080), False, 40.0, "option --ecran-cm")   # largeur donnée : EDID non lu
+    assert c["largeur_ecran_cm"] == 40.0 and c["source_largeur"] == "option --ecran-cm"
+
+
 # --- option --no-calib ----------------------------------------------------------------------------
 class TrackerRechargeable(FauxTracker):
     """Tracker « réel » factice : sait relire une calibration, ne doit pas être recalibré."""
@@ -438,6 +447,7 @@ class TrackerRechargeable(FauxTracker):
     def __init__(self, refus=None):
         super().__init__()
         self.refus, self.charges, self.ferme = refus, [], False
+        self.contexte = {}                                            # comme les vrais trackers
 
     def load_calibration(self, fichier):
         if self.refus:
@@ -470,6 +480,8 @@ def test_no_calib_recharge_la_calibration_sauvegardee(tmp_path, monkeypatch, opt
     tracker = TrackerRechargeable()
     lancer_sans_calib(tmp_path, monkeypatch, tracker, *options)
     assert tracker.charges == [fichier] and tracker.ferme
+    assert tracker.contexte["origine"] == "banc"                      # archivé avec les calibrations
+    assert tracker.contexte["ecran"]["plein_ecran"] is False          # --fenetre
 
 
 @pytest.mark.parametrize("refus", [None, "autre caméra"])
@@ -481,3 +493,12 @@ def test_no_calib_sans_calibration_utilisable(tmp_path, monkeypatch, capsys, ref
         lancer_sans_calib(tmp_path, monkeypatch, tracker)
     assert e.value.code == 1 and tracker.ferme
     assert (refus or "calibration_v1.npz") in capsys.readouterr().out
+
+
+def test_le_banc_archive_ses_calibrations(monkeypatch):
+    from eyetracker import main
+    recu = {}
+    monkeypatch.setattr(main, "creer_tracker", lambda av, v2, fichier=None, historique=None: recu.update(
+        v2=v2, fichier=fichier, historique=historique))
+    app._creer_tracker(SimpleNamespace(simulation=False, souris=False, v2=True), cfg_factice())
+    assert recu == {"v2": True, "fichier": None, "historique": app.DOSSIER_HISTORIQUE}

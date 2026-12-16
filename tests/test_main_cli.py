@@ -165,17 +165,19 @@ def test_option_v2_choisit_le_tracker(fichier, monkeypatch, capsys, argv, v2):
         def close(self):
             self.ferme = True
 
-    def creer_tracker(av, version_2, fichier_calib=None):
+    def creer_tracker(av, version_2, fichier_calib=None, historique=None):
         t = Tracker()
-        crees.append((t, av, version_2, fichier_calib))
+        crees.append((t, av, version_2, fichier_calib, historique))
         return t
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     monkeypatch.setattr(main, "creer_tracker", creer_tracker)
     monkeypatch.setattr(main.actions, "Executeur", ExecuteurImmediat)
     monkeypatch.setattr(sys, "argv", ["eyetracker", *argv, str(fichier)])
     main.main()
-    (t, av, version_2, fichier_calib), = crees
+    (t, av, version_2, fichier_calib, historique), = crees
     assert version_2 is v2
+    assert historique == main.DOSSIER_HISTORIQUE           # chaque calibration réussie est archivée
+    assert t.contexte["origine"] == "application" and "bureau_px" in t.contexte["ecran"]   # archivé avec
     assert av.camera == 0                                  # réglages lus dans le fichier donné
     assert fichier_calib == main.fichier_calibration(av, v2)
     assert t.demarre and t.ferme                           # tracker toujours fermé à la sortie

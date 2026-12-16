@@ -294,3 +294,18 @@ def test_parametres_calibration_v2_sans_la_recalibration(faux_tracker):
     assert float(p["f_ratio"]) == pytest.approx(t.cam.f / 640)
     p["params"][:] = 0
     assert np.abs(t.base_model.p).sum() > 0
+
+
+def test_archiver_calibration_horodatee_sans_ecraser(tmp_path):
+    from datetime import datetime
+    date = datetime(2026, 12, 16, 10, 30, 5)
+    a = utils.archiver_calibration(tmp_path / "h", "v2", 0, (640, 480),
+                                   {"qualite": {"erreur": np.array([0.1, 0.2]), "a_refaire": np.bool_(True)}},
+                                   date=date, params=np.arange(3.0))
+    b = utils.archiver_calibration(tmp_path / "h", "v2", 0, (640, 480), {}, date=date, params=np.ones(3))
+    assert (a.name, b.name) == ("2026-12-16_10h3005_v2.npz", "2026-12-16_10h3005_v2_2.npz")
+    d = lire_calibration(a, "v2", 0, (640, 480))          # relisible comme une calibration ordinaire
+    assert d["params"].tolist() == [0, 1, 2]
+    infos = utils.lire_infos_archive(d)                    # tableaux numpy convertis en JSON
+    assert infos == {"date": "2026-12-16 10:30:05", "qualite": {"erreur": [0.1, 0.2], "a_refaire": True}}
+    assert utils.lire_infos_archive({}) == {}

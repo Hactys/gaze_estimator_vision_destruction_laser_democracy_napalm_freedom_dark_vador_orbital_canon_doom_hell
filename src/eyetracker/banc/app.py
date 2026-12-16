@@ -35,8 +35,8 @@ import pygame
 import pygame.gfxdraw
 
 from .. import config
-from ..chemins import DOSSIER_CONFIG
-from ..ecran import largeur_ecran_edid
+from ..chemins import DOSSIER_CONFIG, DOSSIER_HISTORIQUE
+from ..ecran import contexte_ecran, largeur_ecran_edid
 from . import analyse, protocole, rapport, simulation
 
 FPS_SIMULE = 30.0
@@ -345,7 +345,7 @@ def _creer_tracker(args, cfg):
     if args.souris:
         return TrackerSourisBanc(), "souris"
     from ..main import creer_tracker
-    return creer_tracker(cfg.avance, args.v2), "v2" if args.v2 else "v1"
+    return creer_tracker(cfg.avance, args.v2, historique=DOSSIER_HISTORIQUE), "v2" if args.v2 else "v1"
 
 
 def _recharger_calibration(tracker, cfg, v2):
@@ -407,6 +407,7 @@ def passation(args):
         edid = largeur_ecran_edid(*ecran_ref)
         if edid:
             largeur_cm, source = edid
+    desc_ecran = contexte_ecran(ecran_ref, not args.fenetre, largeur_cm, source if largeur_cm else None)
     if largeur_cm is not None:
         largeur_cm *= w / ecran_ref[0]
 
@@ -424,6 +425,8 @@ def passation(args):
         tracker.taille_ecran = (w, h)
     if hasattr(tracker, "largeur_ecran_cm"):
         tracker.largeur_ecran_cm = largeur_cm
+    if hasattr(tracker, "contexte"):       # archivé avec la calibration
+        tracker.contexte = {"origine": "banc", "ecran": desc_ecran, "distance_cm": args.distance_cm}
     if not args.souris:
         pygame.mouse.set_visible(False)
     params_disp = protocole.params_disposition(cfg.ecran)

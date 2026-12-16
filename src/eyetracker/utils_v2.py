@@ -52,7 +52,8 @@ import numpy as np
 from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_HEIGHT, CAM_WIDTH, CAL_COLLECT_S,
                    CAL_COLS, CAL_MARGIN, CAL_MIN_POINTS, CAL_MIN_SAMPLES, CAL_ROWS, CAL_SETTLE_S,
                    EYE_A, EYE_B, ONE_EURO_BETA, ONE_EURO_D_CUTOFF, ONE_EURO_MIN_CUTOFF,
-                   ErreurCalibration, Qualite, SortieRegard, creer_detecteur, debut_clignement, diagnostic,
+                   ErreurCalibration, Qualite, SortieRegard, archiver_calibration_du_tracker, creer_detecteur,
+                   debut_clignement, diagnostic,
                    draw_camera_overlay, ecrire_calibration, ensure_model, extract_features, fallback_gaze,
                    scores_paupieres,
                    instabilite, lire_calibration, luminosite, message_fin_calibration, ouvrir_camera,
@@ -519,12 +520,15 @@ class GazeTracker:
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False, head_phase=True,
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
-                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0):
+                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0, historique=None):
         ensure_model()
         self.cap = ouvrir_camera(cam_index, resolution, exposure)
         self.landmarker = creer_detecteur()
         self.cam_index, self.resolution = cam_index, tuple(int(v) for v in resolution)
         self.calibration_file = calibration_file
+        self.historique = historique   # dossier où archiver chaque calibration réussie (ou None)
+        self.exposition = exposure
+        self.contexte = {}   # écran, origine (application / banc) : renseigné par l'interface, archivé
 
         self.blink_threshold = blink_threshold
         self.annotate = annotate
@@ -594,16 +598,6 @@ class GazeTracker:
     @property
     def calibrated(self):
         return self.model is not None
-
-    def parametres_calibration(self):
-        """Copie des tableaux du modèle calibré, sans la recalibration au clic (ceux du fichier de
-        calibration), ou None. Lecture seule : appelable depuis un autre thread (head et base_model
-        sont remplacés d'un bloc, jamais modifiés)."""
-        head, model, cam = self.head, self.base_model, self.cam
-        if head is None or model is None or cam is None:
-            return None
-        return {"pts": head.pts.copy(), "eyes": head.eyes.copy(), "f_ratio": np.array(cam.f / cam.w),
-                "params": model.p.copy()}
 
     def parametres_calibration(self):
         """Copie des tableaux du modèle calibré, sans la recalibration au clic (ceux du fichier de
@@ -772,6 +766,11 @@ class GazeTracker:
                                      "puis bouge-la doucement sur les derniers.")
             if self.calibration_file is not None:
                 self._save_now(self.calibration_file)
+            archiver_calibration_du_tracker(self, "v2", {
+                "statut": self.status, "erreur": cv, "erreur_train": train, "erreur_tete_mouvement": head_err,
+                "distance_cm": dist, "a_refaire": self.calibration_a_refaire, "tete_fixe": bouge["fix"],
+                "tete_mouvement": bouge["head"], "cibles_ignorees": self.cal.skipped},
+                champ_camera_suppose_deg=CAM_HFOV_DEG, phase_tete=self.head_phase)
         self._reset_filters()
         self.last_valid = None
         self.cal = None

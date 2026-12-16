@@ -49,6 +49,7 @@ D = image caméra · Échap = quitter.
 
 La calibration est sauvegardée dans `calibration/` et rechargée au lancement suivant
 (`avance.sauvegarder_calibration`) ; R l'oublie et efface le fichier.
+Chaque calibration réussie est aussi archivée dans `calibration/historique/` (jamais écrasée).
 
 ### Banc de mesure (précision, réactivité, fiabilité)
 

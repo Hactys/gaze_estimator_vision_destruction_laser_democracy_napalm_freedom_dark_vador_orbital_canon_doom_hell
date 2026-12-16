@@ -37,12 +37,12 @@ L'utilisateur fixe un bouton à l'écran ; au bout de `duree_clic` secondes (2 s
 | [src/eyetracker/actions.py](../src/eyetracker/actions.py) | Registre des actions, analyse de leur syntaxe, exécution dans un thread | gpiozero (optionnel) |
 | [src/eyetracker/azerty.py](../src/eyetracker/azerty.py) | Texte → touches physiques d'un clavier AZERTY (pour un futur backend uinput) | — |
 | [src/eyetracker/banc/](../src/eyetracker/banc/) | Banc de mesure `eyetracker-banc` : protocole, tracker simulé, analyse, rapport HTML (§ 12) | `main.py`, `interface.py`, matplotlib (extra `banc`) |
-| [src/eyetracker/ecran.py](../src/eyetracker/ecran.py) | Largeur physique de l'écran (EDID) (utilisée par le banc) | — |
+| [src/eyetracker/ecran.py](../src/eyetracker/ecran.py) | Largeur physique de l'écran (EDID) et description de l'écran archivée avec chaque calibration | — |
 | [src/eyetracker/chemins.py](../src/eyetracker/chemins.py) | Emplacements des dossiers du projet (`config/`, `models/`, `calibration/`) | — |
 | [config/config.yaml](../config/config.yaml) | Configuration utilisée par défaut (menus, réglages), avec sa documentation en commentaires | — |
 | [config/exemples/](../config/exemples/) | La même configuration en TOML et en JSON | — |
 | [models/face_landmarker.task](../models/face_landmarker.task) | Réseau de neurones MediaPipe de détection du visage (téléchargé automatiquement s'il manque) | — |
-| `calibration/` | Calibrations sauvegardées (`calibration_v1.npz`, `calibration_v2.npz`), créé au premier enregistrement, ignoré par git | — |
+| `calibration/` | Calibrations sauvegardées (`calibration_v1.npz`, `calibration_v2.npz`) et historique de toutes les calibrations réussies (`historique/`), créé au premier enregistrement, ignoré par git | — |
 
 ### Les trois threads
 
@@ -550,6 +550,18 @@ Avec `avance.sauvegarder_calibration: oui` (défaut), `main.py` passe au tracker
 - **au lancement**, `charger_calibration` appelle `tracker.load_calibration(fichier)` **avant** `tracker.start()` : le modèle est installé tout de suite, l'interface ne passe pas par « Non calibré ». Le message « Calibration rechargée » s'affiche ;
 - **touche R** : la calibration est oubliée **et le fichier effacé** (`supprimer_calibration`), sinon elle reviendrait au lancement suivant. R ne recharge jamais l'ancienne calibration.
 
+**Historique des calibrations** : en plus, **chaque** calibration réussie est archivée dans `calibration/historique/` (`chemins.DOSSIER_HISTORIQUE`), par l'application comme par le banc, que `avance.sauvegarder_calibration` soit activé ou non. `main.creer_tracker` passe ce dossier au tracker (`historique`). À la fin de la calibration, le thread du tracker appelle `utils.archiver_calibration_du_tracker`. Celle-ci écrit un nouveau fichier `<date>_<v1|v2>.npz`, horodaté à la seconde (suffixe `_2`, `_3`… si le nom existe déjà), et n'en écrase jamais aucun. Le fichier contient les mêmes tableaux que la sauvegarde ci-dessous (`tracker.parametres_calibration()`), donc relisibles par `lire_calibration`, plus une clé `infos` : un texte JSON, relu par `utils.lire_infos_archive`. Il contient :
+
+- `date` et `origine` (`application` ou `banc`) ;
+- `qualite` : statut, erreur validée et d'entraînement (v2 : aussi tête en mouvement), distance à la caméra, « à refaire », mouvement de la tête (écarts-types yaw, pitch, distance), cibles ignorées ;
+- `camera` (`utils.infos_camera`) : index, nom du périphérique (`/sys/class/video4linux/videoN/name`, ou modèle du capteur picamera2), pilote et backend, résolution demandée et résolution réelle de l'image, images par seconde annoncées, exposition demandée ;
+- `ecran` : taille de la fenêtre (`taille_ecran`), largeur physique de la fenêtre si le banc la connaît, et `tracker.contexte["ecran"]` (`ecran.contexte_ecran`) : taille du bureau, plein écran ou non, largeur physique de l'écran (EDID ou `--ecran-cm`) ;
+- `systeme` (`utils.infos_systeme`) : système, architecture, modèle de Raspberry Pi (`/proc/device-tree/model`), versions de Python, MediaPipe, OpenCV et NumPy. Ni nom de machine ni nom d'utilisateur ;
+- `reglages` : seuil de clignement, filtre One Euro ; v2 : champ de caméra supposé (`CAM_HFOV_DEG`) et phase « tête » ;
+- `distance_mesuree_cm` : distance œil-écran donnée au banc (`--distance-cm`), s'il y en a une.
+
+`tracker.contexte` est un simple dict, remplacé d'un bloc par l'application au lancement (`main.main`) ou par le banc, et lu par le thread du tracker à la fin de la calibration. Une calibration échouée ou annulée n'est pas archivée. Une erreur d'écriture est affichée (`[CALIBRATION] archivage impossible`) sans interrompre le suivi.
+
 Le `.npz` contient, en plus des tableaux du modèle (v1 : `lam`, `mu`, `sd`, `ym`, `w` de `GazeModel.parametres()` ; v2 : § 6.11), un numéro de format (`CALIBRATION_FORMAT`), la version du tracker, l'index de la caméra et la résolution demandée. `lire_calibration` lève `ErreurCalibration` (son message est affiché à l'écran, et l'on continue non calibré) si le fichier est illisible ou tronqué (« Calibration illisible : ignorée »), s'il vient d'une autre version du tracker ou d'un autre format, ou si les tableaux n'ont pas la bonne taille (« Calibration d'une autre version : ignorée »), ou s'il a été fait avec une autre caméra ou une autre résolution (« Calibration d'une autre caméra : ignorée »). Un fichier ignoré n'est pas effacé ; il sera remplacé à la prochaine calibration réussie.
 
 ---
@@ -912,7 +924,7 @@ eyetracker-banc --no-calib                       # sans calibrer : recharge la c
 
 **Passer sans calibrer** (`--no-calib`) : au lieu de calibrer, le banc recharge la calibration sauvegardée par l'application (`calibration/calibration_v1.npz`, ou `_v2` avec `--v2`). Il s'arrête avec un message s'il n'y en a pas, si le fichier est refusé (autre caméra, autre résolution) ou si `avance.sauvegarder_calibration` est désactivé. La ligne « Calibration » du rapport indique qu'elle a été rechargée, avec sa date d'enregistrement : les mesures incluent alors la dérive depuis cette date. Une calibration faite pendant le banc n'est pas sauvegardée. Sans effet avec `--souris` et `--simulation`.
 
-**Paramètres de la calibration** : après chaque calibration réussie, `Passation.calibrer` enregistre dans `session.json`, sous `modele_calibration`, les tableaux que renvoie `tracker.parametres_calibration()` (les mêmes que ceux du fichier de calibration).
+**Paramètres de la calibration** : après chaque calibration réussie, `Passation.calibrer` enregistre dans `session.json`, sous `modele_calibration`, les tableaux que renvoie `tracker.parametres_calibration()` (les mêmes que ceux du fichier de calibration). La calibration est aussi archivée dans `calibration/historique/` avec la description de la caméra et de l'écran (`tracker.contexte` : origine `banc`, écran, `--distance-cm`), comme dans l'application (§ 7).
 
 ### 12.1 Modules
 

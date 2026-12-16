@@ -1,4 +1,5 @@
-"""Écran physique : largeur en cm lue dans l'EDID (Linux)."""
+"""Écran physique : largeur lue dans l'EDID (Linux) et description de l'écran utilisé, archivée avec
+chaque calibration (utils.archiver_calibration_du_tracker)."""
 from pathlib import Path
 
 
@@ -26,3 +27,15 @@ def largeur_ecran_edid(w_px, h_px):
     if abs((wcm / hcm) / (w_px / h_px) - 1) > 0.08:  # proportions différentes de l'écran affiché : méfiance
         return None
     return wcm, f"EDID de l'écran {nom}"
+
+
+def contexte_ecran(bureau_px, plein_ecran, largeur_cm=None, source_largeur=None):
+    """Description de l'écran pour tracker.contexte["ecran"]. bureau_px : taille du bureau (px) ;
+    sans largeur donnée, elle est lue dans l'EDID quand c'est possible. La largeur physique concerne
+    tout l'écran (la fenêtre, elle, est archivée à part : tracker.taille_ecran)."""
+    if largeur_cm is None:
+        edid = largeur_ecran_edid(*bureau_px)
+        if edid:
+            largeur_cm, source_largeur = edid
+    return {"bureau_px": [int(v) for v in bureau_px], "plein_ecran": bool(plein_ecran),
+            "largeur_ecran_cm": largeur_cm, "source_largeur": source_largeur}

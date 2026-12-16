@@ -310,7 +310,7 @@ def creer_tracker(av, v2, fichier=None):
                        recal_weight=av.recalibration_poids, recal_decay=av.recalibration_oubli,
                        recal_max_points=int(av.recalibration_points_max),
                        recal_window_s=av.recalibration_fenetre, calibration_file=fichier,
-                       exposure=av.exposition_camera)
+                       exposure=av.exposition_camera, iris_ellipse=av.iris_ellipse)
 
 
 def creer_rendu(cfg, ecran, tracker):
@@ -333,6 +333,8 @@ def appliquer_au_tracker(tracker, av, fichier=None):
         tracker.calibration_file = fichier
     if hasattr(tracker, "blink_threshold"):
         tracker.blink_threshold = av.seuil_clignement
+    if hasattr(tracker, "iris_ellipse"):
+        tracker.iris_ellipse = av.iris_ellipse
     for f in getattr(tracker, "filters", ()):
         f.min_cutoff, f.beta = av.filtre_stabilite, av.filtre_reactivite
     if hasattr(tracker, "recal_weight"):

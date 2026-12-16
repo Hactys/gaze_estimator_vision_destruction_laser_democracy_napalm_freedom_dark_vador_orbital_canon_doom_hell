@@ -63,6 +63,7 @@ DEFAUTS = {
         "recalibration_fenetre": 0.5,
         "afficher_centres": True,
         "sauvegarder_calibration": True,
+        "iris_ellipse": False,
     },
     "voix": {
         "piper": "piper",

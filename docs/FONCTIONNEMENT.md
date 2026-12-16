@@ -32,6 +32,7 @@ L'utilisateur fixe un bouton à l'écran ; au bout de `duree_clic` secondes (2 s
 | [src/eyetracker/main.py](../src/eyetracker/main.py) | Point d'entrée : boucle principale, navigation, sélection par fixation ; tracker v1 par défaut, v2 avec `--v2` | tout le reste |
 | [src/eyetracker/utils_v2.py](../src/eyetracker/utils_v2.py) | Tracker v2 : modèle 3D tête + yeux, calibration, recalibration continue | `utils.py`, MediaPipe, OpenCV, NumPy |
 | [src/eyetracker/utils.py](../src/eyetracker/utils.py) | Tracker v1 (régression ridge 2D) et briques partagées : indices des landmarks, filtre One Euro, extraction des features, téléchargement du modèle | MediaPipe, OpenCV, NumPy |
+| [src/eyetracker/iris_ellipse.py](../src/eyetracker/iris_ellipse.py) | Centre d'iris au sous-pixel : ellipse ajustée sur le limbe, normale 3D de l'iris (§ 4.4) | OpenCV, NumPy |
 | [src/eyetracker/interface.py](../src/eyetracker/interface.py) | Découpage de l'écran en zones et rendu pygame | pygame, OpenCV |
 | [src/eyetracker/config.py](../src/eyetracker/config.py) | Lecture, fusion avec les valeurs par défaut et validation de la configuration | `actions.py`, PyYAML, `tomllib` |
 | [src/eyetracker/actions.py](../src/eyetracker/actions.py) | Registre des actions, analyse de leur syntaxe, exécution dans un thread | gpiozero (optionnel) |
@@ -169,6 +170,18 @@ MediaPipe renvoie 478 points `(x, y, z)` : x et y sont normalisés par la taille
 | Contour de l'iris | 469–472 | 474–477 |
 
 Le bout du nez (point 1) sert à la position de la tête dans la v1. Les deux coins de chaque œil sont triés par x dans le code. Le miroir ne pose donc pas de problème : « A » désigne toujours l'œil situé à gauche de l'image affichée.
+
+### 4.4 Centre d'iris au sous-pixel (`iris_ellipse.py`, réglage `avance.iris_ellipse`)
+
+Le centre d'iris de MediaPipe est arrondi à environ un demi-pixel et, plus gênant, sa composante verticale suit les paupières qui cachent le haut de l'iris. Avec `avance.iris_ellipse: oui`, MediaPipe ne sert plus qu'à localiser l'œil, et `extract_features` reprend l'image en pleine résolution (`iris_ellipse.affiner_oeil`) :
+
+1. **Recadrage** : un carré de 2,2 rayons d'iris de demi-côté autour du landmark 468 / 473, rééchantillonné à 96 × 96 (bicubique).
+2. **Points du limbe** : 36 rayons de chaque côté (gauche et droite) partent du centre approximatif ; sur chacun on garde le plus fort gradient « sombre vers clair » (iris vers sclère), raffiné par une parabole. Les secteurs situés à moins de 55° de l'axe vertical sont **masqués** : le haut et le bas du limbe sont cachés par les paupières, dont le bord ferait dépendre la mesure verticale de l'ouverture de l'œil.
+3. **Ajustement** : RANSAC (graine fixe, `iris_ellipse.GRAINE`) sur des ellipses à 6 points, axes bornés par le rayon attendu et rapport b / a ≥ 0,55, puis réajustement sur les inliers. Les arcs latéraux contraignent mal le rapport des axes (couplé au centre vertical) : un cercle est préféré tant que l'ellipse n'améliore pas nettement l'écart. Deux passes, la seconde recentrée sur le résultat de la première.
+4. **Confiance** : fraction d'inliers, étendue angulaire des deux arcs, écart quadratique, nombre d'inliers. Sous 0,5 (ou centre à plus de 0,6 rayon du départ), la fonction renvoie `None` et le landmark MediaPipe est gardé pour cet œil.
+5. **Normale 3D** : `normale_iris` déduit de b / a l'inclinaison du disque et du petit axe son azimut (signe ambigu avec une seule ellipse : il est choisi par une référence si on en donne une). Elle est calculée dans `tracker.iris_details["normales"]` pour diagnostic ; elle n'entre pas encore dans le modèle de regard.
+
+Effets sur les trackers : le centre affiné remplace celui de MediaPipe dans `fx`, `fy` (v1 et v2) et dans le modèle 3D de la v2 (`obs`). La feature `fl` (iris par rapport au milieu des paupières, qui alimente aussi `bv` en v2) est remplacée par `fy`, mesuré par rapport aux coins de l'œil. `ap` et les blendshapes `bv` de la v1 sont inchangés. Changer ce réglage change le sens des features : **refaire la calibration** après l'avoir modifié (la calibration sauvegardée n'enregistre pas le mode).
 
 ---
 
@@ -750,6 +763,7 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `avance.recalibration_fenetre` | 0,5 s | 0,4 s | Images avant le clic utilisées |
 | `avance.afficher_centres` | oui | | Croix au centre des cases (point visé par la recalibration) |
 | `avance.sauvegarder_calibration` | oui | | Calibration sauvegardée dans `calibration/`, rechargée au lancement, effacée par R (§ 7) |
+| `avance.iris_ellipse` | non | | Centre d'iris affiné au sous-pixel par ellipse sur les bords latéraux du limbe (§ 4.4). À chaud, mais la calibration doit être refaite après un changement |
 | `voix.piper` | piper | | Commande qui lance Piper |
 | `voix.modele` | (vide) | | Fichier `.onnx` de la voix, relatif au fichier de config (existence vérifiée) |
 | `voix.vitesse` | 1,0 | | 0,25 à 4 ; passé à Piper en `--length_scale 1/vitesse` |

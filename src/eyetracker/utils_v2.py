@@ -519,7 +519,7 @@ class GazeTracker:
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False, head_phase=True,
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
-                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0):
+                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0, iris_ellipse=False):
         ensure_model()
         self.cap = ouvrir_camera(cam_index, resolution, exposure)
         self.landmarker = creer_detecteur()
@@ -529,6 +529,8 @@ class GazeTracker:
         self.blink_threshold = blink_threshold
         self.annotate = annotate
         self.head_phase = head_phase
+        self.iris_ellipse = bool(iris_ellipse)   # centre d'iris au sous-pixel (réglable à chaud)
+        self.iris_details = None                 # dernier détail de l'ajustement (diagnostic)
         self.sortie = SortieRegard(min_cutoff, beta, ONE_EURO_D_CUTOFF)  # tampon d'une image, rejets, One Euro
         self.filters = self.sortie.filters   # réglables à chaud (main.appliquer_au_tracker)
         self.raw_hist = deque(maxlen=20)
@@ -641,10 +643,16 @@ class GazeTracker:
         feats, blink, lmk, obs = None, 0.0, None, None
         lum = luminosite(image, result.face_landmarks[0] if result.face_landmarks else None)  # avant annotation
         if result.face_landmarks:
-            out = extract_features(result, w, h)
+            details = {} if self.iris_ellipse else None
+            out = extract_features(result, w, h, image, details) if self.iris_ellipse else extract_features(result, w, h)
+            self.iris_details = details
             if out is not None:
                 feats, blink = out
                 lmk = landmarks_array(result.face_landmarks[0], w, h)
+                if details:   # centres d'iris affinés : ils remplacent ceux de MediaPipe dans le modèle 3D
+                    for idx, c in zip((IRIS_A, IRIS_B), details["iris"]):
+                        if c is not None:
+                            lmk[idx, :2] = c
                 if self.head is not None:
                     try:
                         obs = self.head.observe(lmk)

@@ -72,6 +72,10 @@ avance:
   # Calibration gardée entre deux lancements (dossier calibration/, un fichier par tracker v1 / v2) :
   # sauvegardée après chaque calibration réussie, rechargée au démarrage, effacée par la touche R.
   sauvegarder_calibration: oui
+  iris_ellipse: non              # centre de l'iris affiné au sous-pixel : ellipse ajustée sur les bords gauche et
+                                 # droit du limbe (haut et bas, cachés par les paupières, sont ignorés).
+                                 # Repli sur MediaPipe si l'ajustement échoue. Non validé avec une vraie caméra :
+                                 # après un changement, recalibrer (la calibration existante ne correspond plus).
 
 # ---- Synthèse vocale (Piper, action « parler ») ------------------------------------------------
 #  Installation : pip install piper-tts   puis   python -m piper.download_voices fr_FR-siwis-medium

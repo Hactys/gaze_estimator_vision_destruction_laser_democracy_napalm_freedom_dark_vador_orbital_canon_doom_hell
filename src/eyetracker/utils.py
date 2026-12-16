@@ -26,6 +26,7 @@ import numpy as np
 from mediapipe.tasks.python import BaseOptions
 from mediapipe.tasks.python.vision import FaceLandmarker, FaceLandmarkerOptions, RunningMode
 
+from . import iris_ellipse
 from .chemins import DOSSIER_MODELES
 
 MODEL_URL = (
@@ -252,12 +253,16 @@ def message_fin_calibration(erreur, cv, defauts, conseil):
     return "Calibration terminée, mais " + " ; ".join(defauts) + ".\n" + conseil, True
 
 
-def eye_features(lm, eye, w, h):
+def eye_features(lm, eye, w, h, iris=None, lateral=False):
     """Position de l'iris dans le repère de l'œil, en unités de largeur d'œil.
 
     Retourne (fx, fy, fl, ap) : fx > 0 = iris vers la droite de l'image, fy > 0 = iris vers le bas
     (par rapport au milieu des coins), fl = idem par rapport au milieu des paupières (moins sensible à
     l'inclinaison de la tête), ap = ouverture verticale de l'œil / largeur.
+
+    iris : centre d'iris (x, y) en pixels qui remplace le landmark MediaPipe (voir iris_ellipse).
+    lateral : fl ne dépend plus des paupières (on reprend fy, mesuré par rapport aux coins), car le
+    centre issu de l'ellipse n'utilise que les bords latéraux du limbe.
     """
     def p(i):
         return np.array([lm[i].x * w, lm[i].y * h])
@@ -270,11 +275,13 @@ def eye_features(lm, eye, w, h):
     u = (right - left) / width
     v = np.array([-u[1], u[0]])  # perpendiculaire à u, orientée vers le bas de l'image
     center = (left + right) / 2.0
-    iris = p(eye["iris"])
+    iris = p(eye["iris"]) if iris is None else np.asarray(iris, dtype=float)
     d = iris - center
     top, bottom = p(eye["top"]), p(eye["bottom"])
     ap = float(np.linalg.norm(top - bottom) / width)
     fl = float((iris - (top + bottom) / 2.0) @ v) / width
+    if lateral:
+        fl = float(d @ v) / width
     return float(d @ u) / width, float(d @ v) / width, fl, ap
 
 
@@ -314,10 +321,28 @@ def scores_paupieres(result):
     return float(bs["eyeBlinkLeft"]), float(bs["eyeBlinkRight"])
 
 
-def extract_features(result, w, h):
-    """Vecteur de features (voir FEATURE_NAMES) + score de clignement. None si inexploitable."""
+def affiner_iris_yeux(image, lm, w, h):
+    """Ellipse du limbe de chaque œil (EYE_A, EYE_B) : liste de deux Ellipse ou None (repli MediaPipe)."""
+    return [iris_ellipse.affiner_oeil(image, lm, eye, w, h) for eye in (EYE_A, EYE_B)]
+
+
+def extract_features(result, w, h, image=None, details=None):
+    """Vecteur de features (voir FEATURE_NAMES) + score de clignement. None si inexploitable.
+
+    image : si elle est donnée (BGR ou gris, celle d'où viennent les landmarks), le centre d'iris
+    est affiné au sous-pixel par ajustement d'ellipse (iris_ellipse), et fl n'utilise plus les
+    paupières. Un œil dont l'ajustement échoue garde le landmark MediaPipe.
+    details : dict rempli avec "iris" (centres affinés, ou None, pour A puis B), "ellipses" et
+    "normales" (normales 3D du disque de l'iris, ou None)."""
     lm = result.face_landmarks[0]
-    ea, eb = eye_features(lm, EYE_A, w, h), eye_features(lm, EYE_B, w, h)
+    ell = affiner_iris_yeux(image, lm, w, h) if image is not None else [None, None]
+    if details is not None:
+        details["ellipses"] = ell
+        details["iris"] = [None if e is None else np.array(e.centre) for e in ell]
+        details["normales"] = [None if e is None else iris_ellipse.normale_iris(e) for e in ell]
+    lateral = image is not None
+    ea = eye_features(lm, EYE_A, w, h, None if ell[0] is None else ell[0].centre, lateral)
+    eb = eye_features(lm, EYE_B, w, h, None if ell[1] is None else ell[1].centre, lateral)
     if ea is None or eb is None:
         return None
     fx, fy, fl, ap = [(a + b) / 2 for a, b in zip(ea, eb)]
@@ -877,7 +902,7 @@ class GazeTracker:
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False,
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
-                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0):
+                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0, iris_ellipse=False):
         ensure_model()
         self.cap = ouvrir_camera(cam_index, resolution, exposure)
         self.landmarker = creer_detecteur()
@@ -888,6 +913,8 @@ class GazeTracker:
 
         self.blink_threshold = blink_threshold
         self.annotate = annotate
+        self.iris_ellipse = bool(iris_ellipse)   # centre d'iris au sous-pixel (réglable à chaud)
+        self.iris_details = None                 # dernier détail de l'ajustement (diagnostic)
         self.sortie = SortieRegard(min_cutoff, beta, ONE_EURO_D_CUTOFF)
         self.filters = self.sortie.filters   # réglables à chaud (main.appliquer_au_tracker)
         self.raw_hist = deque(maxlen=20)
@@ -988,7 +1015,9 @@ class GazeTracker:
         self.head_pose = None
         lum = luminosite(image, result.face_landmarks[0] if result.face_landmarks else None)  # avant annotation
         if result.face_landmarks:
-            out = extract_features(result, w, h)
+            details = {} if self.iris_ellipse else None
+            out = extract_features(result, w, h, image, details) if self.iris_ellipse else extract_features(result, w, h)
+            self.iris_details = details
             if out is not None:
                 feats, blink = out
                 # distance approximative : largeur apparente des yeux (hs, fraction de l'image), focale supposée

@@ -698,7 +698,7 @@ def test_selection_parfaite_rejouee(selection_parfaite):
     assert (sel["n"], sel["reussis"], sel["erreurs"], sel["aucun"]) == (20, 20, 0, 0)
     assert sel["temps_median"] == pytest.approx(2.0, abs=1.5 / FPS)
     assert sel["part_dans_case"] == pytest.approx(1.0)
-    assert set(sel["variantes"]) == {"sans", "recentrage", "recalibration"}
+    assert set(sel["variantes"]) == {"sans", "recentrage", "recalibration", "fixation"}
     assert sel["variantes"]["recalibration"]["decalage_final"] == pytest.approx([0.0, 0.0], abs=1e-6)
     assert sel["grace_source"] == "défaut du Selecteur" and sel["safe"] is False
     assert all(e["resultat_recalibration"] == "réussi" for e in sel["essais"])

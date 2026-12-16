@@ -122,6 +122,15 @@ def params_safe(cfg):
     return dict(actif=bool(av.mode_safe), zone=getattr(av, "zone_safe", 110), delai=getattr(av, "delai_safe", 0.3))
 
 
+def params_fixation(cfg):
+    """Réglages de la position médiane de la fixation (None si la configuration n'en a pas)."""
+    av = cfg.avance
+    if not hasattr(av, "fixation_mediane"):
+        return None
+    return dict(actif=bool(av.fixation_mediane), methode=av.fixation_methode, vitesse=av.fixation_vitesse,
+                dispersion=av.fixation_dispersion, duree_min=av.fixation_duree_min)
+
+
 def params_recalibration(cfg):
     return {k: v for k, v in vars(cfg.avance).items() if k.startswith("recalibration")}
 
@@ -296,7 +305,8 @@ class Passation:
         """Logique de sélection de l'application pendant l'essai : l'essai s'arrête peu après le clic."""
         grace, safe = analyse.params_selection(self.session)
         sd = analyse.SelectionDirecte(self.rendu.d, self.session.get("duree_clic", 2.0),
-                                      self.session.get("delai_perte_regard", 0.5), grace, safe)
+                                      self.session.get("delai_perte_regard", 0.5), grace, safe,
+                                      self.session.get("fixation"))
         tr = self.tracker
         if tr.last_valid is not None:
             sd.amorcer(tr.last_valid, tr.gaze)
@@ -428,7 +438,7 @@ def passation(args):
         largeur_cm=largeur_cm, source_largeur=source if largeur_cm else None, distance_cm=args.distance_cm,
         filtres=dict(min_cutoff=cfg.avance.filtre_stabilite, beta=cfg.avance.filtre_reactivite),
         date=date.strftime("%Y-%m-%d %H:%M"), graine=graine, selection=params_selection(cfg), safe=params_safe(cfg),
-        recalibration=params_recalibration(cfg), etapes=etapes)
+        fixation=params_fixation(cfg), recalibration=params_recalibration(cfg), etapes=etapes)
     dossier = Path(args.sortie) / f"{date.strftime('%Y-%m-%d_%Hh%M')}_{nom}"
 
     p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto, session=session)

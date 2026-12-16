@@ -587,7 +587,7 @@ def _html(r, u, session, figs):
                  + (", mode safe" if sel.get("safe") else "") + "). Une <b>mauvaise case</b> déclenche une action "
                  "non voulue ; une <b>omission</b> oblige seulement à refixer : la première est bien plus grave.</p>")
         var = sel.get("variantes", {})
-        noms = [k for k in ("sans", "recentrage", "recalibration") if k in var]
+        noms = [k for k in ("sans", "recentrage", "recalibration", "fixation") if k in var]
 
         def lig(titre, f):
             return [titre] + [f(var[k]) for k in noms]

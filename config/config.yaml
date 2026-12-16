@@ -68,6 +68,14 @@ avance:
   recalibration_oubli: 0.85       # 0 à 1 : à chaque clic, le poids des clics précédents est multiplié par ce facteur
   recalibration_points_max: 20    # nombre de clics gardés (fenêtre glissante)
   recalibration_fenetre: 0.4      # secondes de regard avant le clic utilisées pour le point
+  # Position médiane pendant la fixation : seule compte la position moyenne du regard posé sur un
+  # bouton, pas le bruit d'une image à l'autre. Une fois la fixation établie, le survol utilise la
+  # médiane (sans les aberrants) à la place du regard filtré ; le curseur affiché reste lissé.
+  fixation_mediane: non           # activer / désactiver (non = comportement d'origine)
+  fixation_methode: ivt           # ivt : seuil de vitesse ; idt : dispersion de la position
+  fixation_vitesse: 1500          # pixels par seconde au-delà desquels c'est une saccade (ivt)
+  fixation_dispersion: 80         # pixels : diamètre maximal d'une fixation (idt)
+  fixation_duree_min: 0.15        # secondes de regard stable avant d'utiliser la médiane
   afficher_centres: oui           # petite croix au centre des cases (point visé par la recalibration)
   # Calibration gardée entre deux lancements (dossier calibration/, un fichier par tracker v1 / v2) :
   # sauvegardée après chaque calibration réussie, rechargée au démarrage, effacée par la touche R.

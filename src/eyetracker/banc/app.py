@@ -274,6 +274,7 @@ class Passation:
             self.session.update(analyse.sans_prives(infos))
             message = getattr(tr, "message_calibration", None)
             if tr.calibrated:
+                self._garder_modele()
                 if getattr(tr, "calibration_a_refaire", False) and message:
                     k = self.attendre(message.split("\n"), "Calibration terminée",
                                       "C : recommencer   ·   Espace : continuer   ·   Échap : quitter",
@@ -285,6 +286,14 @@ class Passation:
                 "La calibration a échoué (visage perdu, trop de clignements ?).",
                 "Vérifie l'éclairage et ta position, puis recommence."]
             self.attendre(lignes, "Calibration échouée", "C : recommencer   ·   Échap : quitter", touches=(pygame.K_c,))
+
+    def _garder_modele(self):
+        """Paramètres ajustés par la calibration -> session["modele_calibration"] (listes), pour les
+        statistiques sur plusieurs passations."""
+        lire = getattr(self.tracker, "parametres_calibration", None)
+        modele = lire() if lire is not None else None
+        if modele is not None:
+            self.session["modele_calibration"] = {k: np.asarray(v).tolist() for k, v in modele.items()}
 
     def _guide(self, x, y):
         """Repère « nez » de la phase tête : anneau creux, à viser avec le nez (pas avec les yeux)."""

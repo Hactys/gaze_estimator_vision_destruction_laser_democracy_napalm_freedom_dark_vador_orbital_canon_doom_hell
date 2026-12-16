@@ -911,6 +911,8 @@ eyetracker-banc --no-calib                       # sans calibrer : recharge la c
 
 **Passer sans calibrer** (`--no-calib`) : au lieu de calibrer, le banc recharge la calibration sauvegardée par l'application (`calibration/calibration_v1.npz`, ou `_v2` avec `--v2`). Il s'arrête avec un message s'il n'y en a pas, si le fichier est refusé (autre caméra, autre résolution) ou si `avance.sauvegarder_calibration` est désactivé. La ligne « Calibration » du rapport indique qu'elle a été rechargée, avec sa date d'enregistrement : les mesures incluent alors la dérive depuis cette date. Une calibration faite pendant le banc n'est pas sauvegardée. Sans effet avec `--souris` et `--simulation`.
 
+**Paramètres de la calibration** : après chaque calibration réussie, `Passation.calibrer` enregistre dans `session.json`, sous `modele_calibration`, les tableaux que renvoie `tracker.parametres_calibration()` (les mêmes que ceux du fichier de calibration).
+
 ### 12.1 Modules
 
 | Module | Rôle |

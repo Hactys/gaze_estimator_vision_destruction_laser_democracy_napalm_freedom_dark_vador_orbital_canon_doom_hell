@@ -266,6 +266,23 @@ def test_calibrer_recommence_apres_un_echec(fenetre):
     assert type(session["erreur_calibration"]) is float               # sérialisable dans session.json
 
 
+def test_calibrer_garde_les_parametres_du_modele(fenetre):
+    cfg, ecran, rendu = fenetre
+    tr = TrackerCalibration([False, True])
+    tr.parametres_calibration = lambda: {"params": np.arange(3.0), "f_ratio": np.array(0.87)} if tr.calibrated else None
+    session = {"tracker": "faux"}
+    app.Passation(cfg, ecran, tr, rendu, [], auto=True, session=session).calibrer()
+    assert session["modele_calibration"] == {"params": [0.0, 1.0, 2.0], "f_ratio": 0.87}
+    json.dumps(session)                                               # sérialisable dans session.json
+
+
+def test_calibrer_sans_parametres_du_modele(fenetre):
+    cfg, ecran, rendu = fenetre
+    session = {"tracker": "faux"}                                     # tracker sans parametres_calibration
+    app.Passation(cfg, ecran, TrackerCalibration([True]), rendu, [], auto=True, session=session).calibrer()
+    assert "modele_calibration" not in session
+
+
 def test_calibrer_a_refaire_mais_continuer(fenetre):
     cfg, ecran, rendu = fenetre
     tr = TrackerCalibration([True], calibration_a_refaire=True, message_calibration="Calibration moyenne\nRefaire ?")

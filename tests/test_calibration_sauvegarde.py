@@ -263,3 +263,34 @@ def test_v2_sauvegarde_impossible_et_chargement_differe(faux_tracker, tmp_path, 
     assert not t2.calibrated
     vider_commandes(t2)
     assert t2.calibrated
+
+
+def test_parametres_calibration_v1_comme_le_fichier(faux_tracker, tmp_path):
+    t = faux_tracker("v1", calibration_file=tmp_path / "c.npz")
+    assert t.parametres_calibration() is None                     # pas encore calibré
+    t.model, _ = modele_v1()
+    t._save_calibration()
+    p = t.parametres_calibration()
+    fichier = lire_calibration(tmp_path / "c.npz", "v1", 0, (640, 480))
+    assert set(p) == {"lam", "mu", "sd", "ym", "w"}
+    for k in p:
+        np.testing.assert_allclose(p[k], fichier[k])
+    p["w"][:] = 0                                                 # une copie : le modèle n'est pas touché
+    assert np.abs(t.model.w).sum() > 0
+
+
+def test_parametres_calibration_v2_sans_la_recalibration(faux_tracker):
+    t = faux_tracker("v2")
+    assert t.parametres_calibration() is None
+    rng = np.random.default_rng(2)
+    t.cam = utils_v2.Camera(640, 480)
+    t.head = utils_v2.HeadModel(rng.normal(size=(len(utils_v2.RIGID_IDX), 3)), rng.normal(size=(2, 3)), t.cam)
+    t.base_model = utils_v2.GeoGazeModel(rng.normal(size=utils_v2.N_PARAMS) * 0.01)
+    t.model = utils_v2.GeoGazeModel(t.base_model.p + 1.0)           # modèle corrigé par les clics
+    p = t.parametres_calibration()
+    np.testing.assert_allclose(p["params"], t.base_model.p)
+    np.testing.assert_allclose(p["eyes"], t.head.eyes)
+    assert p["pts"].shape == (len(utils_v2.RIGID_IDX), 3)
+    assert float(p["f_ratio"]) == pytest.approx(t.cam.f / 640)
+    p["params"][:] = 0
+    assert np.abs(t.base_model.p).sum() > 0

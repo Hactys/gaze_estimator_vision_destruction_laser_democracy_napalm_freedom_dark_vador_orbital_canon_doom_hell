@@ -26,7 +26,7 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 
 | # | État | Priorité | Module | Titre |
 |---|---|---|---|---|
-| [1](#1) | [ ] ouvert | haute | tracker | Une calibration sauvegardée incomplète fait planter l'application au lancement |
+| [1](#1) | [x] fermé | haute | tracker | Une calibration sauvegardée incomplète fait planter l'application au lancement |
 | [2](#2) | [ ] ouvert | haute | éditeur | Fermer l'éditeur dès son ouverture le fait planter |
 | [3](#3) | [ ] ouvert | haute | banc | L'analyse plante avec une seule fixation exploitable |
 | [4](#4) | [ ] ouvert | haute | config | Un nom de menu numérique fait planter la validation |
@@ -53,7 +53,7 @@ Les issues 1 à 16 ont un test `xfail` ; les issues 17 à 20 sont des observatio
 
 ## <a id="1"></a>#1 — Une calibration sauvegardée incomplète fait planter l'application au lancement
 
-**État** : ouvert · **Priorité** : haute · **Étiquettes** : `plantage`
+**État** : fermé · **Priorité** : haute · **Étiquettes** : `plantage`
 **Où** : [utils.py:381](../src/eyetracker/utils.py#L381) (`GazeModel.depuis_parametres`),
 [utils_v2.py:884](../src/eyetracker/utils_v2.py#L884), rattrapage dans
 [main.py:239](../src/eyetracker/main.py#L239)

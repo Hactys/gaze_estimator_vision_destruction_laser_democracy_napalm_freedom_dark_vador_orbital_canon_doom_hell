@@ -390,6 +390,8 @@ class GazeModel:
     @classmethod
     def depuis_parametres(cls, d):
         n = len(SD_FLOORS)
+        if any(k not in d for k in ("lam", "mu", "sd", "ym", "w")):
+            raise ErreurCalibration("Calibration incomplète : ignorée")
         if d["mu"].shape != (n,) or d["sd"].shape != (n,) or d["ym"].shape != (2,) or d["w"].shape != (n, 2):
             raise ErreurCalibration("Calibration d'une autre version : ignorée")
         model = cls(float(d["lam"]))

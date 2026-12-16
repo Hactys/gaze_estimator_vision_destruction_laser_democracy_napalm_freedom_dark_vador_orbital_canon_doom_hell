@@ -376,8 +376,6 @@ def test_fixations_trop_peu_d_images_propres():
     assert all(e["perte"] > 0.5 for e in fx["essais"])
 
 
-@pytest.mark.xfail(strict=True, reason="bug: analyse.py:376-377 — avec une seule fixation exploitable (passation "
-                   "interrompue tôt), la décomposition indexe un tableau vide de flottants -> IndexError")
 def test_une_seule_fixation_exploitable():
     session, lignes = passation()
     fin = session["phases"][0]["essais"][0]

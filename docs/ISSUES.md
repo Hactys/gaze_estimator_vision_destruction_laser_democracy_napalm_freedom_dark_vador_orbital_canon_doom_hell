@@ -28,7 +28,7 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 |---|---|---|---|---|
 | [1](#1) | [x] fermé | haute | tracker | Une calibration sauvegardée incomplète fait planter l'application au lancement |
 | [2](#2) | [x] fermé | haute | éditeur | Fermer l'éditeur dès son ouverture le fait planter |
-| [3](#3) | [ ] ouvert | haute | banc | L'analyse plante avec une seule fixation exploitable |
+| [3](#3) | [x] fermé | haute | banc | L'analyse plante avec une seule fixation exploitable |
 | [4](#4) | [ ] ouvert | haute | config | Un nom de menu numérique fait planter la validation |
 | [5](#5) | [ ] ouvert | haute | actions | `parler` plante si `voix.piper` est vide |
 | [6](#6) | [ ] ouvert | moyenne | éditeur | Un petit nombre décimal enregistré par l'éditeur rend le fichier invalide |
@@ -99,7 +99,7 @@ tout de suite.
 
 ## <a id="3"></a>#3 — L'analyse du banc plante avec une seule fixation exploitable
 
-**État** : ouvert · **Priorité** : haute · **Étiquettes** : `plantage`
+**État** : fermé · **Priorité** : haute · **Étiquettes** : `plantage`
 **Où** : [banc/analyse.py:376](../src/eyetracker/banc/analyse.py#L376)
 
 Pour la décomposition de l'erreur (validation croisée « un essai laissé de côté »), les indices

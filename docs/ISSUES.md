@@ -31,7 +31,7 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | [3](#3) | [x] fermé | haute | banc | L'analyse plante avec une seule fixation exploitable |
 | [4](#4) | [x] fermé | haute | config | Un nom de menu numérique fait planter la validation |
 | [5](#5) | [x] fermé | haute | actions | `parler` plante si `voix.piper` est vide |
-| [6](#6) | [ ] ouvert | moyenne | éditeur | Un petit nombre décimal enregistré par l'éditeur rend le fichier invalide |
+| [6](#6) | [x] fermé | moyenne | éditeur | Un petit nombre décimal enregistré par l'éditeur rend le fichier invalide |
 | [7](#7) | [ ] ouvert | moyenne | actions | Le port d'une adresse HTTP n'est pas vérifié |
 | [8](#8) | [ ] ouvert | moyenne | banc | Une perte du regard en fin de phase compte la pause qui suit |
 | [9](#9) | [ ] ouvert | moyenne | banc | Le rapport affiche « IC95 nan–nan » avec moins de 3 fixations |
@@ -168,7 +168,7 @@ L'exécuteur l'attrape, mais l'utilisateur ne voit que « Erreur : parler », sa
 
 ## <a id="6"></a>#6 — Un petit nombre décimal enregistré par l'éditeur rend le fichier invalide
 
-**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `résultat faux`
+**État** : fermé · **Priorité** : moyenne · **Étiquettes** : `résultat faux`
 **Où** : [editeur_modele.py:359](../src/eyetracker/editeur_modele.py#L359) (`yaml_valeur`)
 
 Les flottants sont écrits avec `repr()`. `0.00001` devient `1e-05`, que PyYAML (YAML 1.1) relit

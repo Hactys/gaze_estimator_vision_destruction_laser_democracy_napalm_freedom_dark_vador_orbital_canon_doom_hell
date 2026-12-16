@@ -279,8 +279,6 @@ def test_yaml_valeur(valeur, attendu):
     assert modele.yaml_valeur(valeur) == attendu
 
 
-@pytest.mark.xfail(strict=True, reason="bug: yaml_valeur écrit les petits flottants avec repr() (« 1e-05 »), "
-                                       "que PyYAML relit comme un texte : l'application refuse le fichier")
 def test_petit_flottant_relu_comme_un_nombre(tmp_path):
     doc = modele.Document()
     doc.valeurs["reglages"]["tolerance_sortie"] = 0.00001   # saisi au clavier dans l'éditeur : accepté

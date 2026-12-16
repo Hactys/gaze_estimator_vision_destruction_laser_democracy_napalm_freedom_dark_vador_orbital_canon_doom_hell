@@ -394,7 +394,7 @@ def analyser_fixations(d, essais, w, h, u):
     n = len(ok)
     sans_decalage, sans_affine = [], []
     for i in range(n):
-        autres = np.array([j for j in range(n) if j != i])
+        autres = np.array([j for j in range(n) if j != i], dtype=int)
         dec = (moyennes[autres] - cibles[autres]).mean(axis=0)
         sans_decalage.append(np.linalg.norm(moyennes[i] - dec - cibles[i]))
         if len({tuple(c) for c in cibles[autres]}) >= 4:

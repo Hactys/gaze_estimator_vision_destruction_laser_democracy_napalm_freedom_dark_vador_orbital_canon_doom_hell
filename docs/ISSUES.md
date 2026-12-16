@@ -26,11 +26,11 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 
 | # | État | Priorité | Module | Titre |
 |---|---|---|---|---|
-| [1](#1) | [ ] ouvert | haute | tracker | Une calibration sauvegardée incomplète fait planter l'application au lancement |
-| [2](#2) | [ ] ouvert | haute | éditeur | Fermer l'éditeur dès son ouverture le fait planter |
-| [3](#3) | [ ] ouvert | haute | banc | L'analyse plante avec une seule fixation exploitable |
-| [4](#4) | [ ] ouvert | haute | config | Un nom de menu numérique fait planter la validation |
-| [5](#5) | [ ] ouvert | haute | actions | `parler` plante si `voix.piper` est vide |
+| [1](#1) | [x] fermé | haute | tracker | Une calibration sauvegardée incomplète fait planter l'application au lancement |
+| [2](#2) | [x] fermé | haute | éditeur | Fermer l'éditeur dès son ouverture le fait planter |
+| [3](#3) | [x] fermé | haute | banc | L'analyse plante avec une seule fixation exploitable |
+| [4](#4) | [x] fermé | haute | config | Un nom de menu numérique fait planter la validation |
+| [5](#5) | [x] fermé | haute | actions | `parler` plante si `voix.piper` est vide |
 | [6](#6) | [ ] ouvert | moyenne | éditeur | Un petit nombre décimal enregistré par l'éditeur rend le fichier invalide |
 | [7](#7) | [ ] ouvert | moyenne | actions | Le port d'une adresse HTTP n'est pas vérifié |
 | [8](#8) | [ ] ouvert | moyenne | banc | Une perte du regard en fin de phase compte la pause qui suit |
@@ -53,7 +53,7 @@ Les issues 1 à 16 ont un test `xfail` ; les issues 17 à 20 sont des observatio
 
 ## <a id="1"></a>#1 — Une calibration sauvegardée incomplète fait planter l'application au lancement
 
-**État** : ouvert · **Priorité** : haute · **Étiquettes** : `plantage`
+**État** : fermé · **Priorité** : haute · **Étiquettes** : `plantage`
 **Où** : [utils.py:381](../src/eyetracker/utils.py#L381) (`GazeModel.depuis_parametres`),
 [utils_v2.py:884](../src/eyetracker/utils_v2.py#L884), rattrapage dans
 [main.py:239](../src/eyetracker/main.py#L239)
@@ -78,7 +78,7 @@ version. **Obtenu** : l'application plante avant d'afficher quoi que ce soit.
 
 ## <a id="2"></a>#2 — Fermer l'éditeur dès son ouverture le fait planter
 
-**État** : ouvert · **Priorité** : haute · **Étiquettes** : `plantage`
+**État** : fermé · **Priorité** : haute · **Étiquettes** : `plantage`
 **Où** : [editeur.py:687](../src/eyetracker/editeur.py#L687) (`si_modifie`), attribut créé à
 [editeur.py:723](../src/eyetracker/editeur.py#L723)
 
@@ -99,7 +99,7 @@ tout de suite.
 
 ## <a id="3"></a>#3 — L'analyse du banc plante avec une seule fixation exploitable
 
-**État** : ouvert · **Priorité** : haute · **Étiquettes** : `plantage`
+**État** : fermé · **Priorité** : haute · **Étiquettes** : `plantage`
 **Où** : [banc/analyse.py:376](../src/eyetracker/banc/analyse.py#L376)
 
 Pour la décomposition de l'erreur (validation croisée « un essai laissé de côté »), les indices
@@ -121,7 +121,7 @@ d'index : `IndexError`.
 
 ## <a id="4"></a>#4 — Un nom de menu numérique fait planter la validation de la config
 
-**État** : ouvert · **Priorité** : haute · **Étiquettes** : `plantage`, `validation`
+**État** : fermé · **Priorité** : haute · **Étiquettes** : `plantage`, `validation`
 **Où** : [config.py:218](../src/eyetracker/config.py#L218), utilisé par `_verifier_ouvrir`
 ([actions.py:181](../src/eyetracker/actions.py#L181))
 
@@ -152,7 +152,7 @@ menus:
 
 ## <a id="5"></a>#5 — `parler` plante si `voix.piper` est vide
 
-**État** : ouvert · **Priorité** : haute · **Étiquettes** : `plantage`, `validation`, `message`
+**État** : fermé · **Priorité** : haute · **Étiquettes** : `plantage`, `validation`, `message`
 **Où** : [actions.py:681](../src/eyetracker/actions.py#L681)
 
 La config accepte `voix.piper: ""`. Au premier `parler`, `shlex.split("")[0]` lève `IndexError`.

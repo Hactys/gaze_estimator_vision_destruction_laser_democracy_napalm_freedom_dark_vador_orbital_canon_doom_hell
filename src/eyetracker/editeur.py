@@ -564,6 +564,7 @@ class Editeur:
     def __init__(self, chemin, echelle=None):
         pygame.init()
         pygame.display.set_caption("Éditeur de configuration — eye tracker")
+        self.modifie = False
         self.echelle_auto = echelle_auto()
         e = echelle or self.echelle_auto
         try:

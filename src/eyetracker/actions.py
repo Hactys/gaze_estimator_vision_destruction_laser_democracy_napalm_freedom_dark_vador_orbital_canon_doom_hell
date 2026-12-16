@@ -678,6 +678,8 @@ def _lecteur():
 @action("parler", 'parler "texte à prononcer"   (synthèse vocale Piper)')
 def parler(ctx, texte):
     global _piper_simule
+    if not shlex.split(_voix["piper"]):
+        raise ErreurAction("Voix : commande piper vide")
     if _piper_simule is None and not shutil.which(shlex.split(_voix["piper"])[0]):
         print("[VOIX] piper non installé : synthèse vocale simulée.")
         _piper_simule = True

@@ -779,11 +779,11 @@ class GazeTracker:
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False, head_phase=True,
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
-                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0,
+                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0, gain=0, cadence_fixe=True,
                  plisser=CAL_PLISSER, iris_ellipse=False,
                  recal_mise_en_place_s=0.0, recal_mise_en_place_facteur=1.0, controle_calibration=True):
         ensure_model()
-        self.cap = ouvrir_camera(cam_index, resolution, exposure)
+        self.cap = ouvrir_camera(cam_index, resolution, exposure, gain, cadence_fixe)
         self.landmarker = creer_detecteur()
         self.cam_index = cam_index
         self.resolution_demandee = tuple(int(v) for v in resolution)

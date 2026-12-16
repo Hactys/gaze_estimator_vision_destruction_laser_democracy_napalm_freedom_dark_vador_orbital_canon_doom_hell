@@ -53,6 +53,12 @@ REGLAGES = {
     "avance.exposition_camera": ("Exposition caméra",
                                  "0 = automatique ; sinon exposition fixe, unité du pilote (Linux : 1/10 000 s, "
                                  "ex : 150) (pris en compte au redémarrage)"),
+    "avance.cadence_fixe": ("Cadence fixe",
+                            "en exposition automatique, empêche la webcam de baisser les images/s quand la "
+                            "lumière baisse (Linux) ; si l'image devient sombre, augmenter le gain (au redémarrage)"),
+    "avance.gain_camera": ("Gain caméra",
+                           "0 = celui du pilote ; sinon gain fixé, unité du pilote (ex : 0 à 128), pour éclaircir "
+                           "l'image (au redémarrage)"),
     "avance.afficher_camera": ("Afficher la caméra", "vignette caméra en bas à gauche (touche D)"),
     "avance.images_par_seconde": ("Images par seconde", "fréquence de rafraîchissement de l'interface"),
     "avance.seuil_clignement": ("Seuil de clignement", "0 à 1 : au-dessus, on considère que l'œil est fermé"),
@@ -119,6 +125,7 @@ REGLAGES = {
 }
 # réglages qui doivent être des entiers (les autres nombres acceptent les décimales)
 ENTIERS = {"ecran.taille_fenetre", "avance.camera", "avance.resolution_camera", "avance.exposition_camera",
+           "avance.gain_camera",
            "avance.images_par_seconde",
            "avance.recalibration_points_max", "avance.calibration_plisser", "ecran.taille_texte", "avance.zone_safe"}
 

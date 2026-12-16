@@ -272,6 +272,9 @@ class _MuetteV4L2:
     def isOpened(self):
         return True
 
+    def get(self, prop):
+        return 0.0
+
     def set(self, *args):
         return True
 

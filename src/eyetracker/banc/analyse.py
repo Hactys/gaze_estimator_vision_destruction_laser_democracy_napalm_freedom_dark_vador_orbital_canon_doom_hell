@@ -39,6 +39,7 @@ CLIGNEMENT_AVANT = 0.1        # s avant une coupure : image(s) aberrante(s), pau
 CLIGNEMENT_APRES = 0.4        # s après le retour du regard : le filtre a absorbé l'image aberrante
 PIC_SEUIL = 0.12              # écart (fraction de min(w, h)) d'une image à ses voisines : pic
 PIC_VOISINS = 3               # images de chaque côté pour juger d'un pic
+CADENCE_MIN = 20.0            # images/s : en dessous, la caméra est signalée comme trop lente
 FIX_MIN_IMAGES = 6            # images propres minimum pour exploiter une fixation
 
 # tête : en dessous de cette amplitude (5–95 %, en degrés) la pente est trop mal déterminée
@@ -1264,6 +1265,12 @@ def synthese(r, u):
     if tete and not tete.get("guidee", True):
         limites.append("Phase « tête » non guidée (ancienne passation) : l'amplitude des mouvements dépend de "
                        "l'utilisateur.")
+    freq = sig.get("frequence")
+    if freq is not None and np.isfinite(freq) and freq < CADENCE_MIN:
+        limites.append(f"La caméra n'a fourni que {freq:.0f} images/s (30 attendues) : latence plus longue (une "
+                       "image de retard) et moins de mesures par fixation. Causes habituelles : auto-exposition en "
+                       "faible lumière (réglage cadence_fixe, ou exposition_camera), ou format non compressé en "
+                       "haute résolution (la console affiche le format et la cadence à l'ouverture).")
     if r.get("graine") is None:
         limites.append("Ordre et rythme des cibles fixes (ancienne passation) : l'utilisateur a pu anticiper les sauts.")
     if not lat.get("pipeline") and not lat.get("traitement"):

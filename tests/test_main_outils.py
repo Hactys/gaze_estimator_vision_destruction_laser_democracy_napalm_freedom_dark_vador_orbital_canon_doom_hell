@@ -133,11 +133,12 @@ def test_creer_tracker_transmet_les_reglages(faux_modules, tmp_path):
     av = avance(camera=2, resolution_camera=[1280.0, 720.0], seuil_clignement=0.4, filtre_stabilite=0.3,
                 filtre_reactivite=5.0, afficher_camera=True, recalibration_poids=2.0,
                 recalibration_oubli=0.5, recalibration_points_max=12.0, recalibration_fenetre=0.7,
-                exposition_camera=150, iris_ellipse=True)
+                exposition_camera=150, gain_camera=80, cadence_fixe=False, iris_ellipse=True)
     t = main.creer_tracker(av, False, tmp_path / "c.npz")
     assert t.kw == dict(cam_index=2, resolution=(1280, 720), blink_threshold=0.4, min_cutoff=0.3, beta=5.0,
                         annotate=True, recal_weight=2.0, recal_decay=0.5, recal_max_points=12,
-                        recal_window_s=0.7, calibration_file=tmp_path / "c.npz", exposure=150, iris_ellipse=True,
+                        recal_window_s=0.7, calibration_file=tmp_path / "c.npz", exposure=150, gain=80, cadence_fixe=False,
+                        iris_ellipse=True,
                         recal_mise_en_place_s=60.0, recal_mise_en_place_facteur=2.0,
                         controle_calibration=True, min_cutoff_y=None)
     assert all(isinstance(v, int) for v in t.kw["resolution"])

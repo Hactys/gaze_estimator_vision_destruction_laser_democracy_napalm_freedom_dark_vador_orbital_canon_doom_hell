@@ -373,7 +373,8 @@ def creer_tracker(av, v2, fichier=None):
               recal_weight=av.recalibration_poids, recal_decay=av.recalibration_oubli,
               recal_max_points=int(av.recalibration_points_max),
               recal_window_s=av.recalibration_fenetre, calibration_file=fichier,
-              exposure=av.exposition_camera, iris_ellipse=av.iris_ellipse,
+              exposure=av.exposition_camera, gain=int(av.gain_camera), cadence_fixe=av.cadence_fixe,
+              iris_ellipse=av.iris_ellipse,
               recal_mise_en_place_s=av.recalibration_mise_en_place,
               recal_mise_en_place_facteur=av.recalibration_mise_en_place_facteur,
               controle_calibration=av.controle_calibration)
@@ -523,8 +524,10 @@ def main():
                 if (cfg.avance.camera != ancienne.avance.camera
                         or cfg.avance.resolution_camera != ancienne.avance.resolution_camera
                         or cfg.avance.exposition_camera != ancienne.avance.exposition_camera
+                        or cfg.avance.cadence_fixe != ancienne.avance.cadence_fixe
+                        or cfg.avance.gain_camera != ancienne.avance.gain_camera
                         or cfg.avance.iris_ellipse != ancienne.avance.iris_ellipse):
-                    print("[CONFIG] camera / resolution_camera / exposition_camera / iris_ellipse : relancer le "
+                    print("[CONFIG] camera / resolution_camera / exposition_camera / cadence_fixe / gain_camera / iris_ellipse : relancer le "
                           "programme pour les appliquer.")
                 selecteur.grace = cfg.reglages.tolerance_sortie
                 visee = Visee(creer_fixation(cfg.avance), *ecran.get_size())

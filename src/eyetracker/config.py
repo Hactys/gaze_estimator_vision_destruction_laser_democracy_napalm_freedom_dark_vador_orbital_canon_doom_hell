@@ -43,6 +43,8 @@ DEFAUTS = {
         "camera": 0,
         "resolution_camera": [1280, 720],
         "exposition_camera": 0,
+        "cadence_fixe": True,
+        "gain_camera": 0,
         "afficher_camera": False,
         "images_par_seconde": 30,
         "seuil_clignement": 0.6,
@@ -89,7 +91,7 @@ DEFAUTS = {
 
 # (min, max) pour les valeurs numériques
 # Réglages qui doivent être des nombres entiers (passés tels quels à la caméra ou utilisés comme compteurs)
-ENTIERS_STRICTS = {"avance.camera", "avance.resolution_camera", "avance.images_par_seconde",
+ENTIERS_STRICTS = {"avance.camera", "avance.gain_camera", "avance.resolution_camera", "avance.images_par_seconde",
                    "avance.recalibration_points_max", "avance.calibration_plisser"}
 
 BORNES = {
@@ -102,6 +104,7 @@ BORNES = {
     "reglages.duree_message": (0, 30),
     "reglages.tolerance_sortie": (0, 2),
     "avance.exposition_camera": (-20, 10000),
+    "avance.gain_camera": (0, 1000),
     "avance.images_par_seconde": (5, 120),
     "avance.seuil_clignement": (0, 1),
     "avance.filtre_stabilite": (0.01, 10),

@@ -36,6 +36,8 @@ tolerance_sortie = 0.2             # secondes : une sortie du bouton plus brève
 camera = 0
 resolution_camera = [1280, 720]
 exposition_camera = 0              # 0 = automatique, sinon exposition fixe (unité du pilote, ex : 150 sous Linux)
+cadence_fixe = true                # la webcam ne baisse plus les images/s en faible lumière (Linux)
+gain_camera = 0                    # 0 = gain du pilote, sinon gain fixé (unité du pilote)
 afficher_camera = false
 images_par_seconde = 30
 seuil_clignement = 0.6

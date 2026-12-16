@@ -831,28 +831,87 @@ def _reglages_inferieurs(resolution):
     return [r for r in ((1920, 1080), (1280, 720), (640, 480)) if r[0] < resolution[0]]
 
 
-def ouvrir_camera(cam_index, resolution, exposition=0):
-    """Ouvre la webcam (trackers v1 et v2). exposition : 0 = automatique, sinon voir fixer_exposition.
-    La résolution obtenue est relue et journalisée si elle diffère de la demande ; si la caméra ne
-    donne aucune image à cette résolution, on essaie les résolutions inférieures (resolution_obtenue
-    donne celle qui est finalement utilisée). Si OpenCV n'ouvre pas la caméra ou n'en reçoit aucune
-    image (caméra CSI du Raspberry Pi 5), on essaie picamera2."""
+# Contrôle V4L2 « exposure_dynamic_framerate » (V4L2_CID_EXPOSURE_AUTO_PRIORITY) et requête
+# VIDIOC_S_CTRL = _IOWR('V', 28, struct v4l2_control {__u32 id; __s32 value;}).
+V4L2_CID_EXPOSURE_AUTO_PRIORITY = 0x009A0903
+VIDIOC_S_CTRL = 0xC008561C
+
+
+def desactiver_cadence_dynamique(cam_index):
+    """Empêche l'auto-exposition de baisser la cadence quand la lumière baisse (Linux, V4L2).
+
+    Beaucoup de webcams UVC ont `exposure_dynamic_framerate` actif : le soir, elles allongent
+    l'exposition au-delà de la durée d'une image et passent de 30 à 15, voire 7,5 images/s. Désactivé,
+    l'exposition est plafonnée à la durée d'une image (webcam du banc, le soir : 7,5 -> 17 à 21 images/s,
+    même luminosité) ; sur une caméra qui ne compense pas, l'image peut être plus sombre (voir
+    `gain_camera`). OpenCV n'expose pas ce contrôle :
+    on le règle par ioctl sur /dev/videoN, que la capture soit ouverte ou non. Le réglage reste sur
+    la caméra jusqu'à son débranchement. Retourne True si le pilote l'a accepté."""
+    if not sys.platform.startswith("linux") or not isinstance(cam_index, int):
+        return False
+    import fcntl
+    import struct
+    chemin = f"/dev/video{cam_index}"
+    try:
+        fd = os.open(chemin, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.ioctl(fd, VIDIOC_S_CTRL, bytearray(struct.pack("Ii", V4L2_CID_EXPOSURE_AUTO_PRIORITY, 0)))
+    except OSError as e:
+        print(f"[CAMERA] cadence fixe non disponible sur {chemin} ({e.strerror or e})")
+        return False
+    finally:
+        os.close(fd)
+    print("[CAMERA] cadence fixe : l'auto-exposition ne baisse plus les images/s en faible lumière")
+    return True
+
+
+def _nom_fourcc(cap):
+    code = int(cap.get(cv2.CAP_PROP_FOURCC))
+    nom = "".join(chr((code >> 8 * i) & 0xFF) for i in range(4))
+    return nom if nom.isprintable() and nom.strip() else "?"
+
+
+def ouvrir_camera(cam_index, resolution, exposition=0, gain=0, cadence_fixe=True):
+    """Ouvre la webcam (trackers v1 et v2).
+
+    - Format : MJPG demandé d'abord. En USB 2.0, le format non compressé (YUYV) est limité par le débit
+      (souvent 10 images/s en 1280x720) ; si la caméra ne donne aucune image en MJPG, on revient au
+      format d'origine.
+    - Résolution : relue et journalisée si elle diffère de la demande ; si la caméra ne donne aucune
+      image, on essaie les résolutions inférieures (resolution_obtenue donne celle qui est utilisée).
+    - exposition : 0 = automatique (avec cadence_fixe, voir desactiver_cadence_dynamique), sinon
+      exposition fixe (fixer_exposition). gain : 0 = celui du pilote, sinon CAP_PROP_GAIN (unité du
+      pilote), utile pour éclaircir l'image quand l'exposition est plafonnée.
+    Si OpenCV n'ouvre pas la caméra ou n'en reçoit aucune image (caméra CSI du Raspberry Pi 5), on
+    essaie picamera2 (format, gain et cadence n'y sont pas réglés)."""
     cap = cv2.VideoCapture(cam_index)
     if cap.isOpened():
         demandee = (int(resolution[0]), int(resolution[1]))
-        for essai in [demandee] + _reglages_inferieurs(demandee):
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, essai[0])
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, essai[1])
-            cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            if cap.read()[0]:
-                obtenue = resolution_obtenue(cap, essai)
-                if obtenue != demandee:
-                    print(f"[CAMERA] résolution demandée {demandee[0]}x{demandee[1]}, "
-                          f"obtenue {obtenue[0]}x{obtenue[1]}")
-                if exposition:
-                    fixer_exposition(cap, exposition)
-                return cap
+        origine = cap.get(cv2.CAP_PROP_FOURCC)
+        for fourcc in [cv2.VideoWriter_fourcc(*"MJPG")] + ([origine] if origine else []):
+            cap.set(cv2.CAP_PROP_FOURCC, fourcc)          # avant la résolution : V4L2 les négocie ensemble
+            for essai in [demandee] + _reglages_inferieurs(demandee):
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, essai[0])
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, essai[1])
+                cap.set(cv2.CAP_PROP_FPS, CAM_FPS)
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                if cap.read()[0]:
+                    obtenue = resolution_obtenue(cap, essai)
+                    if obtenue != demandee:
+                        print(f"[CAMERA] résolution demandée {demandee[0]}x{demandee[1]}, "
+                              f"obtenue {obtenue[0]}x{obtenue[1]}")
+                    print(f"[CAMERA] {obtenue[0]}x{obtenue[1]} {_nom_fourcc(cap)}, "
+                          f"{cap.get(cv2.CAP_PROP_FPS):.0f} images/s annoncées")
+                    if exposition:
+                        fixer_exposition(cap, exposition)
+                    elif cadence_fixe:
+                        desactiver_cadence_dynamique(cam_index)
+                    if gain:
+                        ok = bool(cap.set(cv2.CAP_PROP_GAIN, gain))
+                        print(f"[CAMERA] gain fixé à {gain}" if ok else "[CAMERA] gain refusé par le pilote")
+                    return cap
         cap.release()
         picam = ouvrir_picamera2(cam_index, resolution, exposition)
         if picam is not None:
@@ -935,10 +994,11 @@ class GazeTracker:
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False,
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
-                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0, iris_ellipse=False, min_cutoff_y=None,
+                 recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0, gain=0, cadence_fixe=True, iris_ellipse=False,
+                 min_cutoff_y=None,
                  recal_mise_en_place_s=0.0, recal_mise_en_place_facteur=1.0, controle_calibration=True):
         ensure_model()
-        self.cap = ouvrir_camera(cam_index, resolution, exposure)
+        self.cap = ouvrir_camera(cam_index, resolution, exposure, gain, cadence_fixe)
         self.landmarker = creer_detecteur()
         self.cam_index = cam_index
         self.resolution_demandee = tuple(int(v) for v in resolution)

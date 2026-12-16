@@ -30,7 +30,7 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | [2](#2) | [x] fermé | haute | éditeur | Fermer l'éditeur dès son ouverture le fait planter |
 | [3](#3) | [x] fermé | haute | banc | L'analyse plante avec une seule fixation exploitable |
 | [4](#4) | [x] fermé | haute | config | Un nom de menu numérique fait planter la validation |
-| [5](#5) | [ ] ouvert | haute | actions | `parler` plante si `voix.piper` est vide |
+| [5](#5) | [x] fermé | haute | actions | `parler` plante si `voix.piper` est vide |
 | [6](#6) | [ ] ouvert | moyenne | éditeur | Un petit nombre décimal enregistré par l'éditeur rend le fichier invalide |
 | [7](#7) | [ ] ouvert | moyenne | actions | Le port d'une adresse HTTP n'est pas vérifié |
 | [8](#8) | [ ] ouvert | moyenne | banc | Une perte du regard en fin de phase compte la pause qui suit |
@@ -152,7 +152,7 @@ menus:
 
 ## <a id="5"></a>#5 — `parler` plante si `voix.piper` est vide
 
-**État** : ouvert · **Priorité** : haute · **Étiquettes** : `plantage`, `validation`, `message`
+**État** : fermé · **Priorité** : haute · **Étiquettes** : `plantage`, `validation`, `message`
 **Où** : [actions.py:681](../src/eyetracker/actions.py#L681)
 
 La config accepte `voix.piper: ""`. Au premier `parler`, `shlex.split("")[0]` lève `IndexError`.

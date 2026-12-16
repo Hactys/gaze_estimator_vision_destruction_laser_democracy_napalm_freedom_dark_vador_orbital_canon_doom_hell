@@ -30,6 +30,7 @@
     "images_par_seconde": 30,
     "seuil_clignement": 0.6,
     "filtre_stabilite": 0.6,
+    "filtre_stabilite_vertical": 0.0,
     "filtre_reactivite": 3.0,
     "delai_perte_regard": 0.5,
     "mode_safe": true,
@@ -41,6 +42,9 @@
     "recalibration_oubli": 0.8,
     "recalibration_points_max": 20,
     "recalibration_fenetre": 0.5,
+    "recalibration_mise_en_place": 60.0,
+    "recalibration_mise_en_place_facteur": 2.0,
+    "controle_calibration": true,
     "sauvegarder_calibration": "oui"
   },
   "menus": {

@@ -257,6 +257,10 @@ $$
 
 par moindres carrés pondérés (bruit `RECAL_NOISE` = 0,03 par image, poids `recalibration_poids × recalibration_oubli^âge` répartis entre les images du point), avec un a priori gaussien qui ramène `b` (σ = 0,1 de fenêtre) et `g` (σ = 0,2) vers 0. La solution est analytique (système 2×2 par axe). Contrairement à la v2, cette correction ne s'adapte pas aux mouvements de tête : elle corrige un biais global. `R` et une nouvelle calibration l'effacent.
 
+**Phase de mise en place.** La dérive est surtout forte juste après la calibration. Pendant `recalibration_mise_en_place` secondes (60 par défaut ; 0 = désactivé) après la fin de la calibration (ou après `load_calibration`), le poids d'un point ajouté est multiplié par `recalibration_mise_en_place_facteur` (2 par défaut) : la correction rattrape la dérive plus vite, puis les points reprennent leur poids normal. Le critère est l'instant `t` du clic. Sans calibration faite ou rechargée dans la session, il n'y a pas de mise en place. Le v2 reçoit les mêmes paramètres (`recal_mise_en_place_s`, `recal_mise_en_place_facteur`).
+
+**Mesures pour le banc et le diagnostic.** Le v1 expose `diag` (`None` sans visage, sinon un dictionnaire remplacé à chaque image : `ap` = ouverture, `fl` = iris vertical par rapport aux paupières, `bv` = blendshapes verticaux, `lum` = luminosité du visage), `echantillons_calibration()` (`None` sans calibration dans la session, sinon `features`, `cible`, `groupe` et, par échantillon, `yaw`, `pitch`, `ap`, prêts pour `np.savez_compressed`) et `save_calibration(chemin)` (écrit la calibration courante, comme le v2). Le contrôle de dérive en fin de calibration (`controle_calibration`) n'existe que dans le v2 : `tracker.controle_calibration` reste `None` en v1.
+
 ---
 
 ## 6. Tracker v2 : modèle géométrique 3D (`utils_v2.py`)
@@ -497,6 +501,8 @@ $$
 
 Les filtres sont réinitialisés après une calibration, un recentrage, un reset ou une coupure de plus de 0,1 s (ci-dessus). `tracker.filters` désigne les filtres de `SortieRegard`, donc le réglage à chaud de `filtre_stabilite` et `filtre_reactivite` fonctionne toujours.
 
+**Coupure verticale séparée.** Le bruit en y est plus lent et 2 à 3 fois plus grand qu'en x (paupières). `filtre_stabilite_vertical` (0 par défaut = comme `filtre_stabilite`) fixe la `min_cutoff` du filtre de l'axe y seul (`SortieRegard(min_cutoff_y=…)`, `filters[1]`). Le v1 la reçoit par son constructeur (`min_cutoff_y`). Le v2 construit sa `SortieRegard` sans ce paramètre : `main.appliquer_au_tracker` règle `filters[1].min_cutoff` au lancement, puis à chaque rechargement à chaud. Une valeur plus basse que `filtre_stabilite` lisse plus le vertical, au prix d'un peu de retard en y.
+
 ### Recentrage (touche Espace)
 
 Le tracker garde les 20 dernières prédictions brutes (`raw_hist`). Au recentrage, l'offset devient `0,5 − moyenne(raw_hist)` : l'endroit regardé à ce moment-là devient le centre de la fenêtre. L'offset est ajouté à toutes les prédictions suivantes.
@@ -602,7 +608,7 @@ La boucle tourne tant que `tracker.alive` est vrai (la caméra répond), à `ima
 
 ### 8.3 Tracker v1 / v2 (`--v2`)
 
-Par défaut la boucle utilise `utils.GazeTracker` (v1) ; `--v2` sélectionne `utils_v2.GazeTracker`. La consigne de calibration propre à la v2 (`afficher_consigne`) n'est affichée que si le tracker a un `calibration_hint`. Les paramètres de recalibration sont passés aux deux trackers, et le point de recalibration au clic est envoyé dès que le tracker propose `add_calibration_point` (v1 comme v2, pas `TrackerSouris`).
+Par défaut la boucle utilise `utils.GazeTracker` (v1) ; `--v2` sélectionne `utils_v2.GazeTracker`. La consigne de calibration propre à la v2 (`afficher_consigne`) n'est affichée que si le tracker a un `calibration_hint`. Les paramètres de recalibration (dont la mise en place) et `controle_calibration` sont passés aux deux trackers (le v1 ignore `controle_calibration`), et `appliquer_au_tracker` est aussi appelé une fois au lancement pour régler la coupure verticale du v2 ; et le point de recalibration au clic est envoyé dès que le tracker propose `add_calibration_point` (v1 comme v2, pas `TrackerSouris`).
 
 ---
 
@@ -734,6 +740,7 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `avance.images_par_seconde` | 30 | | Cadence de l'interface |
 | `avance.seuil_clignement` | 0,6 | | Seuil de détection des clignements |
 | `avance.filtre_stabilite` | 0,6 | | `min_cutoff` du One Euro (Hz) |
+| `avance.filtre_stabilite_vertical` | 0 | | `min_cutoff` de l'axe y seul (Hz, 0 à 5) ; 0 = comme `filtre_stabilite` |
 | `avance.filtre_reactivite` | 3,0 | | `beta` du One Euro |
 | `avance.delai_perte_regard` | 0,5 s | | Délai avant de considérer le regard perdu |
 | `avance.mode_safe` | oui | | Aucune sélection quand le regard est hors de l'écran |
@@ -749,6 +756,9 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `avance.recalibration_points_max` | 20 | | Taille de la fenêtre glissante |
 | `avance.recalibration_fenetre` | 0,5 s | 0,4 s | Images avant le clic utilisées |
 | `avance.afficher_centres` | oui | | Croix au centre des cases (point visé par la recalibration) |
+| `avance.recalibration_mise_en_place` | 60 s | | Après la calibration, durée pendant laquelle les clics pèsent plus (0 = désactivé) |
+| `avance.recalibration_mise_en_place_facteur` | 2,0 | | Facteur de poids des clics pendant la mise en place (≥ 1) |
+| `avance.controle_calibration` | oui | | Contrôle de dérive en fin de calibration (v2 seulement, ignoré par le v1) |
 | `avance.sauvegarder_calibration` | oui | | Calibration sauvegardée dans `calibration/`, rechargée au lancement, effacée par R (§ 7) |
 | `voix.piper` | piper | | Commande qui lance Piper |
 | `voix.modele` | (vide) | | Fichier `.onnx` de la voix, relatif au fichier de config (existence vérifiée) |

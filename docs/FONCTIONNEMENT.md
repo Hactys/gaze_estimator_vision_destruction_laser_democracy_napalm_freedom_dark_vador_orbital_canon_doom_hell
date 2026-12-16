@@ -684,6 +684,14 @@ L'objectif est de redessiner le moins possible :
 
 Il est redessiné entièrement à chaque image : fond uni, cercle-cible dont le disque intérieur rétrécit avec la progression (gris pendant la stabilisation, couleur d'accent pendant la collecte), un point central, et en haut « Calibration i/N — fixe le point (Échap = annuler) ». La v1 fournit une consigne sur deux lignes, affichée au centre de l'écran, où aucune cible n'est jamais placée. La v2 ne fournit pas de consigne dans `calibration_state()` : `main.py --v2` affiche à la place `tracker.calibration_hint` sous le titre (`afficher_consigne`).
 
+`calibration_state()` renvoie `(cible ou None, fraction, en_collecte, index, total, consigne[, extra])`. La v1 s'arrête à la consigne. La v2 ajoute `extra`, un dict facultatif :
+
+- `titre` remplace le titre (contrôle de dérive : « Contrôle de la calibration », puis « Contrôle i/3 ») ;
+- `compte` : secondes restantes de la pause du contrôle de dérive, affichées en grand au centre. La cible vaut alors `None` et aucun cercle n'est dessiné ;
+- `jauges` : en phase « tête en mouvement », `[(nom, atteint, seuil, unité)]` pour gauche-droite, haut-bas et avant-arrière. `_jauges_calibration` les dessine sous la cible (§ 6.9).
+
+`dessiner_calibration` accepte les deux formats.
+
 ---
 
 ## 10. Configuration (`config.py`, `config.yaml`)
@@ -957,7 +965,7 @@ Le curseur est caché. Entre deux phases, l'utilisateur reprend avec Espace. Les
 | Sélection | 20 essais sur les vraies cases de l'interface (chaque bande 2 fois, chaque case 4 fois en 2x2, sans répétition consécutive), avec la vraie durée de clic ; l'essai s'arrête 0,3 s après le clic, au plus tard à durée de clic + 1,5 s | ≈ 54 s, 70 s au plus |
 | Tête | Yeux sur le centre ; un repère « nez » parcourt les bords de l'écran (droite, gauche, centre, haut, bas, centre) : ≈ ±15 à 20° en yaw, ±10 à 12° en pitch | 13 s |
 
-Environ 112 s de mesures (129 s au plus, `duree_totale` / `duree_max`), plus la calibration (≈ 45 s en v1, 65 s en v2). Le banc renseigne `tracker.taille_ecran` et `tracker.largeur_ecran_cm` (EDID ou `--ecran-cm`) pour que l'erreur de calibration s'affiche en px et en degrés, affiche `tracker.message_calibration` et propose de recommencer quand `calibration_a_refaire` est vrai.
+Environ 112 s de mesures (129 s au plus, `duree_totale` / `duree_max`), plus la calibration (≈ 45 s en v1, ≈ 80 s en v2 avec le contrôle de dérive, § 6.9). Le banc renseigne `tracker.taille_ecran` et `tracker.largeur_ecran_cm` (EDID ou `--ecran-cm`) pour que l'erreur de calibration s'affiche en px et en degrés, affiche `tracker.message_calibration` et propose de recommencer quand `calibration_a_refaire` est vrai.
 
 Chaque ligne de `mesures.csv` contient le regard filtré et brut, la pose de la tête, et trois horodatages : `t_capture` (image source, lu sur le tracker), `t_sortie` (regard disponible) et `t_affiche` (après le rafraîchissement de l'écran).
 

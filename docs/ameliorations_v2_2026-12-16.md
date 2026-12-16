@@ -2,6 +2,22 @@
 
 Ce document part de la dernière passation du banc (`resultats_banc/2026-12-16_10h42_v2`) et de la calibration faite juste avant. Il la compare aux passations v2 des 9 et 14 décembre, cherche la cause des erreurs et propose des améliorations de la v2, classées par priorité, avec la façon de vérifier chacune. Il fait suite à [analyse_banc_2026-12-09.md](analyse_banc_2026-12-09.md).
 
+## État d'avancement (branche `v2.1`)
+
+Les améliorations du § 5 sont codées et testées. Elles n'ont pas encore été mesurées au banc avec une vraie caméra : c'est l'objet du § 6.
+
+| Amélioration | État | Où |
+| --- | --- | --- |
+| A1 — enregistrer de quoi trancher | fait : colonnes `ap, fl, bv, lum, theta, phi, paupiere_g, paupiere_d` dans `mesures.csv` ; `calibration.npz`, `echantillons_calibration.npz` et `calibration_moyennes` dans la passation ; corrélations du biais vertical dans le rapport | `banc/`, `tracker.diag`, `echantillons_calibration()` |
+| A2 — vraie `bv` | fait. Au lieu d'augmenter `CALIBRATION_FORMAT` (qui aurait invalidé les calibrations v1), le fichier v2 porte une clé `bv_index` ; un fichier sans elle est refusé (« autre version »). | `utils_v2.py` |
+| A3 — contrôle de dérive | fait : pause de 10 s puis 3 cibles de contrôle ; réglage `controle_calibration` | `utils_v2.ControleDerive` |
+| A4 — mise en place de la recalibration au clic | fait en v1 et v2 (réglages `recalibration_mise_en_place`, 60 s, et `recalibration_mise_en_place_facteur`, × 2) ; le banc peut appeler la vraie recalibration (`--recal-direct`) | `utils.py`, `utils_v2.py`, `banc/app.py` |
+| A5 — filtre vertical séparé | fait : réglage `filtre_stabilite_vertical` (0 = comme `filtre_stabilite`, donc inactif par défaut) | `utils.SortieRegard`, `main.appliquer_au_tracker` |
+| A6 — disposition | outil fait : `eyetracker-banc --analyser DOSSIER --disposition grille=2x2,zone_morte=30x20` ; la zone morte par défaut n'est pas changée | `banc/analyse.py` |
+| A7 — guidage de la phase « tête » | fait : consigne qui alterne et trois jauges sous la cible | `utils_v2.py`, `interface.py` |
+
+Le tracker simulé peut dériver (`eyetracker-banc --simulation --derive-y 600`) pour essayer A1 et A3 sans caméra.
+
 ## Sommaire
 
 1. [En bref](#1-en-bref)

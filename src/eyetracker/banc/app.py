@@ -14,7 +14,7 @@
     eyetracker-banc --analyser DOSSIER --disposition grille=2x2,zone_morte=30x20   # rejouer les clics autrement
     eyetracker-banc --comparer DOSSIER_V1 DOSSIER_V2                  # tableau comparatif
 
-Déroulé : calibration (touche C de l'application, ≈ 45 s en v1, ≈ 65 s en v2), puis 4 phases de mesure
+Déroulé : calibration (touche C de l'application, ≈ 45 s en v1, ≈ 80 s en v2 avec le contrôle de dérive), puis 4 phases de mesure
 (≈ 110 s au total, 130 s au plus) séparées par des pauses au rythme de l'utilisateur. L'ordre et le
 rythme des cibles sont tirés au hasard (graine enregistrée). Résultats dans
 resultats_banc/<date>_<tracker>/ : mesures.csv, session.json, resultats.json, rapport.html, et, quand le
@@ -431,8 +431,10 @@ def _creer_tracker(args, cfg, hauteur=None):
                                         hauteur_px=hauteur), "simulation"
     if args.souris:
         return TrackerSourisBanc(), "souris"
-    from ..main import creer_tracker
-    return creer_tracker(cfg.avance, args.v2), "v2" if args.v2 else "v1"
+    from ..main import appliquer_au_tracker, creer_tracker
+    tracker = creer_tracker(cfg.avance, args.v2)
+    appliquer_au_tracker(tracker, cfg.avance, tracker.calibration_file)   # comme l'application : coupure verticale du filtre en v2
+    return tracker, "v2" if args.v2 else "v1"
 
 
 def _phases_en_texte(phases):
@@ -507,7 +509,8 @@ def passation(args):
     session = protocole.nouvelle_session(
         phases, w, h, params_disp, cfg.reglages.duree_clic, cfg.avance.delai_perte_regard, nom,
         largeur_cm=largeur_cm, source_largeur=source if largeur_cm else None, distance_cm=args.distance_cm,
-        filtres=dict(min_cutoff=cfg.avance.filtre_stabilite, beta=cfg.avance.filtre_reactivite),
+        filtres=dict(min_cutoff=cfg.avance.filtre_stabilite, beta=cfg.avance.filtre_reactivite,
+                     min_cutoff_y=cfg.avance.filtre_stabilite_vertical),
         date=date.strftime("%Y-%m-%d %H:%M"), graine=graine, selection=params_selection(cfg), safe=params_safe(cfg),
         recalibration=params_recalibration(cfg), etapes=etapes)
     recal_direct = bool(getattr(args, "recal_direct", False))
@@ -516,7 +519,7 @@ def passation(args):
 
     p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto, session=session, dossier=dossier,
                    recal_direct=recal_direct)
-    calib = "calibration " + ("≈ 65 s" if args.v2 else "≈ 45 s") if nom in ("v1", "v2") else "pas de calibration"
+    calib = "calibration " + ("≈ 80 s" if args.v2 else "≈ 45 s") if nom in ("v1", "v2") else "pas de calibration"
     try:
         p.attendre([
             "Ce banc mesure la précision et la réactivité de l'eye tracker.",

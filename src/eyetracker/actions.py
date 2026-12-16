@@ -383,6 +383,10 @@ def _verifier_http(args, menus):
     if not parts.hostname or " " in args[0]:
         return f"adresse « {args[0]} » invalide (ex : 192.168.1.20/on ou http://lampe.local/on)"
     try:
+        parts.port
+    except ValueError:
+        return f"port de l'adresse « {args[0]} » invalide (entre 0 et 65535)"
+    try:
         _corps(args[1:])
     except ValueError:
         return "le contenu JSON est invalide (vérifie les guillemets doubles et les accolades)"

@@ -7,6 +7,7 @@ Optimisations :
     message) et on ne pousse à l'écran que ces rectangles (display.update(rects)) ;
   * les textes, polices et icônes sont mis en cache.
 """
+import bisect
 import math
 import time
 
@@ -36,6 +37,20 @@ def ease_out(t):
     return 1 - (1 - t) ** 3
 
 
+def loupe(x, p, a, b, g):
+    """Déformation « fisheye » de Sarkar et Brown sur [a, b], de foyer p et de force g >= 0.
+    Les bords et le foyer ne bougent pas ; autour du foyer, les longueurs sont multipliées par
+    g + 1, et loin de lui divisées jusqu'à g + 1. La fonction est croissante : l'ordre est gardé."""
+    if g <= 0:
+        return x
+    p = min(max(p, a), b)
+    dmax = b - p if x >= p else p - a
+    if dmax <= 0:
+        return x
+    d = abs(x - p) / dmax
+    return p + math.copysign(dmax * (g + 1) * d / (g * d + 1), x - p)
+
+
 # --- Géométrie --------------------------------------------------------------------------------
 class Disposition:
     """Découpage de l'écran (en pixels). Sert à la fois au dessin et à la détection du regard."""
@@ -54,17 +69,11 @@ class Disposition:
         self.ch = h / self.lignes
         m = self.marge
 
-        self.cartes = []
-        for r in range(self.lignes):
-            for c in range(self.colonnes):
-                x0, x1 = round(self.bande + c * self.cw), round(self.bande + (c + 1) * self.cw)
-                y0, y1 = round(r * self.ch), round((r + 1) * self.ch)
-                left = x0 + (m if c == 0 and self.bande == 0 else m // 2)
-                right = x1 - (m if c == self.colonnes - 1 and self.bande == 0 else m // 2)
-                top = self.entete if r == 0 else y0 + m // 2
-                bottom = y1 - (m if r == self.lignes - 1 else m // 2)
-                self.cartes.append(pygame.Rect(left, top, right - left, bottom - top))
-        self.segments = [self._segment_visible(rc) for rc in self.cartes]
+        # frontières des colonnes et des lignes (déplacées par la loupe du regard, voir deformer)
+        self.xs_base = [self.bande + c * self.cw for c in range(self.colonnes + 1)]
+        self.ys_base = [r * self.ch for r in range(self.lignes + 1)]
+        self.deforme, self.grille_px = False, None
+        self._placer(self.xs_base, self.ys_base)
 
         self.zone_centre = pygame.Rect(self.bande, self.entete, w - 2 * self.bande, h - self.entete)
         self.bandes = {}
@@ -90,9 +99,44 @@ class Disposition:
             return GAUCHE
         if x >= self.w - self.bande:
             return DROITE
-        c = min(max(int((x - self.bande) / self.cw), 0), self.colonnes - 1)
-        r = min(max(int(y / self.ch), 0), self.lignes - 1)
+        c = min(max(bisect.bisect_right(self.xs, x) - 1, 0), self.colonnes - 1)
+        r = min(max(bisect.bisect_right(self.ys, y) - 1, 0), self.lignes - 1)
         return r * self.colonnes + c
+
+    def _placer(self, xs, ys):
+        """Calcule les cartes (rectangles arrondis au pixel, marges comprises), leur portion visible
+        et leur échelle à partir des frontières des colonnes (xs) et des lignes (ys)."""
+        m = self.marge
+        px = (tuple(round(x) for x in xs), tuple(round(y) for y in ys))
+        if px == self.grille_px:
+            return False
+        self.xs, self.ys, self.grille_px = list(xs), list(ys), px
+        (bx, by), self.cartes, self.echelles = px, [], []
+        for r in range(self.lignes):
+            for c in range(self.colonnes):
+                left = bx[c] + (m if c == 0 and self.bande == 0 else m // 2)
+                right = bx[c + 1] - (m if c == self.colonnes - 1 and self.bande == 0 else m // 2)
+                top = self.entete if r == 0 else by[r] + m // 2
+                bottom = by[r + 1] - (m if r == self.lignes - 1 else m // 2)
+                self.cartes.append(pygame.Rect(left, top, max(1, right - left), max(1, bottom - top)))
+                # échelle du contenu (texte, icône), par pas de 1/8 pour profiter des caches
+                e = min((xs[c + 1] - xs[c]) / self.cw, (ys[r + 1] - ys[r]) / self.ch)
+                self.echelles.append(1.0 if not self.deforme else max(0.125, round(e * 8) / 8))
+        self.segments = [self._segment_visible(rc) for rc in self.cartes]
+        return True
+
+    def deformer(self, foyer, force):
+        """Loupe du regard : agrandit les colonnes et les lignes proches du point `foyer` (pixels) et
+        rétrécit les autres (voir `loupe`), sans toucher aux bandes ni à la zone morte. foyer None ou
+        force nulle : disposition de base. Renvoie True si les cartes ont changé."""
+        if foyer is None or force <= 0:
+            self.deforme = False
+            return self._placer(self.xs_base, self.ys_base)
+        self.deforme = True
+        a, b = self.xs_base[0], self.xs_base[-1]
+        xs = [loupe(x, foyer[0], a, b, force) for x in self.xs_base]
+        ys = [loupe(y, foyer[1], 0, self.h, force) for y in self.ys_base]
+        return self._placer(xs, ys)
 
     def contour_zone_morte(self, marge=0.0, pas=72):
         a, b = self.a + marge, self.b + marge
@@ -132,7 +176,7 @@ class Rendu:
         self.accent = cfg.ecran.couleur_accent
         self.chemin_police = cfg.ecran.police or pygame.font.match_font(
             "dejavusans,notosans,liberationsans,freesans,arial")
-        self._polices, self._textes, self._icones = {}, {}, {}
+        self._polices, self._textes, self._icones, self._images = {}, {}, {}, {}
         self.animations = cfg.ecran.animations
 
     # --- caches ---
@@ -153,7 +197,11 @@ class Rendu:
     def icone(self, chemin, taille):
         cle = (chemin, int(taille))
         if cle not in self._icones:
-            img = pygame.image.load(chemin).convert_alpha()
+            if len(self._icones) > 64:  # la loupe fait varier les tailles
+                self._icones.clear()
+            if chemin not in self._images:
+                self._images[chemin] = pygame.image.load(chemin).convert_alpha()
+            img = self._images[chemin]
             k = taille / max(img.get_width(), img.get_height())
             self._icones[cle] = pygame.transform.smoothscale(
                 img, (max(1, round(img.get_width() * k)), max(1, round(img.get_height() * k))))
@@ -169,7 +217,7 @@ class Rendu:
         self.ep_anneau = max(3, round(0.006 * h))
         self.taille_texte = 0.055 * h * self.cfg.ecran.taille_texte / 100
         self.petit = max(12, round(self.d.entete * 0.42))
-        self._pages, self._survols = {}, {}
+        self._pages, self._survols, self._page_loupe = {}, {}, (None, None)
         self.sprite_morte, self.pos_morte = self._sprite_zone_morte()
         self.bandes = {k: {etat: self._sprite_bande(k, etat) for etat in ("normal", "survol", "inactif")}
                        for k in self.d.bandes}
@@ -240,16 +288,18 @@ class Rendu:
         return surf
 
     # --- cartes ---
-    def _contenu(self, surf, rect, seg, bouton, couleur_texte):
+    def _contenu(self, surf, rect, seg, bouton, couleur_texte, echelle=1.0):
         pad = max(6, round(rect.w * 0.06))
         larg = rect.w - 2 * pad
         haut = (seg[1] - seg[0]) * 0.86
-        taille = self.taille_texte
+        taille = self.taille_texte * echelle
         for _ in range(6):
             pol = self.police(taille)
             lignes = self._couper(pol, bouton.texte, larg) if bouton.texte else []
             h_ligne = pol.get_linesize()
             h_icone = min(haut * 0.55, larg * 0.6) if bouton.icone else 0
+            if echelle != 1.0:
+                h_icone = h_icone // 4 * 4  # tailles d'icône par pas de 4 px : cache
             ecart = h_ligne * 0.3 if (h_icone and lignes) else 0
             total = h_icone + ecart + h_ligne * len(lignes)
             if total <= haut and all(pol.size(li)[0] <= larg for li in lignes):
@@ -280,7 +330,7 @@ class Rendu:
             lignes.append(cur)
         return lignes
 
-    def _dessiner_carte(self, surf, rect, seg, bouton, survol):
+    def _dessiner_carte(self, surf, rect, seg, bouton, survol, echelle=1.0):
         if bouton is None:
             pygame.draw.rect(surf, self.t["vide"], rect, 1, border_radius=self.rayon)
             return
@@ -298,7 +348,7 @@ class Rendu:
         if self.centres:  # sous le contenu : le texte reste lisible, les branches dépassent autour
             self._repere_centre(surf, rect.center, melanger(fond, self.t["texte_doux"], 0.45))
         couleur = self.t["texte_doux"] if bouton.est_retour and not survol else self.t["texte"]
-        self._contenu(surf, rect, seg, bouton, couleur)
+        self._contenu(surf, rect, seg, bouton, couleur, echelle)
 
     def _repere_centre(self, surf, centre, couleur):
         """Croix discrète au centre géométrique de la case : c'est ce point (mélangé avec la position
@@ -311,6 +361,16 @@ class Rendu:
         pygame.draw.circle(surf, couleur, (x, y), max(2, round(0.004 * self.d.h)))
 
     def _page(self, cle, boutons):
+        if self.d.deforme:  # loupe : page redessinée dès que la grille bouge, dans une surface réutilisée
+            cle_loupe, surf = self._page_loupe
+            if cle_loupe != (cle, self.d.grille_px):
+                if surf is None:
+                    surf = pygame.Surface((self.d.w, self.d.h)).convert()
+                surf.fill(self.t["fond"])
+                for rect, seg, b, e in zip(self.d.cartes, self.d.segments, boutons, self.d.echelles):
+                    self._dessiner_carte(surf, rect, seg, b, False, e)
+                self._page_loupe = ((cle, self.d.grille_px), surf)
+            return surf
         if cle not in self._pages:
             if len(self._pages) > 24:
                 self._pages.clear()
@@ -322,15 +382,15 @@ class Rendu:
         return self._pages[cle]
 
     def _survol(self, cle, i, bouton):
-        k = (cle, i)
+        rect = self.d.cartes[i]
+        seg = (self.d.segments[i][0] - rect.top, self.d.segments[i][1] - rect.top)
+        k = (cle, i, rect.size, seg) if self.d.deforme else (cle, i)
         if k not in self._survols:
             if len(self._survols) > 48:
                 self._survols.clear()
-            rect = self.d.cartes[i]
             surf = pygame.Surface(rect.size).convert()
             surf.fill(self.t["fond"])
-            seg = (self.d.segments[i][0] - rect.top, self.d.segments[i][1] - rect.top)
-            self._dessiner_carte(surf, surf.get_rect(), seg, bouton, True)
+            self._dessiner_carte(surf, surf.get_rect(), seg, bouton, True, self.d.echelles[i])
             self._survols[k] = surf
         return self._survols[k]
 
@@ -372,7 +432,10 @@ class Rendu:
     def glisser(self, direction):
         """Lance l'animation de changement de page (+1 = page suivante, venant de la droite)."""
         if self.animations and self.page_affichee is not None:
-            self.anim = (self.page_affichee, direction, time.monotonic())
+            ancienne = self.page_affichee
+            if ancienne is self._page_loupe[1]:  # surface réutilisée par la loupe : on la fige
+                ancienne = ancienne.copy()
+            self.anim = (ancienne, direction, time.monotonic())
 
     def message(self, texte, duree=None):
         """Message temporaire en bas de l'écran. Une ligne par « \n » ; duree en secondes
@@ -399,8 +462,8 @@ class Rendu:
         self.voile = False
         self.cle_page = (menu, page)
         surf_page = self._page(self.cle_page, boutons)
-        cle = (menu, page, npages, fil, statut, qualite)
-        if cle != self.cle_fond:  # l'alerte de qualité est stabilisée (tracker) : changements rares
+        cle = (menu, page, npages, fil, statut, d.grille_px, qualite)
+        if cle != self.cle_fond:  # qualité stabilisée (tracker) : rare ; grille : seulement avec la loupe
             self._construire_fond(surf_page, page, npages, fil, statut, qualite)
             self.cle_fond, self.tout = cle, True
 

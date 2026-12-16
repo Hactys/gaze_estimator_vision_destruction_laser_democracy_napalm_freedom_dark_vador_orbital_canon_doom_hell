@@ -31,6 +31,7 @@ DEFAUTS = {
         "taille_texte": 100,
         "police": "",
         "animations": True,
+        "loupe": 0.0,
     },
     "reglages": {
         "duree_clic": 2.0,
@@ -83,6 +84,7 @@ BORNES = {
     "ecran.zone_morte.hauteur": (0, 80),
     "ecran.zone_morte.aplatissement_haut": (0, 1),
     "ecran.taille_texte": (30, 300),
+    "ecran.loupe": (0, 5),
     "reglages.duree_clic": (0.2, 30),
     "reglages.duree_message": (0, 30),
     "reglages.tolerance_sortie": (0, 2),

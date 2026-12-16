@@ -27,6 +27,7 @@ from .interface import DROITE, GAUCHE, MORTE, Rendu
 # clignement non détecté ou un passage dans la marge entre deux cases dure ~0,1 s (banc du 9/12 :
 # un pic de 0,1 s a annulé 1,9 s de fixation) ; une vraie saccade vers une autre case, elle, dure.
 GRACE_SORTIE = 0.2
+LISSAGE_LOUPE_S = 0.15  # constante de temps du foyer de la loupe : la grille ne tremble pas avec le regard
 DUREE_CONSEIL_S = 8.0   # durée d'affichage d'un message de fin de calibration qui conseille de recommencer
 # Recalibration au clic : écart entre le regard et le centre de la case, en fraction de la demi-case
 # (0 = centre, 1 = bord). Un regard loin du centre signale peut-être une erreur de case : apprendre
@@ -384,7 +385,7 @@ def main():
     surveillant = config.Surveillant(chemin)
     horloge = pygame.time.Clock()
     afficher_camera = cfg.avance.afficher_camera
-    curseur, pop, etait_en_calibration, qualite = None, None, False, None
+    curseur, foyer, pop, etait_en_calibration, qualite = None, None, None, False, None
     print(__doc__)
 
     try:
@@ -532,6 +533,19 @@ def main():
             k = 1 - math.exp(-dt / 0.05)
             curseur[0] += (gx - curseur[0]) * k
             curseur[1] += (gy - curseur[1]) * k
+
+            # --- loupe : les cases proches du regard grossissent ; détection et dessin sur la même grille ---
+            if cfg.ecran.loupe > 0:
+                if regard_ok and not hors_ecran:
+                    if foyer is None:
+                        foyer = [gx, gy]
+                    k = 1 - math.exp(-dt / LISSAGE_LOUPE_S)
+                    foyer[0] += (gx - foyer[0]) * k
+                    foyer[1] += (gy - foyer[1]) * k
+                rendu.d.deformer(foyer, cfg.ecran.loupe)  # foyer None (regard jamais vu) : grille de base
+            else:
+                foyer = None
+                rendu.d.deformer(None, 0)
 
             boutons = nav.boutons()
             cible, duree, couleur = None, None, None

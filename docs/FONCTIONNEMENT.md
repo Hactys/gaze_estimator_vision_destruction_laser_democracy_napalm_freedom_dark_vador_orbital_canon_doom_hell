@@ -603,15 +603,16 @@ La boucle tourne tant que `tracker.alive` est vrai (la caméra répond), à `ima
 3. **Calibration en cours** : on dessine l'écran de calibration et la consigne (`calibration_hint`), on remet le sélecteur à zéro et on passe à l'itération suivante. À la sortie de la calibration, une bulle affiche `tracker.message_calibration` (`message_fin_calibration`) : l'erreur validée en pixels ou le conseil de recommencer (consigne non suivie, erreur élevée), sur plusieurs lignes et pendant 8 s (`DUREE_CONSEIL_S`) dans ce dernier cas. À chaque tour, la boucle renseigne `tracker.taille_ecran` pour que l'erreur s'affiche en pixels.
 4. **Regard → pixels** : `tracker.gaze` est borné à [0, 1] puis multiplié par la taille de la fenêtre.
 5. **Curseur affiché** : il est lissé par une exponentielle de constante de temps 50 ms (`k = 1 − exp(−dt / 0,05)`), parce que l'écran se rafraîchit plus souvent que la caméra et qu'un curseur qui saute par paliers est désagréable. **La détection, elle, utilise le regard brut** : le lissage d'affichage n'ajoute pas de retard au clic.
-6. **Cible et durée** : `rendu.d.zone_at(gx, gy)` donne la zone visée :
+6. **Loupe** (si `ecran.loupe` > 0) : un foyer suit le regard avec un lissage de constante de temps 0,15 s (`LISSAGE_LOUPE_S`), pour que la grille ne tremble pas avec le bruit du regard. Il est figé quand le regard est perdu ou hors de l'écran. `rendu.d.deformer(foyer, loupe)` déforme alors la grille autour de lui (§ 9.1 bis), **avant** la détection, qui se fait donc sur la grille affichée.
+7. **Cible et durée** : `rendu.d.zone_at(gx, gy)` donne la zone visée :
    - bande gauche ou droite : durée = `duree_clic`, seulement s'il y a plus d'une page ;
    - case contenant un bouton : durée = `duree_clic` du bouton, sinon le réglage global ; l'anneau prend la couleur du bouton ;
    - zone morte, case vide ou regard perdu : aucune durée, donc rien ne se déclenche.
-7. **Clic** (`selecteur.update` renvoie `True`) :
+8. **Clic** (`selecteur.update` renvoie `True`) :
    - un effet « pop » est lancé à l'endroit du regard ;
    - bande : `nav.defiler(±1)` et animation de glissement ;
    - bouton : point de recalibration envoyé au tracker avec son poids (section 6.10 ; aucun si le regard est trop loin du centre de la case), puis `executeur.lancer(bouton.etapes)`. Si le bouton ne fait pas de navigation, une bulle affiche son texte. Avec `retour_apres_action` et un sous-menu ouvert, une action `accueil` est mise en file **après** la séquence (le même thread exécute les deux dans l'ordre).
-8. **Dessin** : `rendu.dessiner(...)` avec la case survolée, la progression, le curseur, l'état du regard, le pop, la couleur de l'anneau et la vignette caméra éventuelle. Le statut « Non calibré · touche C » s'affiche en haut à droite tant qu'il n'y a pas de calibration, et l'alerte de qualité du suivi (`tracker.qualite`, § 7) juste à sa gauche.
+9. **Dessin** : `rendu.dessiner(...)` avec la case survolée, la progression, le curseur, l'état du regard, le pop, la couleur de l'anneau et la vignette caméra éventuelle. Le statut « Non calibré · touche C » s'affiche en haut à droite tant qu'il n'y a pas de calibration, et l'alerte de qualité du suivi (`tracker.qualite`, § 7) juste à sa gauche.
 
 À la sortie (Échap, fermeture, caméra perdue), le bloc `finally` ferme le tracker (arrêt du thread, libération de la caméra et de MediaPipe) puis pygame.
 
@@ -654,6 +655,22 @@ $$
 `zone_at(x, y)` teste dans cet ordre : zone morte → bande gauche → bande droite → index de la case (indices bornés). Pour la détection, la bande d'en-tête compte comme la première ligne de cases.
 
 `_segment_visible` calcule, pour chaque case, la plus grande portion verticale (sur l'axe central de la case) qui n'est pas cachée par la zone morte. Le texte et l'icône sont centrés dans cette portion et ne passent donc jamais sous l'ovale.
+
+### 9.1 bis Loupe du regard (`loupe`, `Disposition.deformer`)
+
+Avec `ecran.loupe` = g > 0, les cases proches du regard grossissent et les autres rétrécissent, à la manière d'une projection hyperbolique. On applique la déformation « fisheye » de Sarkar et Brown aux **frontières** des colonnes, puis à celles des lignes, séparément. La grille reste donc rangée : une ligne garde la même hauteur et une colonne la même largeur d'une case à l'autre. Pour un foyer p sur l'intervalle [a, b] et un point x à la distance normalisée d = |x − p| / d_max (d_max = distance de p au bord situé du côté de x) :
+
+$$
+x' = p \pm d_{max} \, \frac{(g + 1)\, d}{g\, d + 1}
+$$
+
+- Les bords et le foyer ne bougent pas. La fonction est croissante, donc les cases ne se croisent jamais. **Le point regardé désigne la même case avec ou sans loupe.**
+- Autour du foyer, les longueurs sont multipliées par g + 1 (×2 pour g = 1). Au bord opposé, elles sont divisées par g + 1.
+- Les colonnes se déforment sur la zone centrale (entre les bandes), les lignes sur toute la hauteur. Les bandes, l'en-tête et la zone morte ne bougent pas. `_segment_visible` est recalculé pour chaque case.
+- `deformer` renvoie `True` seulement si la grille a changé au pixel près (`grille_px`). `zone_at` cherche la colonne et la ligne par dichotomie (`bisect`) dans les frontières courantes (`xs`, `ys`).
+- `echelles[i]` est l'agrandissement de la case i (minimum de ses deux rapports de taille), arrondi au 1/8 : le texte est rendu à `taille_texte × échelle`, et ce pas limite le nombre de tailles différentes dans les caches.
+
+Côté rendu, une page déformée n'est pas mise en cache : elle est redessinée dans une seule surface réutilisée (`_page_loupe`), et seulement quand la grille change. Le fond statique est reconstruit à ce moment-là (`grille_px` fait partie de sa clé). Pour le glissement de page, `glisser` en fait une copie figée. La carte survolée est mise en cache selon sa taille. La loupe coûte donc un redessin complet à chaque image où le foyer bouge : sur Raspberry Pi, une valeur modérée et une grille petite restent préférables. Le banc de mesure (`banc/`) n'applique pas la loupe : il rejoue les clics sur la grille de base.
 
 ### 9.2 Rendu optimisé pour Raspberry Pi (`Rendu`)
 
@@ -737,6 +754,7 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `ecran.taille_texte` | 100 | | % de la taille normale |
 | `ecran.police` | (système) | | Fichier `.ttf` |
 | `ecran.animations` | oui | | Glissement entre pages |
+| `ecran.loupe` | 0 | 1,5 | Loupe du regard (0 à 5) : les cases proches du regard grossissent, ×(1 + loupe) au point regardé ; 0 = désactivée (§ 9.1 bis) |
 | `reglages.duree_clic` | 2,0 s | | Durée de fixation pour cliquer |
 | `reglages.retour_apres_action` | non | | Revenir à l'accueil après une action |
 | `reglages.texte_retour` | ← Retour | | Texte du bouton retour |

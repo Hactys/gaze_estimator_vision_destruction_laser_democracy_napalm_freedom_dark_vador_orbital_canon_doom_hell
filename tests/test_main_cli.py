@@ -460,3 +460,35 @@ def test_mode_safe_yeux_desactivable(fichier, lancer):
     t.paupieres = (0.9, 0.9)                               # yeux « fermés » en permanence
     espion = lancer([str(fichier)], [(CASE_0, [], None)] * 120, tracker=t)
     assert espion.executeurs[0].lancees                    # la fixation déclenche quand même
+
+
+def test_loupe_deforme_la_grille_autour_du_regard(fichier, lancer, monkeypatch):
+    """ecran.loupe : la grille se déforme autour du regard (foyer lissé) et la fixation déclenche
+    toujours le bouton regardé."""
+    fichier.write_text(CONFIG.replace("animations: non", "animations: non\n  loupe: 2"), encoding="utf-8")
+    rendus = []
+    construire = main.Rendu.construire
+
+    def espion(self, ecran):
+        construire(self, ecran)
+        rendus.append(self)
+
+    monkeypatch.setattr(main.Rendu, "construire", espion)
+    espion_ = lancer(["--souris", str(fichier)], [(CASE_0, [], None)] * 30)
+    assert espion_.executeurs[0].lancees == [[("afficher", ["oui !"])]]
+    d = rendus[-1].d
+    assert d.deforme
+    assert d.cartes[0].w > d.cartes[1].w and d.cartes[0].h > d.cartes[2].h
+
+
+def test_sans_loupe_grille_fixe(fichier, lancer, monkeypatch):
+    rendus = []
+    construire = main.Rendu.construire
+
+    def espion(self, ecran):
+        construire(self, ecran)
+        rendus.append(self)
+
+    monkeypatch.setattr(main.Rendu, "construire", espion)
+    lancer(["--souris", str(fichier)], [(CASE_0, [], None)] * 5)
+    assert not rendus[-1].d.deforme

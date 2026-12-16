@@ -957,7 +957,8 @@ def synthese(r, u):
             niv = _niveau(e / u.diag * 100, [2, 4, 7])
             ref = "en % de la diagonale : <2 % excellent, <4 % bon, <7 % moyen"
         ic = fix["exactitude_ic95"]
-        ajoute("Exactitude (écart moyen à la cible)", f"{u.texte(e)}  (IC95 {ic[0]:.0f}–{ic[1]:.0f} px)", niv,
+        ic_txt = f"  (IC95 {ic[0]:.0f}–{ic[1]:.0f} px)" if np.isfinite(ic).all() else ""
+        ajoute("Exactitude (écart moyen à la cible)", f"{u.texte(e)}{ic_txt}", niv,
                f"médiane par cible {u.texte(fix['exactitude_mediane'])}, hors clignements ; {ref}", critique=True)
     if "sd_moyenne" in fix:
         s_ = fix["sd_moyenne"]

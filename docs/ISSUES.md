@@ -34,7 +34,7 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | [6](#6) | [x] fermé | moyenne | éditeur | Un petit nombre décimal enregistré par l'éditeur rend le fichier invalide |
 | [7](#7) | [x] fermé | moyenne | actions | Le port d'une adresse HTTP n'est pas vérifié |
 | [8](#8) | [x] fermé | moyenne | banc | Une perte du regard en fin de phase compte la pause qui suit |
-| [9](#9) | [ ] ouvert | moyenne | banc | Le rapport affiche « IC95 nan–nan » avec moins de 3 fixations |
+| [9](#9) | [x] fermé | moyenne | banc | Le rapport affiche « IC95 nan–nan » avec moins de 3 fixations |
 | [10](#10) | [ ] ouvert | moyenne | actions | `can_envoyer 123 1 2` envoie un seul octet 0x12 |
 | [11](#11) | [ ] ouvert | moyenne | config | Les réglages entiers acceptent un nombre décimal |
 | [12](#12) | [ ] ouvert | basse | actions | `http_post` refuse un corps vide |
@@ -221,7 +221,7 @@ interruption » (`trou_max`) peut alors valoir plusieurs dizaines de secondes.
 
 ## <a id="9"></a>#9 — Banc : le rapport affiche « IC95 nan–nan » avec moins de 3 fixations
 
-**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `message`
+**État** : fermé · **Priorité** : moyenne · **Étiquettes** : `message`
 **Où** : [banc/analyse.py:955](../src/eyetracker/banc/analyse.py#L955),
 [banc/rapport.py:383](../src/eyetracker/banc/rapport.py#L383)
 

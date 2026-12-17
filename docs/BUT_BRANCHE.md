@@ -59,3 +59,22 @@ Sur au moins deux passations de plus de 2 minutes, sans recalibration manuelle :
 - La correction, derrière un réglage si elle change le comportement par défaut, avec ses tests.
 - Un compte rendu dans `docs/` : ce qui a été essayé, ce qui a marché ou non, chiffres à l'appui,
   et la cause de la dérive si elle a été établie.
+
+## État d'avancement (17/12/2026)
+
+Analyse hors ligne et corrections : voir [derive_verticale_2026-12-17.md](derive_verticale_2026-12-17.md).
+
+- Causes, sur la seule passation exploitable (16/12, 20h11) :
+  - les entrées liées aux paupières (`fl`, terme `ap` appris sans plissement) dérivent quand l'ouverture des
+    yeux change ;
+  - une échelle du modèle trop grande (×2 à ×4) amplifie les déplacements de la tête.
+- Codé :
+  - ancrage de l'échelle sur la taille physique de l'écran (`avance.ancrage_echelle`, 0,2) ;
+  - terme d'ouverture nul sans cibles à plisser ;
+  - enregistrement de la position de la tête et des landmarks au banc ;
+  - rejeu exact `eyetracker-banc --rejouer-modele`.
+- Au rejeu de 20h11 :
+  - dérive +254 → +76 px/min ;
+  - mauvaises cases 2 → 0, omissions 2 → 1 ;
+  - exactitude 303 → 349 px (plancher fixé par la calibration).
+- Reste : les passations réelles du § 6 du compte rendu.

@@ -33,6 +33,8 @@ L'utilisateur fixe un bouton à l'écran ; au bout de `duree_clic` secondes (2 s
 | [src/eyetracker/utils_v2.py](../src/eyetracker/utils_v2.py) | Tracker v2 : modèle 3D tête + yeux, calibration, recalibration continue | `utils.py`, MediaPipe, OpenCV, NumPy |
 | [src/eyetracker/utils.py](../src/eyetracker/utils.py) | Tracker v1 (régression ridge 2D) et briques partagées : indices des landmarks, filtre One Euro, extraction des features, téléchargement du modèle | MediaPipe, OpenCV, NumPy |
 | [src/eyetracker/iris_ellipse.py](../src/eyetracker/iris_ellipse.py) | Centre d'iris au sous-pixel : ellipse ajustée sur le limbe, normale 3D de l'iris (§ 4.4) | OpenCV, NumPy |
+| [src/eyetracker/vignettes.py](../src/eyetracker/vignettes.py) | Vignettes normalisées des deux yeux (36 × 60 px, coins alignés, œil B en miroir), pour les sources d'apparence (§ 12.6) | OpenCV, NumPy |
+| [src/eyetracker/apparence.py](../src/eyetracker/apparence.py) | Régresseurs hors ligne d'une autre source de φ' : ridge, ridge sur ACP, caractéristiques des vignettes, petit CNN en numpy (§ 12.6) | NumPy |
 | [src/eyetracker/interface.py](../src/eyetracker/interface.py) | Découpage de l'écran en zones et rendu pygame | pygame, OpenCV |
 | [src/eyetracker/config.py](../src/eyetracker/config.py) | Lecture, fusion avec les valeurs par défaut et validation de la configuration | `actions.py`, PyYAML, `tomllib` |
 | [src/eyetracker/actions.py](../src/eyetracker/actions.py) | Registre des actions, analyse de leur syntaxe, exécution dans un thread | gpiozero (optionnel) |
@@ -967,6 +969,7 @@ eyetracker-banc --etapes poursuite               # une seule étape ; plusieurs 
 eyetracker-banc --recal-direct                   # la sélection appelle la vraie recalibration au clic du tracker
 eyetracker-banc --simulation --derive-y 600      # tracker simulé dont le regard dérive de 600 px/min vers le haut
 eyetracker-banc --analyser resultats_banc/<passation> --disposition grille=2x2,zone_morte=30x20
+eyetracker-banc --v2 --enregistrer-yeux          # garde aussi les vignettes des yeux et les landmarks (§ 12.6)
 ```
 
 **Diagnostics et calibration enregistrés.** `mesures.csv` contient, en plus des colonnes de regard, `ap` (ouverture moyenne des yeux), `fl` (iris par rapport au milieu des paupières), `bv` (blendshapes `eyeLookDown − eyeLookUp`), `lum` (luminosité), `theta` et `phi` (angles œil/tête avant correction, v2) et `paupiere_g`, `paupiere_d`, lus sur `tracker.diag` et `tracker.paupieres`. Les cellules sont vides quand le tracker ne les fournit pas (souris, simulation, anciens trackers), et les anciens `mesures.csv` sans ces colonnes se ré-analysent toujours. Après la calibration, le dossier de la passation reçoit `calibration.npz` (`tracker.save_calibration`) et `echantillons_calibration.npz` (`tracker.echantillons_calibration()`), de quoi réajuster le modèle hors ligne ; `session.json` garde `calibration_moyennes` (moyenne de `yaw`, `pitch`, `dist` et `ap` sur les échantillons) et `controle_calibration` (contrôle de dérive de fin de calibration). Tout ce que le tracker ne propose pas est simplement ignoré.
@@ -986,6 +989,9 @@ eyetracker-banc --analyser resultats_banc/<passation> --disposition grille=2x2,z
 | `analyse.py` | Toutes les métriques et le verdict ; lecture/écriture de `mesures.csv` (tolérante aux colonnes absentes des anciennes passations) |
 | `rapport.py` | `rapport.html` (figures matplotlib intégrées) et `resultats.json` ; page de comparaison |
 | `app.py` | Passation pygame : calibration, phases, enregistrement dans `resultats_banc/<date>_<tracker>/` |
+| `vertical.py` | Hors ligne : valeur des signaux déjà enregistrés (φ, `bv`, `ap`, paupières…) pour le regard vertical (§ 12.6) |
+| `yeux.py` | Hors ligne : sources d'apparence (pixels, profils, CNN) apprises sur les vignettes, face à la v2 (§ 12.6) |
+| `oeil_synthetique.py` | Vignettes d'yeux synthétiques pour tester `yeux.py` et `apparence.py` sans caméra |
 
 ### 12.2 Protocole
 
@@ -1032,6 +1038,15 @@ Chaque métrique est vérifiée dans `tests/test_banc.py` sur le tracker simulé
 Limites : la recalibration au clic est rejouée comme un simple décalage (le tracker ajuste offset + gain) ; la latence ne voit pas le retard interne de la webcam avant l'horodatage (il faudrait un flash filmé) ; la phase tête ne guide pas l'avancer-reculer et ne donne pas d'intervalle de confiance sur les pentes (mesures fortement corrélées).
 
 ---
+
+### 12.6 Autres sources de regard vertical (branche v2.c, hors ligne)
+
+Ces outils cherchent si une autre source que la position de l'iris donne un regard vertical plus juste. Ils ne changent rien au tracker en usage. Résultats : [compte_rendu_v2c_vertical.md](compte_rendu_v2c_vertical.md).
+
+- `GeoGazeModel` est découpé en `corriger` (angles mesurés → angles corrigés θ', φ') et `projeter` (θ', φ' → point de l'écran), et `viser` est l'inverse de `projeter` : les angles qui envoient le regard sur une cible. On peut ainsi apprendre φ' depuis une autre source, sur toutes les cibles de calibration (cibles « tête » comprises), tout en gardant l'écran, la pose de la tête et l'horizontale de la v2 (`vertical.logo_source`).
+- `python -m eyetracker.banc.vertical DOSSIER` : fiche de chaque signal enregistré (bruit et erreur en pixels équivalents), combinaisons en validation croisée « une cible laissée de côté », transfert calibration → passation, et sources de φ' dans le modèle 3D.
+- `--enregistrer-yeux` (v2) : `tracker.enregistrer_yeux = True` remplit `tracker.yeux` à chaque image (vignettes `vignettes.vignettes_yeux` et landmarks utiles, avant l'annotation de l'image). La calibration garde les vignettes de ses échantillons (clés `vignettes` et `vignettes_ok` de `echantillons_calibration.npz`), et le banc écrit `yeux.npz` (`ligne` = rang dans `mesures.csv`, `t`, `vignettes`, `landmarks`, `indices`). Comptez une dizaine de Mo par passation.
+- `python -m eyetracker.banc.yeux DOSSIER [--sans-cnn]` : chaque source d'apparence remplace φ', en validation croisée sur la calibration puis en transfert vers les fixations de la passation (v2 recalculée sur les mêmes images en référence), avec le coût par image.
 
 ## 13. Prototypes (`prototypes/`)
 

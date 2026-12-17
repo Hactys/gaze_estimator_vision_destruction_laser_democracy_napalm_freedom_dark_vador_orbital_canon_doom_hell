@@ -55,3 +55,17 @@ Mesurés sur au moins deux passations, ou sur les mêmes données rejouées, fac
 - Une conclusion écrite, chiffrée, sur chaque source essayée (y compris celles écartées), dans
   `docs/`.
 - Si une source est retenue : son intégration au tracker derrière un réglage, avec ses tests.
+
+## État d'avancement (17/12/2026)
+
+Compte rendu chiffré : [compte_rendu_v2c_vertical.md](compte_rendu_v2c_vertical.md).
+
+- Fait : analyse hors ligne des signaux déjà enregistrés (`banc/vertical.py`). Aucun ne bat le φ de
+  la v2 pour le vertical, et même recalibré sur la passation, le vertical plafonne à 183 px.
+- Fait : sources de φ' interchangeables dans le modèle 3D de la v2 (`GeoGazeModel.viser`), qui
+  gardent la tête et l'horizontale.
+- Fait : enregistrement des vignettes des yeux au banc (`--enregistrer-yeux`), régresseurs
+  d'apparence et petit CNN en numpy (`apparence.py`), évaluation hors ligne (`banc/yeux.py`),
+  validée sur des yeux synthétiques. Coût mesuré : 0,2 à 0,7 ms par image.
+- Reste : deux passations réelles avec `--enregistrer-yeux` pour trancher (protocole au § 5 du
+  compte rendu), puis l'intégration si le gain atteint 30 %.

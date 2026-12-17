@@ -401,20 +401,23 @@ def subset(obs, mask):
     return {k: v[mask] for k, v in obs.items()}
 
 
-def defauts_mouvement(fix, head):
+def defauts_mouvement(fix, head, distance=True):
     """Consigne de calibration non respectée : liste de textes courts (vide si tout va bien).
 
     fix, head : écarts-types intra-cible moyens (yaw °, pitch °, distance cm) pendant les cibles
     fixes et pendant la phase « tête en mouvement » (None si absente). Sans mouvement pendant la
     phase 2, le gain des angles de l'œil et l'échelle de distance ne se distinguent pas : le modèle
-    amplifie alors les mouvements de tête (banc du 9/12 : 215 px/°)."""
+    amplifie alors les mouvements de tête (banc du 9/12 : 215 px/°).
+    distance : exiger aussi un mouvement d'avant en arrière (faux pour la calibration riche, dont la
+    rotation guidée déplace déjà les yeux de plusieurs cm autour du cou)."""
     defauts = []
     if fix is not None and max(fix[0], fix[1]) > CAL_FIX_MAX_SD:
         defauts.append("la tête a bougé pendant les points fixes")
     if head is not None:
-        manque = [nom for nom, v, mini in (("gauche-droite", head[0], CAL_HEAD_MIN_SD_DEG),
-                                          ("haut-bas", head[1], CAL_HEAD_MIN_SD_DEG),
-                                          ("avant-arrière", head[2], CAL_HEAD_MIN_SD_CM)) if v < mini]
+        axes = [("gauche-droite", head[0], CAL_HEAD_MIN_SD_DEG), ("haut-bas", head[1], CAL_HEAD_MIN_SD_DEG)]
+        if distance:
+            axes.append(("avant-arrière", head[2], CAL_HEAD_MIN_SD_CM))
+        manque = [nom for nom, v, mini in axes if v < mini]
         if manque:
             defauts.append("la tête n'a pas assez bougé sur les derniers points (" + ", ".join(manque) + ")")
     return defauts
@@ -593,6 +596,24 @@ class Calibration3D:
         t = 0.0 if self.t_head0 is None else max(now - self.t_head0, 0.0)
         return CAL_HEAD_CONSIGNES[int(t / CAL_HEAD_CONSIGNE_S) % len(CAL_HEAD_CONSIGNES)]
 
+    # --- affichage (lu par le tracker : calibration_hint, calibration_state) ---
+    def consigne(self, now):
+        """Consigne à afficher sous le titre."""
+        if self.kind == "head":
+            return "Garde les yeux sur le point et " + self.consigne_tete(now)
+        if self.plisser_actuel:
+            return "Fixe le point, tête immobile, et plisse légèrement les yeux"
+        return "Fixe le point, tête immobile"
+
+    def etat(self, now):
+        """(cible, progression, en collecte ?, index, total, consigne, extra) : voir
+        GazeTracker.calibration_state."""
+        t = self.phase_time(now)
+        settle, collect = self.durations()
+        frac = min(t / (settle + collect), 1.0)
+        extra = {} if self.kind != "head" else {"jauges": self.jauges()}
+        return self.target, frac, t >= settle, min(self.idx + 1, len(self.steps)), len(self.steps), (), extra
+
     def _finish_point(self, now):
         cur, self.cur = self.cur, []
         need = CAL_HEAD_MIN_SAMPLES if self.kind == "head" else CAL_MIN_SAMPLES
@@ -613,11 +634,12 @@ class Calibration3D:
         if not self.done:
             self._announce(now)
 
-    def _exporter(self, smp, keep, obs, cam):
+    def _exporter(self, smp, keep, obs, cam, cibles=None):
         """Échantillons de calibration pour np.savez_compressed : landmarks utiles (points rigides, yeux
         et iris), la `bv` réellement utilisée par le modèle, cible, groupe, type, et par échantillon
         yaw, pitch, distance (pose mesurée avec le modèle de tête final) et ouverture des yeux `ap`.
-        Permet de réajuster le modèle hors ligne."""
+        Permet de réajuster le modèle hors ligne. `cibles` : cible de chaque échantillon (défaut : celle
+        de l'échantillon)."""
         indices = np.array(LANDMARKS_UTILES)
         aps = [self.aps[i] if i < len(self.aps) else float("nan") for i in keep]
         poses = np.array([(*euler_deg(r)[:2], o[2]) for r, o in zip(obs["R"], obs["O"])]).reshape(-1, 3)
@@ -625,7 +647,7 @@ class Calibration3D:
             "indices": indices,
             "landmarks": np.array([s[0][indices] for s in smp], dtype=np.float32),
             "bv": np.array([s[1] for s in smp], dtype=float),
-            "cible": np.array([s[2] for s in smp], dtype=float).reshape(-1, 2),
+            "cible": np.array([s[2] for s in smp] if cibles is None else cibles, dtype=float).reshape(-1, 2),
             "groupe": np.array([s[3] for s in smp], dtype=int),
             "type": np.array([s[4] for s in smp], dtype="U4"),
             "yaw": poses[:, 0], "pitch": poses[:, 1], "dist": poses[:, 2],
@@ -766,6 +788,394 @@ class ControleDerive:
         return np.mean(ecarts, axis=0) if ecarts else None
 
 
+# --- Calibration riche : cibles fixes, poursuite, tête guidée, validation (< 60 s) -----------------
+PROTOCOLES = ("riche", "grille")   # réglage avance.calibration_protocole ; « grille » = Calibration3D
+RICHE_LEAD_S = 2.0                 # lecture de la consigne avant la première cible
+# Cibles fixes : le centre puis les quatre coins, que la poursuite ne visite pas
+RICHE_FIX = [(0.5, 0.5), (0.08, 0.08), (0.92, 0.08), (0.92, 0.92), (0.08, 0.92)]
+RICHE_PLISSER = (2, 4)             # rangs des cibles fixes où l'on plisse les yeux (jamais la première)
+RICHE_FIX_SETTLE_S, RICHE_FIX_COLLECT_S = 0.8, 1.2
+RICHE_MIN_ECH = 6                  # échantillons minimum d'une cible fixe ou de contrôle (≈ 5 images/s)
+RICHE_MIN_FIXES = 3                # cibles fixes validées minimum
+# Poursuite : un « 8 couché » qui couvre l'écran (un aller-retour en x, deux en y), départ progressif
+RICHE_POURSUITE_DEPART_S = 1.0     # cible immobile au centre : l'œil la rejoint
+RICHE_POURSUITE_S = 14.5           # durée du mouvement (une période complète, retour au centre)
+RICHE_POURSUITE_RAMPE_S = 1.0      # accélération progressive : l'œil accroche la cible sans saccade
+RICHE_POURSUITE_AMPLITUDE = (0.42, 0.40)
+RICHE_POURSUITE_PERIODES = (14.0, 7.0)
+RICHE_POURSUITE_EXCLUSION_S = 0.6  # amorce de la poursuite (après le départ) : échantillons jetés
+RICHE_POURSUITE_SEGMENT_S = 1.0    # la poursuite est découpée en segments (groupes de pondération)
+RICHE_POURSUITE_POIDS = 0.5        # poids d'un segment, relativement à une cible fixe
+RICHE_POURSUITE_MIN = 20           # échantillons de poursuite minimum
+RICHE_RETARD_MAX_S = 0.6           # retard du regard mesuré sur la cible (lissage MediaPipe + œil)
+RICHE_RETARD_PAS_S = 0.01
+RICHE_LISSAGE_S = 0.1              # demi-fenêtre de la moyenne glissante centrée (estimation du retard)
+# Tête : les yeux restent sur la cible, le nez suit un cercle qui tourne autour d'elle
+RICHE_TETE = [(0.3, 0.4), (0.7, 0.6)]
+RICHE_TETE_SETTLE_S, RICHE_TETE_TOUR_S = 1.2, 5.0
+RICHE_TETE_RAYON = (0.22, 0.30)    # rayon du cercle « nez » (fraction de la largeur, de la hauteur)
+RICHE_TETE_RAMPE_S = 0.6           # le cercle s'écarte progressivement de la cible
+RICHE_TETE_MIN = 15
+# Contrôle de fin : cibles jamais vues, prédites avant de servir à l'ajustement final
+RICHE_VALIDATION = [(0.25, 0.75), (0.75, 0.75), (0.75, 0.3), (0.25, 0.3)]
+RICHE_VAL_SETTLE_S, RICHE_VAL_COLLECT_S = 0.8, 1.0
+RICHE_VALIDATION_DANS_MODELE = True   # le modèle final est réajusté avec les cibles de contrôle
+
+
+def position_poursuite(t):
+    """Position (x, y) de la cible de poursuite t secondes après le départ du mouvement (centre avant)."""
+    r = RICHE_POURSUITE_RAMPE_S
+    t = max(float(t), 0.0)
+    u = t * t / (2 * r) if t < r else t - r / 2
+    (ax, ay), (tx, ty) = RICHE_POURSUITE_AMPLITUDE, RICHE_POURSUITE_PERIODES
+    return 0.5 + ax * math.sin(2 * math.pi * u / tx), 0.5 + ay * math.sin(2 * math.pi * u / ty)
+
+
+def _base_poly(ang):
+    th, ph = ang[:, 0], ang[:, 1]
+    return np.column_stack([np.ones_like(th), th, ph, th * th, ph * ph, th * ph])
+
+
+def _lisser_centre(t, x, demi=RICHE_LISSAGE_S):
+    """Moyenne glissante centrée (sur le temps, donc sans retard) : chaque échantillon est remplacé par la
+    moyenne de ceux à moins de `demi` s de lui. Sert seulement à estimer le retard."""
+    out = np.empty_like(x)
+    for k in range(len(t)):
+        m = np.abs(t - t[k]) <= demi
+        out[k] = x[m].mean(axis=0)
+    return out
+
+
+def estimer_retard(ang, t_mouv, retard_max=None, pas=None):
+    """Retard du regard mesuré sur la cible de poursuite, et échantillons à garder.
+
+    ang : angles œil/tête (N, 2) ; t_mouv : instants depuis le départ du mouvement. Pour chaque retard
+    candidat, la cible décalée est régressée sur un polynôme de degré 2 des angles (la tête est
+    immobile : il suffit), les angles étant d'abord lissés par une moyenne glissante centrée (le bruit
+    de mesure, plus grand que l'effet du retard, ne crée pas de retard). Le retard retenu minimise
+    l'erreur quadratique moyenne, sans les 10 % d'échantillons les plus éloignés. Les échantillons
+    très loin de la régression (saccades de rattrapage, clignements partiels) sont ensuite écartés,
+    sur les angles bruts.
+    Retourne (retard en s, masque des échantillons gardés, erreur médiane en fraction de fenêtre)."""
+    retard_max = RICHE_RETARD_MAX_S if retard_max is None else retard_max
+    pas = RICHE_RETARD_PAS_S if pas is None else pas
+    ang, t_mouv = np.asarray(ang, float), np.asarray(t_mouv, float)
+    commun = t_mouv >= RICHE_POURSUITE_EXCLUSION_S + retard_max   # mêmes échantillons pour tous les retards
+    if commun.sum() < 12:
+        commun = t_mouv >= RICHE_POURSUITE_EXCLUSION_S
+    if commun.sum() < 8:
+        return 0.0, np.zeros(len(t_mouv), dtype=bool), float("inf")
+    base = _base_poly(ang)
+    base_lisse = _base_poly(_lisser_centre(t_mouv, ang))
+
+    def residus(tau, sel, b):
+        cible = np.array([position_poursuite(t - tau) for t in t_mouv[sel]])
+        m = np.ones(sel.sum(), dtype=bool)
+        for _ in range(2):   # deux passes : les aberrants ne tirent pas la régression
+            coef = np.linalg.lstsq(b[sel][m], cible[m], rcond=None)[0]
+            res = np.linalg.norm(b[sel] @ coef - cible, axis=1)
+            m = res <= max(4.0 * np.median(res[m]), 0.01)
+        return res
+
+    def cout(tau):
+        r2 = np.sort(residus(tau, commun, base_lisse) ** 2)
+        return float(r2[:max(1, int(0.9 * len(r2)))].mean())
+
+    taus = np.arange(0.0, retard_max + 1e-9, pas)
+    couts = np.array([cout(t) for t in taus])
+    k = int(np.argmin(couts))
+    tau = float(taus[k])
+    if 0 < k < len(taus) - 1:   # sommet de la parabole
+        a, b, c = couts[k - 1], couts[k], couts[k + 1]
+        den = a - 2 * b + c
+        if den > 0:
+            tau += float(np.clip(0.5 * (a - c) / den, -1, 1) * pas)
+    sel = t_mouv - tau >= RICHE_POURSUITE_EXCLUSION_S
+    if sel.sum() < 8:
+        return tau, sel, float("inf")
+    res = residus(tau, sel, base)
+    med = float(np.median(res))
+    mad = 1.4826 * np.median(np.abs(res - med))
+    garde = np.zeros(len(t_mouv), dtype=bool)
+    garde[np.where(sel)[0][res <= max(med + 3.5 * mad, 0.01)]] = True
+    return tau, garde, med
+
+
+class CalibrationRiche(Calibration3D):
+    """Calibration courte et variée (réglage avance.calibration_protocole = riche), moins de 60 s :
+
+      1. cibles fixes : le centre puis les quatre coins (on plisse les yeux sur deux d'entre elles) ;
+      2. poursuite : la cible parcourt l'écran (« 8 couché ») ; le retard du regard est estimé, puis
+         chaque image est associée à la position de la cible à cet instant moins le retard ;
+      3. tête : les yeux restent sur une cible, le nez suit un cercle qui tourne autour (deux cibles) ;
+      4. contrôle : quatre cibles jamais vues, prédites par le modèle ajusté sur 1 à 3, qui donnent
+         l'erreur annoncée et le biais ; puis le modèle final est réajusté avec elles.
+
+    Même interface que Calibration3D (update, done, consigne, etat, fit...). Échantillon gardé :
+    (landmarks, bv, cible ou None, étape, type, instant dans l'étape), type = fix | pour | head | val.
+    """
+
+    conseil = ("Recommence (C) : tête immobile sur les points et pendant la poursuite, puis suis le "
+               "cercle avec le nez sans quitter le point des yeux.")
+
+    def __init__(self, plisser=CAL_PLISSER):
+        n = max(0, min(int(plisser), len(RICHE_PLISSER))) if isinstance(plisser, (int, np.integer)) else 0
+        self.plisse = set(RICHE_PLISSER[:n])
+        etapes = [dict(type="fix", cible=c, settle=RICHE_FIX_SETTLE_S, collect=RICHE_FIX_COLLECT_S,
+                       min=RICHE_MIN_ECH) for c in RICHE_FIX]
+        etapes.append(dict(type="pour", cible=None, settle=RICHE_POURSUITE_DEPART_S, collect=RICHE_POURSUITE_S,
+                           min=RICHE_POURSUITE_MIN))
+        etapes += [dict(type="head", cible=c, settle=RICHE_TETE_SETTLE_S, collect=RICHE_TETE_TOUR_S,
+                        min=RICHE_TETE_MIN) for c in RICHE_TETE]
+        etapes += [dict(type="val", cible=c, settle=RICHE_VAL_SETTLE_S, collect=RICHE_VAL_COLLECT_S,
+                        min=RICHE_MIN_ECH) for c in RICHE_VALIDATION]
+        self.etapes = etapes
+        self.steps = [(e["cible"], e["type"]) for e in etapes]   # compatibilité (longueur, types)
+        self.idx, self.t0, self.retries, self.skipped = 0, None, 0, 0
+        self.t_rel = 0.0           # instant courant dans l'étape (dernier update)
+        self.cur = []
+        self.samples = []          # (landmarks, bv, cible ou None, étape, type, instant dans l'étape)
+        self.aps = []
+        self.echantillons = None
+        self.t_head0, self.head_prov, self.poses = None, None, []
+        self.retard = None         # retard estimé du regard sur la cible de poursuite (s)
+        self.validation = None     # contrôle de fin : voir fit
+
+    # --- déroulé ---
+    @property
+    def etape(self):
+        return self.etapes[min(self.idx, len(self.etapes) - 1)]
+
+    @property
+    def target(self):
+        return self.cible_a(self.t_rel)
+
+    def cible_a(self, t):
+        """Cible de l'étape courante t secondes après son début."""
+        e = self.etape
+        if e["type"] == "pour":
+            return position_poursuite(t - self._settle())
+        return e["cible"]
+
+    def nez_a(self, t):
+        """Position du cercle « nez » (étape tête), ou None."""
+        e = self.etape
+        if e["type"] != "head":
+            return None
+        u = t - self._settle()
+        if u <= 0:
+            return e["cible"]
+        a = 2 * math.pi * u / e["collect"]
+        k = min(u / RICHE_TETE_RAMPE_S, 1.0)
+        (cx, cy), (rx, ry) = e["cible"], RICHE_TETE_RAYON
+        return cx + k * rx * math.sin(a), cy - k * ry * math.cos(a)
+
+    def _settle(self):
+        """Stabilisation de l'étape courante (plus la lecture de la consigne avant la première cible)."""
+        lead = RICHE_LEAD_S if self.idx == 0 and self.retries == 0 else 0.0
+        return self.etape["settle"] + lead
+
+    def durations(self):
+        return self._settle(), self.etape["collect"]
+
+    def duree_nominale(self):
+        """Durée sans reprise ni ajustement (s)."""
+        return RICHE_LEAD_S + sum(e["settle"] + e["collect"] for e in self.etapes)
+
+    def update(self, now, sample, cam=None):
+        """sample = (landmarks (N, 3), bv[, ap]) si exploitable, sinon None (voir Calibration3D.update)."""
+        if self.t0 is None:
+            self.t0 = now
+            self._announce(now)
+        settle, collect = self.durations()
+        t = now - self.t0
+        self.t_rel = t
+        if sample is not None and self.kind == "head" and cam is not None:
+            self._suivre_tete(sample[0], cam)
+        if settle <= t < settle + collect:
+            if sample is not None:
+                self.cur.append((sample, t))
+        elif t >= settle + collect:
+            self._finish_point(now)
+
+    def _announce(self, now=None):
+        e = self.etape
+        if e["type"] == "head" and (self.idx == 0 or self.etapes[self.idx - 1]["type"] != "head"):
+            self.t_head0 = now
+        textes = {"pour": "Calibration : suis le point des yeux, tête immobile.",
+                  "head": "Calibration : garde les yeux sur le point et suis le cercle avec le nez.",
+                  "val": "Calibration : points de contrôle."}
+        precedent = self.etapes[self.idx - 1]["type"] if self.idx > 0 else None
+        if e["type"] in textes and precedent != e["type"]:
+            print(textes[e["type"]])
+        if self.plisser_actuel:
+            print("Calibration : plisse légèrement les yeux sur cette cible.")
+
+    def _finish_point(self, now):
+        cur, self.cur = self.cur, []
+        e = self.etape
+        self.poses = []
+        if len(cur) >= e["min"]:
+            for (lmk, bv, *reste), t in cur:
+                self.samples.append((lmk, bv, e["cible"], self.idx, e["type"], t - self._settle()))
+                self.aps.append(reste[0] if reste else float("nan"))
+            self.idx += 1
+            self.retries = 0
+        elif self.retries < 1 and e["type"] != "pour":   # une seule reprise : la durée reste bornée
+            self.retries += 1
+        else:
+            self.skipped += 1
+            self.idx += 1
+            self.retries = 0
+        self.t0, self.t_rel = now, 0.0
+        if not self.done:
+            self._announce(now)
+
+    # --- affichage ---
+    def jauges(self):
+        """[(nom, amplitude atteinte, seuil, unité)] pour yaw et pitch pendant l'étape tête, sinon None."""
+        if self.kind != "head":
+            return None
+        amp = self.amplitude() or (0.0, 0.0, 0.0)
+        return [("gauche-droite", amp[0], CAL_HEAD_MIN_SD_DEG, "°"), ("haut-bas", amp[1], CAL_HEAD_MIN_SD_DEG, "°")]
+
+    def consigne(self, now):
+        k = self.kind
+        if k == "pour":
+            return "Suis le point des yeux, tête immobile"
+        if k == "head":
+            return "Garde les yeux sur le point et suis le cercle avec le nez"
+        if k == "val":
+            return "Regarde le point"
+        if self.plisser_actuel:
+            return "Fixe le point, tête immobile, et plisse légèrement les yeux"
+        return "Fixe le point, tête immobile"
+
+    def etat(self, now):
+        t = self.phase_time(now)
+        settle, collect = self.durations()
+        frac = min(t / (settle + collect), 1.0)
+        n_val = len(RICHE_VALIDATION)
+        total = len(self.etapes) - n_val
+        k = self.kind
+        extra = {}
+        if k == "head":
+            extra = {"jauges": self.jauges(), "nez": self.nez_a(t)}
+        elif k == "val":
+            i = min(self.idx - total + 1, n_val)
+            extra = {"titre": f"Contrôle {i}/{n_val} — regarde le point   (Échap = annuler)"}
+        elif k == "pour":
+            extra = {"titre": "Calibration — suis le point des yeux   (Échap = annuler)"}
+        return self.cible_a(t), frac, t >= settle, min(self.idx + 1, total), total, (), extra
+
+    # --- ajustement ---
+    def _exporter(self, smp, keep, obs, cam, cibles=None):
+        ech = super()._exporter(smp, keep, obs, cam, cibles)
+        ech["t"] = np.array([s[5] for s in smp], dtype=float)   # instant dans l'étape (poursuite : depuis le départ)
+        ech["retard"] = np.array(np.nan if self.retard is None else self.retard)
+        return ech
+
+    def fit(self, cam):
+        """(HeadModel, GeoGazeModel, erreur train, erreur annoncée, erreur tête, mouvement) ou None.
+
+        L'erreur annoncée est celle des cibles de contrôle, prédites par un modèle qui ne les a pas
+        vues : moyenne par axe de |biais| de chaque cible (biais = prédiction moyenne - cible). Elle
+        mesure l'exactitude comme le banc (« exactitude » des fixations). self.validation garde les
+        biais (fractions de fenêtre) ; sans cible de contrôle mesurée, elle vaut None et l'erreur
+        annoncée est celle d'entraînement des cibles fixes."""
+        kinds_all = [s[4] for s in self.samples]
+        fixes = {s[3] for s in self.samples if s[4] == "fix"}
+        if len(fixes) < RICHE_MIN_FIXES or kinds_all.count("pour") < RICHE_POURSUITE_MIN:
+            return None
+        head = HeadModel.build([s[0] for s in self.samples], cam)
+        obs_list, keep = [], []
+        for i, s in enumerate(self.samples):
+            o = head.observe(s[0])
+            if o is not None:
+                obs_list.append(o)
+                keep.append(i)
+        smp = [self.samples[i] for i in keep]
+        aps = np.array([self.aps[i] for i in keep], dtype=float)
+        if np.isnan(aps).all():
+            aps[:] = 0.0
+        aps[np.isnan(aps)] = np.nanmean(aps)
+        obs = stack_obs(obs_list, [s[1] for s in smp], aps)
+        kinds = np.array([s[4] for s in smp])
+        etapes = np.array([s[3] for s in smp])
+        t_rel = np.array([s[5] for s in smp], dtype=float)
+        pour = kinds == "pour"
+
+        # poursuite : retard, cible au bon instant, saccades de rattrapage écartées
+        tau, garde, _ = estimer_retard(obs["ang"][pour], t_rel[pour])
+        self.retard = tau
+        targets = np.array([s[2] if s[2] is not None else (np.nan, np.nan) for s in smp], dtype=float)
+        targets[pour] = [position_poursuite(t - tau) for t in t_rel[pour]]
+        mask = np.ones(len(smp), dtype=bool)
+        mask[np.where(pour)[0][~garde]] = False
+        groups = etapes.copy()
+        groups[pour] = len(self.etapes) + np.floor(np.maximum(t_rel[pour] - tau, 0) / RICHE_POURSUITE_SEGMENT_S)
+        if mask[pour].sum() < RICHE_POURSUITE_MIN:
+            return None
+        self.echantillons = self._exporter(smp, keep, obs, cam, targets)
+
+        # cibles fixes et de contrôle : aberrants sur les angles œil/tête, comme Calibration3D
+        for g in np.unique(groups[(kinds == "fix") | (kinds == "val")]):
+            m = groups == g
+            a = obs["ang"][m]
+            med = np.median(a, axis=0)
+            mad = np.maximum(np.median(np.abs(a - med), axis=0) * 1.4826, 0.003)
+            mask[np.where(m)[0][~np.all(np.abs(a - med) <= 3.5 * mad, axis=1)]] = False
+
+        poids_type = {"fix": 1.0, "val": 1.0, "head": HEAD_GROUP_WEIGHT, "pour": RICHE_POURSUITE_POIDS}
+        weights = np.zeros(len(smp))
+        for g in np.unique(groups[mask]):
+            m = mask & (groups == g)
+            weights[m] = poids_type[kinds[m][0]] / m.sum()
+        weights /= weights[mask].mean()
+
+        val = mask & (kinds == "val")
+        appr = mask & ~val
+        o_appr = subset(obs, appr)
+        model = GeoGazeModel().fit(o_appr, targets[appr], weights[appr])
+
+        # contrôle : cibles jamais vues par le modèle
+        biais = []
+        for g in np.unique(groups[val]):
+            m = val & (groups == g)
+            pred = model.predict(subset(obs, m)).mean(axis=0)
+            biais.append((tuple(targets[m][0]), pred - targets[m][0]))
+        fix = mask & (kinds == "fix")
+        err_fix = np.abs(model.predict(subset(obs, fix)) - targets[fix]).mean(axis=0)
+        if biais:
+            b = np.array([v for _, v in biais])
+            annonce = np.abs(b).mean(axis=0)
+            self.validation = {"biais_cibles": [(c, (float(v[0]), float(v[1]))) for c, v in biais],
+                               "biais": tuple(float(v) for v in b.mean(axis=0)),
+                               "erreur": tuple(float(v) for v in annonce)}
+            if RICHE_VALIDATION_DANS_MODELE:
+                model = GeoGazeModel().fit(subset(obs, mask), targets[mask], weights[mask], p0=model.p.copy(),
+                                           iters=20)
+        else:
+            annonce, self.validation = err_fix, None
+
+        err = np.abs(model.predict(obs) - targets)
+        poses = np.array([(*euler_deg(r)[:2], o[2]) for r, o in zip(obs["R"], obs["O"])])
+
+        def mouvement(sel):
+            sds = [poses[sel & (groups == g)].std(axis=0) for g in np.unique(groups[sel])
+                   if (sel & (groups == g)).sum() > 3]
+            return np.mean(sds, axis=0) if sds else None
+        tete = mask & (kinds == "head")
+        ap_fix = obs["ap"][fix]
+        ap_moy = float(ap_fix.mean()) if fix.any() else 0.0
+        bouge = {"fix": mouvement(fix), "head": mouvement(tete), "distance": float(np.median(poses[:, 2])),
+                 "ouverture": (ap_moy, float(ap_fix.std() / ap_moy) if ap_moy > 0 else 0.0),
+                 "retard": tau}
+        train = err[fix].mean(axis=0)
+        head_err = err[tete].mean(axis=0) if tete.any() else None
+        return head, model, train, np.asarray(annonce, dtype=float), head_err, bouge
+
+
 # --- Tracker --------------------------------------------------------------------------------------
 class GazeTracker:
     """Webcam + MediaPipe + modèle géométrique 3D. Même interface que utils.GazeTracker.
@@ -781,7 +1191,8 @@ class GazeTracker:
                  recal_weight=RECAL_WEIGHT, recal_decay=RECAL_DECAY, recal_max_points=RECAL_MAX_POINTS,
                  recal_window_s=RECAL_WINDOW_S, calibration_file=None, exposure=0, gain=0, cadence_fixe=True,
                  plisser=CAL_PLISSER, iris_ellipse=False,
-                 recal_mise_en_place_s=0.0, recal_mise_en_place_facteur=1.0, controle_calibration=True):
+                 recal_mise_en_place_s=0.0, recal_mise_en_place_facteur=1.0, controle_calibration=True,
+                 protocole="riche"):
         ensure_model()
         self.cap = ouvrir_camera(cam_index, resolution, exposure, gain, cadence_fixe)
         self.landmarker = creer_detecteur()
@@ -796,7 +1207,10 @@ class GazeTracker:
         self.plisser = int(plisser)    # cibles de calibration où l'on plisse les yeux (0 = aucune)
         self.iris_ellipse = bool(iris_ellipse)   # centre d'iris au sous-pixel (fixé au lancement : il change le modèle)
         self.iris_details = None                 # dernier détail de l'ajustement (diagnostic)
-        self.controle_calibration_actif = bool(controle_calibration)  # pause + cibles de contrôle (A3)
+        self.controle_calibration_actif = bool(controle_calibration)  # pause + cibles de contrôle (A3), protocole grille
+        if protocole not in PROTOCOLES:
+            raise ValueError(f"protocole de calibration inconnu : {protocole} (choix : {', '.join(PROTOCOLES)})")
+        self.protocole = protocole     # riche (CalibrationRiche) ou grille (Calibration3D), lu à chaque calibration
         self.sortie = SortieRegard(min_cutoff, beta, ONE_EURO_D_CUTOFF)  # tampon d'une image, rejets, One Euro
         self.filters = self.sortie.filters   # réglables à chaud (main.appliquer_au_tracker)
         self.raw_hist = deque(maxlen=20)
@@ -885,11 +1299,7 @@ class GazeTracker:
             return "Détends-toi et regarde l'écran normalement" if ctrl.pause else None
         if cal is None:
             return None
-        if cal.kind == "head":
-            return "Garde les yeux sur le point et " + cal.consigne_tete(time.monotonic())
-        if cal.plisser_actuel:
-            return "Fixe le point, tête immobile, et plisse légèrement les yeux"
-        return "Fixe le point, tête immobile"
+        return cal.consigne(time.monotonic())
 
     def echantillons_calibration(self):
         """Échantillons de la dernière calibration de la session (dict de tableaux pour
@@ -1052,10 +1462,12 @@ class GazeTracker:
             def txt(e):
                 return texte_erreur(e, self.taille_ecran, self.largeur_ecran_cm, dist)
             erreur = txt(cv)
-            self.status = f"CALIBRE 3D - erreur validee: {erreur} (train {txt(train)})"
+            riche = isinstance(self.cal, CalibrationRiche)
+            libelle = "erreur controle" if riche and self.cal.validation is not None else "erreur validee"
+            self.status = f"CALIBRE 3D - {libelle}: {erreur} (train {txt(train)})"
             if head_err is not None:
                 self.status += f" | tete en mouvement: {txt(head_err)}"
-            defauts = defauts_mouvement(bouge["fix"], bouge["head"])
+            defauts = defauts_mouvement(bouge["fix"], bouge["head"], distance=not riche)
             if getattr(self.cal, "plisse", None) and "ouverture" in bouge:
                 defauts += defauts_ouverture(bouge["ouverture"][1])
             for nom, sd in (("fixe", bouge["fix"]), ("en mouvement", bouge["head"])):
@@ -1063,16 +1475,24 @@ class GazeTracker:
                     self.status += f" | tete {nom}: yaw {sd[0]:.1f} pitch {sd[1]:.1f} deg dist {sd[2]:.1f} cm"
             if defauts:
                 self.status += " | ATTENTION : " + " ; ".join(defauts) + " - recommence (C)"
+            if bouge.get("retard") is not None:
+                self.status += f" | retard poursuite: {bouge['retard'] * 1000:.0f} ms"
             p = self.model.p
             print(self.status + f" | cibles ignorees: {self.cal.skipped} | ajustement "
                   f"{time.monotonic() - t0:.1f}s | gain oeil x {1 + p[P_TH + 1]:.2f} y {1 + p[P_PH + 2]:.2f} "
                   f"| focale x{math.exp(p[P_KF]):.2f} | inclinaison ecran {math.degrees(p[P_TILT]):+.0f} deg")
-            self.message_calibration, self.calibration_a_refaire = message_fin_calibration(
-                erreur, cv, defauts, "Recommence (C) : tête immobile sur les premiers points, "
-                                     "puis bouge-la doucement sur les derniers. Plisse les yeux quand la consigne le demande.")
+            conseil = getattr(self.cal, "conseil", None) or (
+                "Recommence (C) : tête immobile sur les premiers points, puis bouge-la doucement sur les "
+                "derniers. Plisse les yeux quand la consigne le demande.")
+            self.message_calibration, self.calibration_a_refaire = message_fin_calibration(erreur, cv, defauts, conseil)
+            if riche:
+                # les cibles de contrôle de la calibration riche remplacent le contrôle de dérive (pas de pause)
+                if self.cal.validation is not None:
+                    self._juger_biais(np.asarray(self.cal.validation["biais"]),
+                                      "les points de contrôle sont décalés", "controle")
             if self.calibration_file is not None:
                 self._save_now(self.calibration_file)
-            if self.controle_calibration_actif:
+            if self.controle_calibration_actif and not riche:
                 self.ctrl = ControleDerive()   # le modèle ajusté est déjà installé et sauvegardé
         self._reset_filters()
         self.last_valid = None
@@ -1086,39 +1506,45 @@ class GazeTracker:
         ctrl, self.ctrl = self.ctrl, None
         biais = ctrl.biais(self.model)
         if biais is not None:
-            taille = self.taille_ecran
-            tw, th = taille if taille else (1.0, 1.0)   # sans taille : fractions de la fenêtre
-            bx, by = float(biais[0] * tw), float(biais[1] * th)
-            norme = math.hypot(bx, by)
-            dist = self.distance_calibration
-            if taille and self.largeur_ecran_cm and dist:
-                seuil = math.tan(math.radians(CTRL_SEUIL_DEG)) * dist / self.largeur_ecran_cm * tw
-                seuil_txt = f"{CTRL_SEUIL_DEG:g}°"
-            else:
-                seuil, seuil_txt = CTRL_SEUIL_HAUTEUR * th, f"{CTRL_SEUIL_HAUTEUR * 100:g} % de la hauteur"
-            depasse = bool(norme > seuil)
-            self.controle_calibration = {"biais_px": [bx, by], "norme_px": float(norme), "seuil_px": float(seuil),
-                                         "depasse": depasse, "en_pixels": taille is not None}
-            unite = "px" if taille else "% de la fenêtre"
-            k = 1.0 if taille else 100.0
-            sens = [f"{abs(by) * k:.0f} {unite} vers le " + ("haut" if by < 0 else "bas")]
-            if abs(bx) >= 0.5 * norme:
-                sens.append(f"{abs(bx) * k:.0f} {unite} vers la " + ("gauche" if bx < 0 else "droite"))
-            decalage = "le regard s'est décalé depuis la calibration (" + ", ".join(sens) + ")"
-            self.status += f" | controle de derive: {norme * k:.0f} {unite} (seuil {seuil_txt})"
-            print(f"Controle de derive : biais ({bx:+.0f}, {by:+.0f}) {unite}, seuil {seuil_txt} -> "
-                  + ("DEPASSE" if depasse else "ok"))
-            if depasse:
-                self.status += " | ATTENTION : " + decalage + " - recommence (C)"
-                avant = self.message_calibration or "Calibration terminée"
-                if self.calibration_a_refaire:   # d'autres défauts : on les garde et on ajoute celui-ci
-                    self.message_calibration = avant.rsplit("\n", 1)[0].rstrip(".") + f" ; {decalage}.\nRecommence (C)."
-                else:
-                    self.message_calibration = f"Calibration terminée, mais {decalage} – recommence (C)."
-                self.calibration_a_refaire = True
+            self._juger_biais(biais, "le regard s'est décalé depuis la calibration", "controle de derive")
         self._fin_calibration = time.monotonic()
         self._reset_filters()
         self.last_valid = None
+
+    def _juger_biais(self, biais, texte, nom):
+        """Biais moyen (x, y) en fraction de fenêtre des cibles de contrôle -> controle_calibration,
+        statut et message. Au-delà du seuil (CTRL_SEUIL_DEG, ou CTRL_SEUIL_HAUTEUR de la hauteur sans
+        taille physique), la calibration est gardée mais à refaire."""
+        taille = self.taille_ecran
+        tw, th = taille if taille else (1.0, 1.0)   # sans taille : fractions de la fenêtre
+        bx, by = float(biais[0] * tw), float(biais[1] * th)
+        norme = math.hypot(bx, by)
+        dist = self.distance_calibration
+        if taille and self.largeur_ecran_cm and dist:
+            seuil = math.tan(math.radians(CTRL_SEUIL_DEG)) * dist / self.largeur_ecran_cm * tw
+            seuil_txt = f"{CTRL_SEUIL_DEG:g}°"
+        else:
+            seuil, seuil_txt = CTRL_SEUIL_HAUTEUR * th, f"{CTRL_SEUIL_HAUTEUR * 100:g} % de la hauteur"
+        depasse = bool(norme > seuil)
+        self.controle_calibration = {"biais_px": [bx, by], "norme_px": float(norme), "seuil_px": float(seuil),
+                                     "depasse": depasse, "en_pixels": taille is not None}
+        unite = "px" if taille else "% de la fenêtre"
+        k = 1.0 if taille else 100.0
+        sens = [f"{abs(by) * k:.0f} {unite} vers le " + ("haut" if by < 0 else "bas")]
+        if abs(bx) >= 0.5 * norme:
+            sens.append(f"{abs(bx) * k:.0f} {unite} vers la " + ("gauche" if bx < 0 else "droite"))
+        decalage = texte + " (" + ", ".join(sens) + ")"
+        self.status += f" | {nom}: {norme * k:.0f} {unite} (seuil {seuil_txt})"
+        print(f"{nom.capitalize()} : biais ({bx:+.0f}, {by:+.0f}) {unite}, seuil {seuil_txt} -> "
+              + ("DEPASSE" if depasse else "ok"))
+        if depasse:
+            self.status += " | ATTENTION : " + decalage + " - recommence (C)"
+            avant = self.message_calibration or "Calibration terminée"
+            if self.calibration_a_refaire:   # d'autres défauts : on les garde et on ajoute celui-ci
+                self.message_calibration = avant.rsplit("\n", 1)[0].rstrip(".") + f" ; {decalage}.\nRecommence (C)."
+            else:
+                self.message_calibration = f"Calibration terminée, mais {decalage} – recommence (C)."
+            self.calibration_a_refaire = True
 
     def _reset_filters(self):
         """Repart de zéro : filtre One Euro et image en attente (après calibration, recentrage...)."""
@@ -1171,7 +1597,11 @@ class GazeTracker:
     # --- commandes (thread-safe : exécutées par le thread du tracker) ---
     def start_calibration(self):
         def cmd():
-            self.cal, self.ctrl = Calibration3D(head_phase=self.head_phase, plisser=self.plisser), None
+            if self.protocole == "riche":
+                self.cal = CalibrationRiche(plisser=self.plisser)
+            else:
+                self.cal = Calibration3D(head_phase=self.head_phase, plisser=self.plisser)
+            self.ctrl = None
             self._tampon_cal.reset()
             self.controle_calibration = None
             self.message_calibration, self.calibration_a_refaire = None, False
@@ -1313,8 +1743,4 @@ class GazeTracker:
                 "titre": f"Contrôle {idx}/{total} — regarde le point   (Échap = passer)"}
         if cal is None:
             return None
-        t = cal.phase_time(now)
-        settle, collect = cal.durations()
-        frac = min(t / (settle + collect), 1.0)
-        extra = {} if cal.kind != "head" else {"jauges": cal.jauges()}
-        return cal.target, frac, t >= settle, min(cal.idx + 1, len(cal.steps)), len(cal.steps), (), extra
+        return cal.etat(now)

@@ -542,8 +542,9 @@ def scene(faux_tracker, horloge, tete):
         for _ in range(n):
             horloge.t += DT
             assert t.step()
-    # plisser=0 : la scène synthétique a une ouverture des yeux constante (pas de consigne à suivre)
-    s.nouveau = lambda **kw: brancher(faux_tracker("v2", **{"plisser": 0, **kw}))
+    # plisser=0 : la scène synthétique a une ouverture des yeux constante (pas de consigne à suivre) ;
+    # protocole « grille » par défaut ici (la calibration riche a ses propres tests)
+    s.nouveau = lambda **kw: brancher(faux_tracker("v2", **{"plisser": 0, "protocole": "grille", **kw}))
     s.avancer, s.cam = avancer, cam_p
     yield s
     for t in s.trackers:

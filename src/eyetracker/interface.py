@@ -569,6 +569,12 @@ class Rendu:
                 pygame.gfxdraw.filled_circle(ecran, x, y, 3, self.t["texte"])
                 if extra.get("jauges"):
                     self._jauges_calibration(extra["jauges"], x, y + R + self.petit)
+            if extra.get("nez") is not None:   # calibration riche : cercle que le nez suit (yeux sur la cible)
+                nx, ny = round(extra["nez"][0] * self.d.w), round(extra["nez"][1] * self.d.h)
+                for dr in (0, 1, 2):
+                    pygame.gfxdraw.aacircle(ecran, nx, ny, round(R * 1.6) + dr, self.accent)
+                img = self.texte("nez", self.petit, self.accent)
+                ecran.blit(img, img.get_rect(midtop=(nx, ny + round(R * 1.6) + 4)))
             titre = extra.get("titre") or f"Calibration {idx}/{total} — fixe le point   (Échap = annuler)"
             img = self.texte(titre, self.petit, self.t["texte_doux"])
             ecran.blit(img, img.get_rect(midtop=(self.d.w // 2, self.d.marge)))

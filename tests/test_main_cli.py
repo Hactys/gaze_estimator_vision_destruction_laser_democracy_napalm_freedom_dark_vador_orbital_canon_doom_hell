@@ -150,8 +150,9 @@ def test_sans_argument_cherche_la_configuration_du_depot(tmp_path, monkeypatch):
     assert lus == [str(tmp_path / "config.toml")] * 3    # les options ne sont pas prises pour un fichier
 
 
-@pytest.mark.parametrize("argv, v2", [([], False), (["--v2"], True)])
-def test_option_v2_choisit_le_tracker(fichier, monkeypatch, capsys, argv, v2):
+@pytest.mark.parametrize("argv, v2, modele", [([], False, None), (["--v2"], True, None),
+                                              (["--modele", "gazetr:hybride"], True, "gazetr:hybride")])
+def test_option_v2_choisit_le_tracker(fichier, monkeypatch, capsys, argv, v2, modele):
     crees = []
 
     class Tracker:
@@ -165,8 +166,9 @@ def test_option_v2_choisit_le_tracker(fichier, monkeypatch, capsys, argv, v2):
         def close(self):
             self.ferme = True
 
-    def creer_tracker(av, version_2, fichier_calib=None):
+    def creer_tracker(av, version_2, fichier_calib=None, modele_regard=None):
         t = Tracker()
+        assert modele_regard == modele      # --modele NOM : transmis, et NOM n'est pas pris pour un fichier
         crees.append((t, av, version_2, fichier_calib))
         return t
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
@@ -177,7 +179,7 @@ def test_option_v2_choisit_le_tracker(fichier, monkeypatch, capsys, argv, v2):
     (t, av, version_2, fichier_calib), = crees
     assert version_2 is v2
     assert av.camera == 0                                  # réglages lus dans le fichier donné
-    assert fichier_calib == main.fichier_calibration(av, v2)
+    assert fichier_calib == main.fichier_calibration(av, v2, modele)
     assert t.demarre and t.ferme                           # tracker toujours fermé à la sortie
     assert "la caméra ne donne plus d'image" in capsys.readouterr().out   # arrêt expliqué
 

@@ -6,6 +6,8 @@ Lancement :
     eyetracker --v2                 # eye tracker 3D de utils_v2 (robuste aux mouvements de tête)
                                     # au lieu du tracker v1 de utils
     eyetracker --souris             # le regard est remplacé par la souris (tester un layout sans caméra)
+    eyetracker --modele NOM[:hybride]   # v2 dont la mesure des yeux vient d'un modèle de regard
+                                    # préentraîné (eyetracker-regard liste ; docs/modeles_regard.md)
     (équivalent : python -m eyetracker ...)
 
 Touches : C = calibrer | Espace = recentrer (regarde le centre) | R = oublier la calibration |
@@ -22,6 +24,7 @@ from . import config
 from .chemins import DOSSIER_CALIBRATION, DOSSIER_CONFIG
 from .fixation import Fixation
 from .interface import DROITE, GAUCHE, MORTE, Rendu
+from .regard.estimateurs import ErreurModele
 
 # Période de grâce du Selecteur : une sortie de case plus brève ne remet pas le chrono à zéro. Un
 # clignement non détecté ou un passage dans la marge entre deux cases dure ~0,1 s (banc du 9/12 :
@@ -342,9 +345,32 @@ def message_fin_calibration(rendu, tracker):
     rendu.message(texte, duree=DUREE_CONSEIL_S if a_refaire else None)
 
 
-def fichier_calibration(av, v2):
-    """Fichier de sauvegarde automatique de la calibration (un par version de tracker), ou None."""
-    return DOSSIER_CALIBRATION / f"calibration_{'v2' if v2 else 'v1'}.npz" if av.sauvegarder_calibration else None
+def fichier_calibration(av, v2, modele=None):
+    """Fichier de sauvegarde automatique de la calibration (un par version de tracker et par modèle de
+    regard), ou None."""
+    if not av.sauvegarder_calibration:
+        return None
+    if modele:
+        from .regard.tracker import lire_choix
+        nom, fusion = lire_choix(modele)
+        return DOSSIER_CALIBRATION / f"calibration_regard_{nom}_{fusion}.npz"
+    return DOSSIER_CALIBRATION / f"calibration_{'v2' if v2 else 'v1'}.npz"
+
+
+def option_modele(argv):
+    """Valeur de --modele NOM (ou --modele=NOM) dans argv, et argv sans cette option."""
+    reste, modele, i = [], None, 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--modele" and i + 1 < len(argv):
+            modele, i = argv[i + 1], i + 2
+            continue
+        if a.startswith("--modele="):
+            modele = a.split("=", 1)[1]
+        else:
+            reste.append(a)
+        i += 1
+    return modele, reste
 
 
 def charger_calibration(tracker, fichier):
@@ -359,10 +385,20 @@ def charger_calibration(tracker, fichier):
     return "Calibration rechargée"
 
 
-def creer_tracker(av, v2, fichier=None):
-    """Tracker v1 (utils) par défaut, tracker 3D (utils_v2) avec --v2.
+def creer_tracker(av, v2, fichier=None, modele=None):
+    """Tracker v1 (utils) par défaut, tracker 3D (utils_v2) avec --v2, tracker « modèle de regard »
+    (regard.tracker, une v2 dont la mesure des yeux vient d'un réseau) avec `modele` = « NOM » ou
+    « NOM:hybride ». Lève regard.estimateurs.ErreurModele (message clair) si le modèle est inutilisable.
     `fichier` : sauvegarde automatique de la calibration (voir fichier_calibration).
     Import tardif : MediaPipe est long à charger."""
+    if modele:
+        from .regard.estimateurs import creer_estimateur
+        from .regard.tracker import FUSIONS, GazeTrackerModele, lire_choix
+        nom, fusion = lire_choix(modele)
+        if fusion not in FUSIONS:
+            raise ErreurModele(f"Fusion inconnue : « {fusion} » (choix : {', '.join(FUSIONS)})")
+        estimateur = creer_estimateur(nom)
+        v2 = True
     if v2:
         from .utils_v2 import GazeTracker
     else:
@@ -384,6 +420,9 @@ def creer_tracker(av, v2, fichier=None):
         # le tracker v2 reçoit la coupure verticale par appliquer_au_tracker (il construit son filtre
         # sans ce paramètre)
         kw["min_cutoff_y"] = av.filtre_stabilite_vertical or None
+    if modele:
+        kw["plisser"] = 0
+        return GazeTrackerModele(estimateur, fusion, **kw)
     return GazeTracker(**kw)
 
 
@@ -424,9 +463,10 @@ def appliquer_au_tracker(tracker, av, fichier=None):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    souris = "--souris" in sys.argv
-    v2 = "--v2" in sys.argv
+    modele, argv = option_modele(sys.argv[1:])
+    args = [a for a in argv if not a.startswith("--")]
+    souris = "--souris" in argv
+    v2 = "--v2" in argv or bool(modele)
     chemin = args[0] if args else config.chercher(DOSSIER_CONFIG)
     try:
         cfg = config.charger(chemin)
@@ -444,7 +484,12 @@ def main():
     if souris:
         tracker, recharge = TrackerSouris(), None
     else:
-        tracker = creer_tracker(cfg.avance, v2, fichier_calibration(cfg.avance, v2))
+        try:
+            tracker = creer_tracker(cfg.avance, v2, fichier_calibration(cfg.avance, v2, modele), modele)
+        except ErreurModele as e:   # modèle absent, onnxruntime manquant…
+            pygame.quit()
+            print(f"[REGARD] {e}")
+            sys.exit(1)
         appliquer_au_tracker(tracker, cfg.avance, tracker.calibration_file)  # coupure verticale du v2
         recharge = charger_calibration(tracker, tracker.calibration_file)  # avant start : pas d'état transitoire
     tracker.start()
@@ -531,7 +576,7 @@ def main():
                           "programme pour les appliquer.")
                 selecteur.grace = cfg.reglages.tolerance_sortie
                 visee = Visee(creer_fixation(cfg.avance), *ecran.get_size())
-                appliquer_au_tracker(tracker, cfg.avance, fichier_calibration(cfg.avance, v2))
+                appliquer_au_tracker(tracker, cfg.avance, fichier_calibration(cfg.avance, v2, modele))
                 rendu = creer_rendu(cfg, ecran, tracker)
                 lignes, colonnes = cfg.ecran.grille
                 nav.remplacer(cfg.menus, lignes * colonnes)

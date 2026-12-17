@@ -472,7 +472,18 @@ class Calibration3D:
 
     Les images brutes (landmarks) sont gardées : le modèle de tête est construit à la fin à partir de
     toutes les images, puis les mesures géométriques sont recalculées avec ce modèle.
+
+    Points d'extension (tracker des modèles de regard, regard/tracker.py) : `classe_tete` (modèle de
+    tête construit à la fin), `min_points` (cibles fixes validées minimum) et `ajuster` (ajustement du
+    modèle de regard).
     """
+    classe_tete = HeadModel
+    min_points = CAL_MIN_POINTS
+
+    @staticmethod
+    def ajuster(obs, targets, weights, p0=None, iters=60, ap_ref=None):
+        """Ajuste le modèle de regard (calibration complète : les 25 paramètres de GeoGazeModel)."""
+        return GeoGazeModel().fit(obs, targets, weights, p0=p0, iters=iters, ap_ref=ap_ref)
 
     def __init__(self, head_phase=True, plisser=0):
         """plisser : nombre de cibles fixes où l'on demande de plisser légèrement les yeux (choisies par
@@ -640,9 +651,9 @@ class Calibration3D:
         mouvement : {"fix": ..., "head": ..., "distance": cm} ; fix / head = écarts-types intra-cible
         moyens (yaw °, pitch °, distance cm) des deux phases (None si la phase est absente)."""
         fix_groups = {s[3] for s in self.samples if s[4] == "fix"}
-        if len(fix_groups) < CAL_MIN_POINTS:
+        if len(fix_groups) < self.min_points:
             return None
-        head = HeadModel.build([s[0] for s in self.samples], cam)
+        head = self.classe_tete.build([s[0] for s in self.samples], cam)
 
         obs_list, keep = [], []
         for i, s in enumerate(self.samples):
@@ -672,7 +683,7 @@ class Calibration3D:
         obs, targets, groups, kinds = subset(obs, mask), targets[mask], groups[mask], kinds[mask]
 
         weights = group_weights(groups, kinds)
-        model = GeoGazeModel().fit(obs, targets, weights)
+        model = self.ajuster(obs, targets, weights)
         err = np.abs(model.predict(obs) - targets)
         fix = kinds == "fix"
 
@@ -694,7 +705,7 @@ class Calibration3D:
         for g in np.unique(groups[fix]):
             w = weights.copy()
             w[groups == g] = 0.0
-            m = GeoGazeModel().fit(obs, targets, w, p0=model.p.copy(), iters=3, ap_ref=model.ap_ref)
+            m = self.ajuster(obs, targets, w, p0=model.p.copy(), iters=3, ap_ref=model.ap_ref)
             te = groups == g
             cv.append(np.abs(m.predict(subset(obs, te)) - targets[te]))
         cv = np.vstack(cv).mean(axis=0)
@@ -774,7 +785,12 @@ class GazeTracker:
     alive, qualite, calibration_file, message_calibration, calibration_a_refaire, erreur_calibration,
     distance_calibration, taille_ecran, largeur_ecran_cm (voir utils.GazeTracker), plus head_pose
     (yaw, pitch, roll, distance cm) et calibration_hint.
+
+    Points d'extension (regard/tracker.py) : VERSION_CALIBRATION (version écrite dans le fichier de
+    calibration), classe_tete, nouvelle_calibration() et completer_landmarks(lmk, image).
     """
+    VERSION_CALIBRATION = "v2"
+    classe_tete = HeadModel
 
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False, head_phase=True,
@@ -940,6 +956,7 @@ class GazeTracker:
                     for idx, c in zip((IRIS_A, IRIS_B), details["iris"]):
                         if c is not None:
                             lmk[idx, :2] = c
+                lmk = self.completer_landmarks(lmk, image)
                 if self.head is not None:
                     try:
                         obs = self.head.observe(lmk)
@@ -1026,6 +1043,15 @@ class GazeTracker:
         self.frame, self.now, self.usable = image, now, usable
         self.frame_id += 1
         return True
+
+    def completer_landmarks(self, lmk, image):
+        """Point d'extension : landmarks de l'image (pixels) avant toute mesure. La v2 les garde tels
+        quels ; le tracker des modèles de regard y ajoute une ligne (le regard estimé)."""
+        return lmk
+
+    def nouvelle_calibration(self):
+        """Point d'extension : la calibration à faire (touche C)."""
+        return Calibration3D(head_phase=self.head_phase, plisser=self.plisser)
 
     def _finish_calibration(self):
         t0 = time.monotonic()
@@ -1171,7 +1197,7 @@ class GazeTracker:
     # --- commandes (thread-safe : exécutées par le thread du tracker) ---
     def start_calibration(self):
         def cmd():
-            self.cal, self.ctrl = Calibration3D(head_phase=self.head_phase, plisser=self.plisser), None
+            self.cal, self.ctrl = self.nouvelle_calibration(), None
             self._tampon_cal.reset()
             self.controle_calibration = None
             self.message_calibration, self.calibration_a_refaire = None, False
@@ -1242,7 +1268,7 @@ class GazeTracker:
 
     def _save_now(self, path):
         try:
-            ecrire_calibration(path, "v2", self.cam_index, self.resolution, iris_ellipse=self.iris_ellipse,
+            ecrire_calibration(path, self.VERSION_CALIBRATION, self.cam_index, self.resolution, iris_ellipse=self.iris_ellipse,
                                pts=self.head.pts, eyes=self.head.eyes, f_ratio=self.cam.f / self.cam.w,
                                params=self.base_model.p, ap_ref=self.base_model.ap_ref, bv_index=np.array(BV_INDEX))
             print(f"Calibration sauvegardee dans {path}")
@@ -1262,7 +1288,7 @@ class GazeTracker:
         """Relit une calibration sauvegardée. Le fichier est lu et vérifié tout de suite (lève
         ErreurCalibration s'il est inutilisable) ; le modèle est installé par le thread du tracker
         (immédiatement si le thread n'est pas encore lancé)."""
-        d = lire_calibration(path, "v2", self.cam_index, self.resolution, self.iris_ellipse)
+        d = lire_calibration(path, self.VERSION_CALIBRATION, self.cam_index, self.resolution, self.iris_ellipse)
         if any(k not in d for k in ("pts", "eyes", "params", "f_ratio")):
             raise ErreurCalibration("Calibration incomplète : ignorée")
         if "ap_ref" not in d or d["ap_ref"].shape != ():   # calibration d'avant l'ouverture des yeux
@@ -1279,7 +1305,7 @@ class GazeTracker:
                 self.cam = Camera(int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
                                   int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
             self.cam.f = float(d["f_ratio"]) * self.cam.w
-            self.head = HeadModel(d["pts"], d["eyes"], self.cam)
+            self.head = self.classe_tete(d["pts"], d["eyes"], self.cam)
             self.model = self.base_model = GeoGazeModel(d["params"], float(d["ap_ref"]))
             self.cal, self.ctrl = None, None
             self._clear_recal()

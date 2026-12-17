@@ -2,6 +2,7 @@
 
     eyetracker-banc                       # tracker v1, configuration par défaut
     eyetracker-banc --v2                  # tracker v2
+    eyetracker-banc --modele eth-xgaze-r18   # tracker « modèle de regard » (voir docs/modeles_regard.md)
     eyetracker-banc --ecran-cm 34.5       # largeur physique de l'écran (sinon lue dans l'EDID si possible)
     eyetracker-banc --distance-cm 60      # distance œil-écran (sinon estimée par le tracker)
     eyetracker-banc --simulation          # tracker simulé à paramètres connus (démonstration, sans caméra)
@@ -38,6 +39,7 @@ import pygame.gfxdraw
 from .. import config
 from ..chemins import DOSSIER_CONFIG
 from . import analyse, protocole, rapport, simulation
+from ..regard.estimateurs import ErreurModele
 
 FPS_SIMULE = 30.0
 
@@ -444,8 +446,11 @@ def _creer_tracker(args, cfg, hauteur=None):
     if args.souris:
         return TrackerSourisBanc(), "souris"
     from ..main import appliquer_au_tracker, creer_tracker
-    tracker = creer_tracker(cfg.avance, args.v2)
+    modele = getattr(args, "modele", None)
+    tracker = creer_tracker(cfg.avance, args.v2, None, modele)
     appliquer_au_tracker(tracker, cfg.avance, tracker.calibration_file)   # comme l'application : coupure verticale du filtre en v2
+    if modele:
+        return tracker, "regard-" + modele.replace(":", "-")
     return tracker, "v2" if args.v2 else "v1"
 
 
@@ -505,7 +510,13 @@ def passation(args):
     if largeur_cm is not None:
         largeur_cm *= w / ecran_ref[0]
 
-    tracker, nom = _creer_tracker(args, cfg, h)
+    try:
+        tracker, nom = _creer_tracker(args, cfg, h)
+    except ErreurModele as e:   # modèle absent, onnxruntime manquant…
+        pygame.quit()
+        print(f"[REGARD] {e}")
+        sys.exit(1)
+    calibrable = nom not in ("simulation", "souris")
     if hasattr(tracker, "taille_ecran"):   # erreur de calibration affichée en px / degrés
         tracker.taille_ecran = (w, h)
     if hasattr(tracker, "largeur_ecran_cm"):
@@ -531,7 +542,8 @@ def passation(args):
 
     p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto, session=session, dossier=dossier,
                    recal_direct=recal_direct)
-    calib = "calibration " + ("≈ 80 s" if args.v2 else "≈ 45 s") if nom in ("v1", "v2") else "pas de calibration"
+    duree_cal = "≈ 60 s" if nom.startswith("regard") else "≈ 80 s" if args.v2 else "≈ 45 s"
+    calib = "calibration " + duree_cal if calibrable else "pas de calibration"
     try:
         p.attendre([
             "Ce banc mesure la précision et la réactivité de l'eye tracker.",
@@ -541,7 +553,7 @@ def passation(args):
             "Installe-toi comme pour une utilisation normale, et regarde chaque point sans le quitter des yeux.",
             "Le curseur n'est pas affiché : c'est voulu, il ne faut pas le suivre."],
             "Banc de mesure de l'eye tracker", "Espace : commencer   ·   Échap : quitter")
-        if nom in ("v1", "v2"):
+        if calibrable:
             session["calibration"] = p.calibrer()
         for k, ph in enumerate(phases, 1):
             p.phase(ph, k, len(phases))
@@ -589,6 +601,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="eyetracker-banc", description="Banc de mesure de l'eye tracker.")
     ap.add_argument("config", nargs="?", help="fichier de configuration (défaut : config/config.yaml)")
     ap.add_argument("--v2", action="store_true", help="tracker v2 (modèle 3D)")
+    ap.add_argument("--modele", metavar="NOM[:hybride]",
+                    help="tracker « modèle de regard » (v2 + réseau préentraîné, voir eyetracker-regard liste)")
     ap.add_argument("--souris", action="store_true", help="la souris remplace le regard")
     ap.add_argument("--simulation", action="store_true", help="tracker simulé à paramètres connus")
     ap.add_argument("--ecran-cm", type=float, help="largeur physique de l'écran en cm")

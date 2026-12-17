@@ -89,11 +89,16 @@ avance:
   fixation_duree_min: 0.15        # secondes de regard stable avant d'utiliser la médiane
   # Calibration du tracker v2 : sur ce nombre de cibles fixes, l'interface demande de plisser légèrement les
   # yeux, pour que le modèle apprenne l'effet des paupières sur le regard vertical (0 = pas de consigne).
-  calibration_plisser: 3          # nombre de cibles (0 à 15)
+  calibration_plisser: 3          # nombre de cibles (0 à 15 ; le protocole riche en utilise au plus 2)
+  # Protocole de calibration du tracker v2 : riche = 5 points fixes, une poursuite, la tête guidée par un
+  # cercle « nez » et 4 points de contrôle (< 60 s) ; grille = ancien protocole (16 points fixes, 3 points
+  # « tête en mouvement », puis le contrôle de dérive), gardé pour comparer.
+  calibration_protocole: riche    # riche ou grille
   recalibration_mise_en_place: 60.0       # secondes après la calibration (ou son rechargement) pendant lesquelles
                                           # les clics pèsent plus (0 = désactivé) : rattrape la dérive du début
   recalibration_mise_en_place_facteur: 2.0 # facteur de poids des clics pendant la mise en place (≥ 1)
-  controle_calibration: oui       # tracker v2 : contrôle de dérive en fin de calibration (ignoré par le v1)
+  controle_calibration: oui       # tracker v2, protocole grille : contrôle de dérive en fin de calibration
+                                  # (le protocole riche a ses propres points de contrôle ; ignoré par le v1)
   afficher_centres: oui           # petite croix au centre des cases (point visé par la recalibration)
   # Calibration gardée entre deux lancements (dossier calibration/, un fichier par tracker v1 / v2) :
   # sauvegardée après chaque calibration réussie, rechargée au démarrage, effacée par la touche R.

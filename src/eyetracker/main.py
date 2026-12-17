@@ -380,6 +380,7 @@ def creer_tracker(av, v2, fichier=None):
               controle_calibration=av.controle_calibration)
     if v2:
         kw["plisser"] = int(av.calibration_plisser)   # propre à la v2
+        kw["protocole"] = av.calibration_protocole
     else:
         # le tracker v2 reçoit la coupure verticale par appliquer_au_tracker (il construit son filtre
         # sans ce paramètre)
@@ -407,6 +408,8 @@ def appliquer_au_tracker(tracker, av, fichier=None):
         tracker.calibration_file = fichier
     if hasattr(tracker, "blink_threshold"):
         tracker.blink_threshold = av.seuil_clignement
+    if hasattr(tracker, "protocole"):   # v2 : pris en compte à la prochaine calibration
+        tracker.protocole = av.calibration_protocole
     for axe, f in enumerate(getattr(tracker, "filters", ())):
         # axe y : sa propre coupure si filtre_stabilite_vertical > 0, sinon la même que x
         vertical = axe == 1 and av.filtre_stabilite_vertical > 0

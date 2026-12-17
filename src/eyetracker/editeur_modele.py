@@ -103,6 +103,9 @@ REGLAGES = {
                                   "secondes de regard stable avant d'utiliser la médiane"),
     "avance.calibration_plisser": ("Calibration : cibles à plisser",
                                    "tracker v2 : nombre de cibles où l'on plisse légèrement les yeux (0 = aucune)"),
+    "avance.calibration_protocole": ("Calibration : protocole",
+                                     "tracker v2 : riche = points fixes, poursuite, tête guidée et contrôle "
+                                     "(< 60 s) ; grille = 16 points fixes puis tête libre (ancien protocole)"),
     "avance.recalibration_mise_en_place": ("Recalibration : mise en place",
                                            "secondes après la calibration où les clics pèsent plus (0 = désactivé)"),
     "avance.recalibration_mise_en_place_facteur": ("Recalibration : poids de mise en place",

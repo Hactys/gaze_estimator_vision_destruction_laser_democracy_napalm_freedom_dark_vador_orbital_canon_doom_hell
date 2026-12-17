@@ -131,9 +131,13 @@ def charger_calibration(dossier):
                bv=np.asarray(e["bv"], dtype=float)[garde], ap=np.asarray(e["ap"], dtype=float)[garde])
     ap = sig["ap"].copy()   # ouverture inconnue : la moyenne, comme Calibration3D.fit (0 si toujours absente)
     ap[~np.isfinite(ap)] = np.nanmean(ap) if np.isfinite(ap).any() else 0.0
-    return {"signaux": sig, "cible": np.asarray(e["cible"], dtype=float)[garde],
-            "groupe": np.asarray(e["groupe"])[garde], "type": np.asarray(e["type"])[garde],
-            "obs": u2.stack_obs(obs, sig["bv"], ap) if obs else None}
+    out = {"signaux": sig, "cible": np.asarray(e["cible"], dtype=float)[garde],
+           "groupe": np.asarray(e["groupe"])[garde], "type": np.asarray(e["type"])[garde],
+           "obs": u2.stack_obs(obs, sig["bv"], ap) if obs else None}
+    if "vignettes" in e.files:   # passation faite avec --enregistrer-yeux
+        out["vignettes"] = e["vignettes"][garde]
+        out["vignettes_ok"] = e["vignettes_ok"][garde]
+    return out
 
 
 def modeles_v2(cal, iters=20):

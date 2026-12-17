@@ -3,6 +3,10 @@
 Branche partie de `v2.b` le 17/12/2026. Ce fichier dit **ce qu'on cherche à obtenir**, pas comment :
 la méthode est libre.
 
+> **État (17/12 au soir)** : architecture, tracker `--modele` et banc d'arbitrage faits ; résultats et
+> recommandation dans [arbitrage_modeles_regard_2026-12-17.md](arbitrage_modeles_regard_2026-12-17.md).
+> Reste à confirmer par des passations réelles au banc (§ 6 de ce compte rendu).
+
 ## Le problème
 
 La v2 tire la direction du regard d'un modèle géométrique : la position 2D du centre de l'iris

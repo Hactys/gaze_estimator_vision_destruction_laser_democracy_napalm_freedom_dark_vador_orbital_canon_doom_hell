@@ -10,11 +10,14 @@
                                           # (fixation, poursuite, selection, tete ; toujours dans cet ordre)
     eyetracker-banc --analyser resultats_banc/2026-12-09_14h30_v1     # refaire l'analyse / le rapport
     eyetracker-banc --comparer DOSSIER_V1 DOSSIER_V2                  # tableau comparatif
+    eyetracker-banc --sans-video          # ne pas enregistrer la vidéo de la caméra
+    eyetracker-banc --video sans-perte    # vidéo sans perte (HuffYUV, ≈ 1 Go/min) au lieu de MJPG
 
 Déroulé : calibration (touche C de l'application, ≈ 45 s en v1, ≈ 65 s en v2), puis 4 phases de mesure
 (≈ 110 s au total, 130 s au plus) séparées par des pauses au rythme de l'utilisateur. L'ordre et le
 rythme des cibles sont tirés au hasard (graine enregistrée). Résultats dans
-resultats_banc/<date>_<tracker>/ : mesures.csv, session.json, resultats.json, rapport.html.
+resultats_banc/<date>_<tracker>/ : mesures.csv, session.json, resultats.json, rapport.html, et la vidéo
+brute de la caméra (camera.avi, camera_temps.csv ; voir video.py) avec les trackers v1 et v2.
 Avec --etapes, seules les étapes choisies sont passées (la calibration reste faite) : leurs cibles sont
 les mêmes que dans le protocole complet de même graine, et le rapport signale la passation partielle.
 """
@@ -33,7 +36,7 @@ import pygame.gfxdraw
 
 from .. import config
 from ..chemins import DOSSIER_CONFIG
-from . import analyse, protocole, rapport, simulation
+from . import analyse, protocole, rapport, simulation, video
 
 FPS_SIMULE = 30.0
 
@@ -430,6 +433,8 @@ def passation(args):
         date=date.strftime("%Y-%m-%d %H:%M"), graine=graine, selection=params_selection(cfg), safe=params_safe(cfg),
         recalibration=params_recalibration(cfg), etapes=etapes)
     dossier = Path(args.sortie) / f"{date.strftime('%Y-%m-%d_%Hh%M')}_{nom}"
+    enregistreur, avert_video = (None, None) if args.sans_video else video.demarrer(
+        tracker, dossier, args.video, duree_s=protocole.duree_max(phases) + 180)   # + calibration et pauses
 
     p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto, session=session)
     calib = "calibration " + ("≈ 65 s" if args.v2 else "≈ 45 s") if nom in ("v1", "v2") else "pas de calibration"
@@ -440,7 +445,8 @@ def passation(args):
             f"(≈ {protocole.duree_totale(phases, cfg.reglages.duree_clic):.0f} s de mesures en tout),",
             "séparées par des pauses : tu reprends quand tu veux avec Espace.",
             "Installe-toi comme pour une utilisation normale, et regarde chaque point sans le quitter des yeux.",
-            "Le curseur n'est pas affiché : c'est voulu, il ne faut pas le suivre."],
+            "Le curseur n'est pas affiché : c'est voulu, il ne faut pas le suivre."]
+            + (["", avert_video] if avert_video else []),
             "Banc de mesure de l'eye tracker", "Espace : commencer   ·   Échap : quitter")
         if nom in ("v1", "v2"):
             session["calibration"] = p.calibrer()
@@ -451,10 +457,14 @@ def passation(args):
         print(f"Passation interrompue ({e}).")
     finally:
         tracker.close()
+        if enregistreur is not None:
+            session["video"] = enregistreur.arreter()
 
     if not p.lignes:
         pygame.quit()
         print("Aucune mesure enregistrée.")
+        if enregistreur is not None:
+            print(f"Vidéo de la caméra : {dossier / video.FICHIER_VIDEO}")
         return
     session["phases"] = [dict(nom=ph.nom, titre=ph.titre, consigne=ph.consigne,
                               essais=[e.vers_dict() for e in ph.essais]) for ph in phases]
@@ -503,6 +513,10 @@ def main(argv=None):
     ap.add_argument("--graine", type=int, help="graine de l'ordre et du rythme des cibles (défaut : au hasard)")
     ap.add_argument("--etapes", type=_etapes, metavar="NOM[,NOM...]",
                     help="ne passer que ces étapes : fixation, poursuite, selection, tete (défaut : toutes)")
+    ap.add_argument("--video", choices=sorted(video.FORMATS), default=video.FORMAT_DEFAUT,
+                    help="format de la vidéo de la caméra : mjpg (défaut, ≈ 200 Mo/min en 640x480) "
+                         "ou sans-perte (≈ 1 Go/min)")
+    ap.add_argument("--sans-video", action="store_true", help="ne pas enregistrer la vidéo de la caméra")
     ap.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 

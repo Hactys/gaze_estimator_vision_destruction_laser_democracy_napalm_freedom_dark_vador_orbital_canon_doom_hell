@@ -251,3 +251,58 @@ def test_tracker_tourne_sur_une_video(faux_tracker, tmp_path, version):
     assert [tr.step() for _ in range(5)] == [True] * 4 + [False]      # fin de vidéo = caméra arrêtée
     assert tr.frame.shape == (48, 64, 3)
     tr.close()
+
+
+# --- passation complète (ligne de commande) ---------------------------------------------------------
+@pytest.fixture
+def passation_courte(monkeypatch, faux_tracker):
+    """Passation en accéléré, fenêtre factice, avec un vrai GazeTracker v1 sur caméra factice (sans
+    visage) ; nommé « souris » pour sauter la calibration."""
+    pytest.importorskip("pygame")
+    from eyetracker.banc import app, protocole
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+    monkeypatch.setattr(app.webbrowser, "open", lambda *a, **k: None)
+    vrai = protocole.construire
+
+    def court(w, h, disp, duree_clic, graine=None):
+        fix = vrai(w, h, disp, duree_clic, graine=graine)[0]
+        fix.essais = fix.essais[:2]
+        for e in fix.essais:
+            e.duree = 0.2
+        return [fix]
+    monkeypatch.setattr(protocole, "construire", court)
+    monkeypatch.setattr(app, "_creer_tracker", lambda args, cfg: (faux_tracker("v1"), "souris"))
+
+    def lancer(tmp_path, *options):
+        app.main([str(tmp_path / "absent.yaml"), "--fenetre", "--auto", "--sans-figures", "--sans-ouvrir",
+                  "--sortie", str(tmp_path / "res"), *options])
+        (dossier,) = (tmp_path / "res").iterdir()
+        return dossier
+    return lancer
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_passation_enregistre_la_video_et_ses_metadonnees(passation_courte, tmp_path):
+    from eyetracker.banc import analyse
+    dossier = passation_courte(tmp_path)
+    assert {video.FICHIER_VIDEO, video.FICHIER_TEMPS, "mesures.csv", "session.json"} <= {p.name for p in dossier.iterdir()}
+    session, lignes = analyse.charger(dossier)
+    v = session["video"]
+    assert v["format"] == "mjpg" and v["resolution"] == [640, 480] and v["camera"]["index"] == 0
+    assert v["images"] > 0 and v["images"] + v["perdues"] == v["lues"] and v["erreur"] is None
+    temps = video.lire_temps(dossier / video.FICHIER_TEMPS)
+    assert len(temps) == v["images"]
+    # chaque mesure suit de près une image enregistrée (même horloge)
+    t_images = np.array([t[2] for t in temps])
+    for li in lignes:
+        avant = t_images[t_images <= li["t"]]
+        assert avant.size and li["t"] - avant[-1] < 0.1
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_passation_sans_video(passation_courte, tmp_path):
+    from eyetracker.banc import analyse
+    dossier = passation_courte(tmp_path, "--sans-video")
+    assert not (dossier / video.FICHIER_VIDEO).exists() and not (dossier / video.FICHIER_TEMPS).exists()
+    assert "video" not in analyse.charger(dossier)[0]

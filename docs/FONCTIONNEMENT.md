@@ -904,6 +904,8 @@ eyetracker-banc --analyser resultats_banc/<passation>
 eyetracker-banc --comparer resultats_banc/<a> resultats_banc/<b>
 eyetracker-banc --simulation                     # tracker simulé aux défauts connus, sans caméra
 eyetracker-banc --etapes poursuite               # une seule étape ; plusieurs : --etapes fixation,tete
+eyetracker-banc --sans-video                     # ne pas enregistrer la vidéo de la caméra (§ 12.6)
+eyetracker-banc --video sans-perte               # vidéo sans perte (≈ 1 Go/min) au lieu de MJPG
 ```
 
 **Passer une partie du banc** (`--etapes`) : les noms possibles sont `fixation`, `poursuite`, `selection` et `tete`, séparés par des virgules. Les accents et les majuscules sont acceptés, un nom inconnu est refusé avec la liste des noms possibles (`protocole.lire_etapes`). Les étapes choisies sont toujours jouées dans l'ordre du protocole, et la calibration reste faite. `protocole.selectionner` construit le protocole complet, puis le filtre : avec la même `--graine`, une étape a exactement les mêmes cibles et le même rythme que dans une passation complète. `session.json` enregistre la liste dans `etapes` (`null` pour un banc complet, ou si les quatre étapes sont demandées). L'analyse ne calcule que les métriques des étapes présentes, et le rapport ajoute aux limites « Passation partielle (étapes : …) » : le verdict ne porte que sur les critères mesurés.
@@ -917,6 +919,7 @@ eyetracker-banc --etapes poursuite               # une seule étape ; plusieurs 
 | `analyse.py` | Toutes les métriques et le verdict ; lecture/écriture de `mesures.csv` (tolérante aux colonnes absentes des anciennes passations) |
 | `rapport.py` | `rapport.html` (figures matplotlib intégrées) et `resultats.json` ; page de comparaison |
 | `app.py` | Passation pygame : calibration, phases, enregistrement dans `resultats_banc/<date>_<tracker>/` |
+| `video.py` | Enregistrement de la vidéo brute de la caméra pendant la passation, et `CameraVideo` pour la relire comme une caméra (§ 12.6) |
 
 ### 12.2 Protocole
 
@@ -960,6 +963,41 @@ Un encadré « fiabilité de la mesure » rappelle ce qui limite la portée du r
 Chaque métrique est vérifiée dans `tests/test_banc.py` sur le tracker simulé : on injecte un défaut connu (biais, retard, sensibilité à la tête, clignements avec image aberrante, pics, latence de 100 ms + 20 ms, dérive, mauvaises cases) et l'on vérifie que l'analyse le retrouve. Les 4 passations réelles du 9/12/2026 ré-analysées donnent les mêmes conclusions que le document d'analyse, avec un écart-type par cible de 37 à 44 px une fois les clignements retirés (70 à 100 px avant).
 
 Limites : la recalibration au clic est rejouée comme un simple décalage (le tracker ajuste offset + gain) ; la latence ne voit pas le retard interne de la webcam avant l'horodatage (il faudrait un flash filmé) ; la phase tête ne guide pas l'avancer-reculer et ne donne pas d'intervalle de confiance sur les pentes (mesures fortement corrélées).
+
+### 12.6 Vidéo de la caméra
+
+Chaque idée d'amélioration du tracker coûtait une nouvelle passation, et les écarts entre deux passations (fatigue, pose, lumière) noyaient les effets. Le banc enregistre donc, avec les trackers v1 et v2, la vidéo brute de la caméra dans le dossier de la passation : on pourra rejouer n'importe quelle version du tracker sur exactement les mêmes images.
+
+| Fichier | Contenu |
+| --- | --- |
+| `camera.avi` | Les images telles que la caméra les donne au tracker (`tracker.cap.read()`), **avant le miroir** et tout traitement |
+| `camera_temps.csv` | Une ligne par image écrite : `image` (rang dans la vidéo), `lecture` (rang de lecture par le tracker : un trou = image perdue), `t` (`time.monotonic` juste après la lecture) |
+| `session.json`, clé `video` | `format`, `fourcc`, `codec`, `qualite`, `camera` (index, backend : V4L2, PICAMERA2…), `resolution`, `cadence_nominale` (annoncée par la caméra), `cadence_mesuree`, `images` (écrites), `perdues` (dont `perdues_file_pleine`), `lues`, `octets`, `arret_espace_disque`, `erreur` |
+
+`t` est sur la même horloge que la colonne `t` de `mesures.csv` (`tracker.now`, pris quelques ms plus tard, après le miroir et la conversion de couleurs) : l'image d'une mesure est la dernière image de `camera_temps.csv` dont `t` est inférieur ou égal au `t` de la mesure. La vidéo couvre toute la passation, écrans d'attente et calibration compris. La cadence écrite dans l'en-tête AVI n'est qu'indicative : la cadence réelle varie (exposition automatique), seuls les horodatages font foi.
+
+**Sans ralentir le tracker.** `video.demarrer` enveloppe la caméra du tracker (`tracker.cap`, `cv2.VideoCapture` ou `CameraPicamera2`) dans une `CameraEnregistree`, avant le premier `step()`. Ni `utils.py` ni `utils_v2.py` ne changent. Chaque image lue est datée et déposée par `put_nowait` dans une `queue.Queue` bornée (≈ 150 Mo d'images au plus, 60 images en 640x480, soit 2 s). Un thread `banc-video` l'encode et l'écrit. Si la file est pleine, l'image est comptée perdue au lieu de bloquer. Le tracker ne fait donc qu'ajouter un élément à une file, et l'image n'est pas copiée (le tracker ne la modifie pas : `cv2.flip` en fait une copie). Le tracker simulé et la souris n'ont pas de caméra (`tracker.cap` absent) : rien n'est enregistré, sans erreur.
+
+**Place disque.** Avant la passation, le banc estime la taille de la vidéo (débit du format × (`duree_max` + 180 s) × 1,5). Si le disque n'a pas cette place au-delà d'une réserve de 500 Mo (`ESPACE_MINI`), l'avertissement s'affiche sur l'écran d'accueil et dans la console. Pendant l'écriture, l'espace libre est vérifié toutes les 2 s : sous la réserve, l'enregistrement s'arrête (`arret_espace_disque`), la passation continue, et les résultats ont encore la place d'être écrits.
+
+**Choix du format.** Mesures faites avec l'OpenCV du venv (4.x, FFmpeg) sur 150 images 640x480 d'un visage (photos de test d'OpenCV et scikit-image), avec de petits mouvements sous-pixel et un bruit de capteur gaussien σ = 2 et 4 niveaux. L'effet sur les landmarks est l'écart moyen des iris (468, 473) entre MediaPipe sur l'image d'origine et sur l'image décodée. Référence : la même scène avec un autre tirage du bruit de capteur déplace déjà les iris de 0,18 à 0,69 px.
+
+| Format | Mo/min (30 img/s) | Encodage | Iris déplacé | Remarque |
+| --- | --- | --- | --- | --- |
+| FFV1 (sans perte) | 750 – 910 | 31 – 64 ms/img | 0 | trop lent : plus que la période d'une image |
+| HuffYUV `HFYU` (sans perte) | 970 – 1220 | 3 – 8 ms/img | 0 | `--video sans-perte` |
+| **MJPG qualité 95** (encodeur d'OpenCV) | **150 – 220** | 5 – 9 ms/img | 0,14 – 0,58 px | **défaut** ; PSNR 35 – 39 dB |
+| MJPG (FFmpeg, qualité par défaut) | 45 – 75 | 4 – 9 ms/img | 0,25 – 0,67 px | |
+| MPEG-4 `mp4v` / `XVID` | 8 – 19 | 4 – 9 ms/img | 0,24 – 0,88 px | compression entre images |
+| H.264 `avc1` | – | – | – | absent de cet OpenCV |
+
+Le défaut est **MJPG qualité 95** (`CAP_OPENCV_MJPEG`) : l'encodeur interne d'OpenCV existe dans toutes les versions, Raspberry Pi compris, sans dépendre de FFmpeg. Sa perte déplace les iris moins qu'un nouveau tirage du bruit de capteur, et chaque image est compressée seule : pas de pompage d'une image clé à l'autre, qui fausserait les mesures de stabilité image par image (RMS, pics). Une passation (≈ 4 à 5 min avec la calibration et les pauses) prend ≈ 0,7 à 1 Go en 640x480 (la taille croît avec la résolution et le bruit de l'image). Le format sans perte HuffYUV garantit des images identiques mais prend ≈ 1 Go/min, soit 4 à 6 Go par passation, et ≈ 20 Mo/s d'écriture, trop pour une carte SD de Raspberry Pi. Les formats plus compressés (mp4v) font gagner un facteur 10 en place, mais compressent entre les images. Si l'encodeur demandé manque, l'enregistrement repasse en MJPG. Pour comparer deux versions du tracker, toutes deux voient les mêmes images décodées : la comparaison reste équitable quel que soit le format, seule la valeur absolue diffère un peu de la passation en direct.
+
+Limite : une webcam qui envoie déjà du MJPG a compressé l'image une première fois ; l'enregistrement ajoute une seconde compression (le flux de la caméra n'est pas recopié tel quel).
+
+**Relecture.** `video.CameraVideo(chemin)` lit `camera.avi` et `camera_temps.csv` avec l'interface de `cv2.VideoCapture` qu'utilisent les trackers (`read`, `get`, `set`, `isOpened`, `release`, `getBackendName` = `VIDEO`). Après chaque `read()`, `t_image` et `lecture` donnent l'horodatage et le rang de lecture d'origine. `temps_reel=True` respecte les écarts entre les horodatages. `set` est refusé (rien à régler sur une vidéo). En fin de vidéo, `read()` retourne `(False, None)` et le tracker s'arrête comme sur une caméra débranchée. `video.brancher(tracker, CameraVideo(...))` remplace la caméra d'un tracker avant son premier `step()`.
+
+Étape suivante, pas encore faite : un **banc de rejeu**. Il ferait tourner un tracker sur la vidéo, en lui donnant les horodatages d'origine plutôt que `time.monotonic()` (le filtre One Euro, la calibration et les timestamps MediaPipe dépendent du temps). Il rejouerait les commandes de la passation au bon instant (début de calibration, recentrage), puis produirait un `mesures.csv` analysable par `analyse.py` et `--comparer`.
 
 ---
 

@@ -21,3 +21,6 @@ resultats_banc/
 calibration/
 
 CLAUDE.md
+
+# Poids des modèles de regard (téléchargés : données non fiables, licences souvent non commerciales)
+models/regard/

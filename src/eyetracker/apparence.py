@@ -134,7 +134,7 @@ class PetitCNN:
     petit pour s'entraîner en quelques secondes sur CPU avec quelques centaines d'images, et pour
     une prédiction de l'ordre de 0,1 ms par image (mesurée par banc/yeux.py)."""
 
-    def __init__(self, forme=(2, 36, 60), f1=8, f2=16, n_cache=32, epoques=150, lot=32, pas=3e-3,
+    def __init__(self, forme=(2, 36, 60), f1=8, f2=16, n_cache=32, epoques=60, lot=32, pas=3e-3,
                  decroissance=1e-4, augmenter=True, graine=0):
         self.forme, self.f1, self.f2, self.n_cache = tuple(forme), f1, f2, n_cache
         self.epoques, self.lot, self.pas, self.decroissance = epoques, lot, pas, decroissance

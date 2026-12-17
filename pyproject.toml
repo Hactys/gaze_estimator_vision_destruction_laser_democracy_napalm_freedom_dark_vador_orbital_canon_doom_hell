@@ -20,6 +20,12 @@ dependencies = [
 voix = ["piper-tts"]
 raspberry = ["gpiozero"]
 banc = ["matplotlib"]
+# Modèles de regard préentraînés (regard/) : exécution des poids ONNX
+regard = ["onnxruntime"]
+# Banc d'arbitrage des modèles de regard (lecture des fichiers .mat de MPIIFaceGaze)
+regard-banc = ["onnxruntime", "scipy"]
+# Conversion des poids en ONNX (une seule fois, dans un environnement séparé : torch est lourd)
+regard-conversion = ["torch", "torchvision", "onnx", "safetensors", "onnxruntime"]
 dev = [
     "pytest", 
     "pytest-cov"
@@ -29,6 +35,7 @@ dev = [
 eyetracker = "eyetracker.main:main"
 eyetracker-editeur = "eyetracker.editeur:main"
 eyetracker-banc = "eyetracker.banc.app:main"
+eyetracker-regard = "eyetracker.regard.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

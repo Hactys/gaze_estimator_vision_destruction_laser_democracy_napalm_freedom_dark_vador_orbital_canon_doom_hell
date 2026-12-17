@@ -94,6 +94,11 @@ avance:
                                           # les clics pèsent plus (0 = désactivé) : rattrape la dérive du début
   recalibration_mise_en_place_facteur: 2.0 # facteur de poids des clics pendant la mise en place (≥ 1)
   controle_calibration: oui       # tracker v2 : contrôle de dérive en fin de calibration (ignoré par le v1)
+  # Tracker v2 : l'échelle du modèle (écran en cm -> fenêtre) est tenue près de la taille physique de
+  # l'écran (lue dans l'EDID), à cet écart relatif près. Sans cet ancrage, la calibration peut grossir
+  # l'échelle (x 2 à x 4 mesuré) : un affaissement de 1 cm de la tête déplace alors le curseur de 3 à 5 cm.
+  # 0 = échelle libre (comportement d'avant le 17/12). Sans taille d'écran connue, l'ancrage est inactif.
+  ancrage_echelle: 0.2            # 0 à 1 (0,2 = 20 %)
   afficher_centres: oui           # petite croix au centre des cases (point visé par la recalibration)
   # Calibration gardée entre deux lancements (dossier calibration/, un fichier par tracker v1 / v2) :
   # sauvegardée après chaque calibration réussie, rechargée au démarrage, effacée par la touche R.

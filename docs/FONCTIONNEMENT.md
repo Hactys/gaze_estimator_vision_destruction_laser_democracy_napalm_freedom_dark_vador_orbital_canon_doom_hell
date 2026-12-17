@@ -808,6 +808,7 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `avance.recalibration_mise_en_place` | 60 s | | Après la calibration, durée pendant laquelle les clics pèsent plus (0 = désactivé) |
 | `avance.recalibration_mise_en_place_facteur` | 2,0 | | Facteur de poids des clics pendant la mise en place (≥ 1) |
 | `avance.controle_calibration` | oui | | Contrôle de dérive en fin de calibration (v2 seulement, ignoré par le v1) |
+| `avance.ancrage_echelle` | 0,2 | | Tracker v2 : écart-type relatif de l'ancrage de l'échelle du modèle sur la taille physique de l'écran (§ 6.8 ; 0 = échelle libre, 0 à 1). Inactif si la largeur de l'écran est inconnue (EDID illisible) ; pris en compte à la calibration suivante |
 | `avance.sauvegarder_calibration` | oui | | Calibration sauvegardée dans `calibration/`, rechargée au lancement, effacée par R (§ 7) |
 | `avance.iris_ellipse` | non | | Centre d'iris affiné au sous-pixel par ellipse sur les bords latéraux du limbe (§ 4.4). Relancer le programme pour l'appliquer ; une calibration faite dans l'autre mode est refusée |
 | `voix.piper` | piper | | Commande qui lance Piper |

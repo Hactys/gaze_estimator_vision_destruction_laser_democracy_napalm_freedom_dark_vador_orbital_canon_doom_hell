@@ -109,6 +109,10 @@ REGLAGES = {
                                                    "facteur de poids des clics pendant la mise en place (1 = aucun effet)"),
     "avance.controle_calibration": ("Contrôle de dérive",
                                     "tracker 3D : à la fin de la calibration, vérifie que le regard ne dérive pas"),
+    "avance.ancrage_echelle": ("Ancrage de l'échelle",
+                               "tracker 3D : écart toléré (relatif) entre l'échelle du modèle et la taille "
+                               "physique de l'écran ; évite d'amplifier les déplacements de la tête "
+                               "(0 = échelle libre, comme avant)"),
     "avance.afficher_centres": ("Afficher les centres",
                                 "petite croix au centre des cases (point visé par la recalibration)"),
     "avance.sauvegarder_calibration": ("Sauvegarder la calibration",

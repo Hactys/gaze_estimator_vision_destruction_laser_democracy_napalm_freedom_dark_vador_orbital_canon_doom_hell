@@ -380,6 +380,7 @@ def creer_tracker(av, v2, fichier=None):
               controle_calibration=av.controle_calibration)
     if v2:
         kw["plisser"] = int(av.calibration_plisser)   # propre à la v2
+        kw["ancrage_echelle"] = av.ancrage_echelle
     else:
         # le tracker v2 reçoit la coupure verticale par appliquer_au_tracker (il construit son filtre
         # sans ce paramètre)
@@ -401,12 +402,26 @@ def creer_fenetre(cfg, plein_ecran):
     return pygame.display.set_mode(tuple(int(v) for v in cfg.ecran.taille_fenetre), pygame.RESIZABLE)
 
 
+def largeur_ecran_physique():
+    """(largeur du bureau en px, largeur physique de l'écran en cm) lue dans l'EDID, ou None (plusieurs
+    écrans, EDID illisible, pas de Linux...). Sert à l'ancrage de l'échelle du tracker v2."""
+    try:
+        from .banc.app import largeur_ecran_edid
+        w, h = pygame.display.get_desktop_sizes()[0]
+        edid = largeur_ecran_edid(w, h)
+    except Exception:  # noqa: BLE001 : simple confort, jamais bloquant
+        return None
+    return None if edid is None else (w, edid[0])
+
+
 def appliquer_au_tracker(tracker, av, fichier=None):
     """Réglages du tracker modifiables à chaud (camera et resolution_camera demandent un redémarrage)."""
     if hasattr(tracker, "calibration_file"):
         tracker.calibration_file = fichier
     if hasattr(tracker, "blink_threshold"):
         tracker.blink_threshold = av.seuil_clignement
+    if hasattr(tracker, "ancrage_echelle"):   # v2 : utilisé à la prochaine calibration
+        tracker.ancrage_echelle = av.ancrage_echelle
     for axe, f in enumerate(getattr(tracker, "filters", ())):
         # axe y : sa propre coupure si filtre_stabilite_vertical > 0, sinon la même que x
         vertical = axe == 1 and av.filtre_stabilite_vertical > 0
@@ -463,6 +478,7 @@ def main():
     horloge = pygame.time.Clock()
     afficher_camera = cfg.avance.afficher_camera
     curseur, pop, etait_en_calibration, qualite = None, None, False, None
+    physique = largeur_ecran_physique()
     print(__doc__)
 
     try:
@@ -471,6 +487,8 @@ def main():
             now = time.monotonic()
             if hasattr(tracker, "taille_ecran"):  # erreur de calibration affichée en pixels
                 tracker.taille_ecran = ecran.get_size()
+                if physique is not None and hasattr(tracker, "largeur_ecran_cm"):   # fenêtre en cm (v2 : échelle)
+                    tracker.largeur_ecran_cm = physique[1] * tracker.taille_ecran[0] / physique[0]
 
             # --- évènements clavier / fenêtre ---
             quitter = False

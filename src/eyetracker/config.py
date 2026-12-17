@@ -73,6 +73,7 @@ DEFAUTS = {
         "recalibration_mise_en_place": 60.0,
         "recalibration_mise_en_place_facteur": 2.0,
         "controle_calibration": True,
+        "ancrage_echelle": 0.2,
         "afficher_centres": True,
         "sauvegarder_calibration": True,
         "iris_ellipse": False,
@@ -126,6 +127,7 @@ BORNES = {
     "avance.calibration_plisser": (0, 15),
     "avance.recalibration_mise_en_place": (0, 600),
     "avance.recalibration_mise_en_place_facteur": (1, 20),
+    "avance.ancrage_echelle": (0, 1),
     "voix.vitesse": (0.25, 4),
 }
 CHOIX = {"ecran.theme": ("sombre", "clair"), "avance.fixation_methode": ("ivt", "idt")}

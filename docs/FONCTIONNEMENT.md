@@ -32,6 +32,7 @@ L'utilisateur fixe un bouton à l'écran ; au bout de `duree_clic` secondes (2 s
 | [src/eyetracker/main.py](../src/eyetracker/main.py) | Point d'entrée : boucle principale, navigation, sélection par fixation ; tracker v1 par défaut, v2 avec `--v2` | tout le reste |
 | [src/eyetracker/utils_v2.py](../src/eyetracker/utils_v2.py) | Tracker v2 : modèle 3D tête + yeux, calibration, recalibration continue | `utils.py`, MediaPipe, OpenCV, NumPy |
 | [src/eyetracker/utils.py](../src/eyetracker/utils.py) | Tracker v1 (régression ridge 2D) et briques partagées : indices des landmarks, filtre One Euro, extraction des features, téléchargement du modèle | MediaPipe, OpenCV, NumPy |
+| [src/eyetracker/regard/](../src/eyetracker/regard/) | Modèles de regard préentraînés (ETH-XGaze, GazeTR, L2CS-Net…) : estimateurs ONNX, tracker `--modele`, conversion des poids, banc d'arbitrage (§ 6.13) | `utils_v2.py`, onnxruntime (extra `regard`) |
 | [src/eyetracker/iris_ellipse.py](../src/eyetracker/iris_ellipse.py) | Centre d'iris au sous-pixel : ellipse ajustée sur le limbe, normale 3D de l'iris (§ 4.4) | OpenCV, NumPy |
 | [src/eyetracker/interface.py](../src/eyetracker/interface.py) | Découpage de l'écran en zones et rendu pygame | pygame, OpenCV |
 | [src/eyetracker/config.py](../src/eyetracker/config.py) | Lecture, fusion avec les valeurs par défaut et validation de la configuration | `actions.py`, PyYAML, `tomllib` |
@@ -85,6 +86,7 @@ eyetracker                      # config/config.yaml (ou .yml/.toml/.json), trac
 eyetracker --v2                 # tracker v2 (modèle 3D, robuste aux mouvements de tête)
 eyetracker mon_layout.toml      # autre fichier de configuration
 eyetracker --souris             # la souris remplace le regard (tester un layout sans caméra)
+eyetracker --modele eth-xgaze-r18   # v2 dont la mesure des yeux vient d'un modèle de regard (§ 6.13)
 ```
 
 `python -m eyetracker` est équivalent. Dépendances (déclarées dans `pyproject.toml`) : `mediapipe`, `opencv-contrib-python`, `numpy`, `pygame-ce`, `PyYAML` ; en option `piper-tts` (extra `voix`) et `gpiozero` (extra `raspberry`). `tomllib` impose Python ≥ 3.11.
@@ -94,7 +96,7 @@ Au démarrage, `main()` :
 1. sépare les arguments : le premier argument qui ne commence pas par `--` est le chemin de la configuration ; sinon `config.chercher()` prend le premier `config.yaml`, `config.yml`, `config.toml` ou `config.json` trouvé dans le dossier `config/` du dépôt (`chemins.DOSSIER_CONFIG`) ;
 2. charge la configuration (`config.charger`). En cas d'erreur, affiche **toutes** les erreurs d'un coup puis quitte avec le code 1 ;
 3. initialise pygame et la fenêtre (plein écran ou fenêtre redimensionnable) et construit le rendu ;
-4. crée le tracker : `TrackerSouris` avec `--souris`, sinon `creer_tracker()` instancie `utils.GazeTracker` (v1) ou, avec `--v2`, `utils_v2.GazeTracker` avec ses paramètres de recalibration. MediaPipe est importé seulement à ce moment-là parce qu'il est long à charger ; le mode souris démarre donc instantanément ;
+4. crée le tracker : `TrackerSouris` avec `--souris`, sinon `creer_tracker()` instancie `utils.GazeTracker` (v1) ou, avec `--v2`, `utils_v2.GazeTracker` avec ses paramètres de recalibration, ou, avec `--modele NOM[:hybride]`, `regard.tracker.GazeTrackerModele` (§ 6.13). Un modèle de regard inutilisable (nom inconnu, poids absents, onnxruntime manquant) affiche un message qui dit quoi faire, puis le programme quitte avec le code 1. MediaPipe est importé seulement à ce moment-là parce qu'il est long à charger ; le mode souris démarre donc instantanément ;
 5. recharge la calibration sauvegardée s'il y en a une (`charger_calibration`, § 7 « Sauvegarde de la calibration ») et affiche « Calibration rechargée », ou la raison pour laquelle elle est ignorée ;
 6. lance le thread du tracker (`tracker.start()`), crée `Navigation`, `Selecteur` et `Executeur`, puis entre dans la boucle.
 
@@ -485,6 +487,17 @@ Le fichier v2 contient la forme de la tête, les centres des globes, le rapport 
 
 Tant qu'il n'y a pas de modèle, la v2 utilise le `fallback_gaze` de la v1 : le curseur bouge à peu près dans la bonne direction, ce qui suffit pour s'installer.
 
+### 6.13 Modèles de regard préentraînés (`regard/`, `--modele`)
+
+Variante de la v2 où la direction des yeux ne vient plus du centre de l'iris projeté sur une sphère (§ 6.6), mais d'un réseau de neurones « appearance-based » qui lit l'image du visage. Tout le reste est celui de la v2. Arbitrage, chiffres et licences : [modeles_regard.md](modeles_regard.md).
+
+- **Estimateur** (`regard/estimateurs.py`) : `estimer(Visage)` renvoie le regard, vecteur unitaire dans le repère caméra. `Visage` porte l'image, les landmarks, la caméra et la pose de la tête (`HeadModel.pose`). Chaque modèle est décrit par une `Spec` (prétraitement, sortie, licences) dans le registre `MODELES`. Deux prétraitements : la **normalisation** du visage (caméra virtuelle qui vise le centre du visage, sans roulis ; ETH-XGaze, GazeTR, MPIIFaceGaze, `geometrie.normaliser`) ou le **recadrage** de la boîte du visage (L2CS-Net et MobileGaze, entraînés sur Gaze360). Les poids sont des fichiers ONNX exécutés par onnxruntime, 2 fils de calcul.
+- **Tracker** (`regard/tracker.py`, `GazeTrackerModele`, sous-classe de `utils_v2.GazeTracker`) : à chaque image, le regard estimé est ajouté **comme une ligne de plus aux landmarks** (`completer_landmarks`). Le modèle de tête `TeteRegard` remplace alors, dans l'observation, les angles (θ, φ) de l'iris par ceux du réseau, exprimés dans le repère de la tête (`geometrie.angles_tete`). Avec `:hybride`, seul φ (vertical) vient du réseau. La calibration de la v2, qui ne garde que les landmarks des images, retrouve ainsi le regard du réseau quand elle construit le modèle de tête définitif. Avant toute calibration, la pose nécessaire à la normalisation vient d'un modèle de tête provisoire construit sur les 30 premières images.
+- **Calibration** (`CalibrationRegard`) : grille 3 × 3 de cibles fixes puis les cibles « tête en mouvement » (≈ 45 s, plus le contrôle de dérive). L'ajustement est **court** (`regard/calibration.ajuster_court`) : transformation affine plan de l'écran → fenêtre, et offset et gain des deux angles, ramenés vers 0 (10 paramètres). Les termes quadratiques, `bv`, l'ouverture des yeux, l'inclinaison de l'écran et la focale restent à 0. La recalibration au clic, le contrôle de dérive et le filtre sont ceux de la v2.
+- **Fichier de calibration** : `calibration_regard_<nom>_<fusion>.npz`, de version `regard-<nom>-<fusion>`. Une calibration v2 n'est pas relue par ce tracker, ni l'inverse.
+- **Points d'extension de la v2** utilisés : `GazeTracker.completer_landmarks`, `nouvelle_calibration`, `classe_tete`, `VERSION_CALIBRATION`, et `Calibration3D.classe_tete`, `min_points`, `ajuster`. Ils ne changent rien au comportement de la v2.
+- **Préparation des poids** (`eyetracker-regard preparer NOM`, environnement séparé avec l'extra `regard-conversion`) : téléchargement dans `models/regard/telechargements/<source>/` (ignoré par git) après vérification de la taille, lecture en safetensors ou `torch.load(weights_only=True)`, architecture réécrite dans `preparer.py` et chargement strict, export ONNX dans `models/regard/NOM.onnx` avec un `NOM.json` (empreintes, taille, GFLOP). Aucun script des dépôts d'origine n'est exécuté.
+
 ---
 
 ## 7. Traitements communs : clignements, filtre, recentrage
@@ -639,9 +652,9 @@ La boucle tourne tant que `tracker.alive` est vrai (la caméra répond), à `ima
 
 À la sortie (Échap, fermeture, caméra perdue), le bloc `finally` ferme le tracker (arrêt du thread, libération de la caméra et de MediaPipe) puis pygame.
 
-### 8.3 Tracker v1 / v2 (`--v2`)
+### 8.3 Tracker v1 / v2 (`--v2`) / modèle de regard (`--modele`)
 
-Par défaut la boucle utilise `utils.GazeTracker` (v1) ; `--v2` sélectionne `utils_v2.GazeTracker`. La consigne de calibration propre à la v2 (`afficher_consigne`) n'est affichée que si le tracker a un `calibration_hint`. Les paramètres de recalibration (dont la mise en place) et `controle_calibration` sont passés aux deux trackers (le v1 ignore `controle_calibration`), et `appliquer_au_tracker` est aussi appelé une fois au lancement pour régler la coupure verticale du v2 ; et le point de recalibration au clic est envoyé dès que le tracker propose `add_calibration_point` (v1 comme v2, pas `TrackerSouris`).
+Par défaut la boucle utilise `utils.GazeTracker` (v1) ; `--v2` sélectionne `utils_v2.GazeTracker` ; `--modele NOM[:hybride]` (ou `--modele=NOM`) sélectionne `regard.tracker.GazeTrackerModele` (§ 6.13), qui se comporte comme la v2 pour la boucle. La consigne de calibration propre à la v2 (`afficher_consigne`) n'est affichée que si le tracker a un `calibration_hint`. Les paramètres de recalibration (dont la mise en place) et `controle_calibration` sont passés aux deux trackers (le v1 ignore `controle_calibration`), et `appliquer_au_tracker` est aussi appelé une fois au lancement pour régler la coupure verticale du v2 ; et le point de recalibration au clic est envoyé dès que le tracker propose `add_calibration_point` (v1 comme v2, pas `TrackerSouris`).
 
 ---
 
@@ -967,7 +980,10 @@ eyetracker-banc --etapes poursuite               # une seule étape ; plusieurs 
 eyetracker-banc --recal-direct                   # la sélection appelle la vraie recalibration au clic du tracker
 eyetracker-banc --simulation --derive-y 600      # tracker simulé dont le regard dérive de 600 px/min vers le haut
 eyetracker-banc --analyser resultats_banc/<passation> --disposition grille=2x2,zone_morte=30x20
+eyetracker-banc --modele eth-xgaze-r18          # tracker « modèle de regard » (§ 6.13) ; passation « regard-… »
 ```
+
+**Banc d'arbitrage des modèles de regard** (`python -m eyetracker.regard arbitrer`, § 6.13 et [modeles_regard.md](modeles_regard.md)) : outil séparé, hors ligne, qui compare la v2 et les modèles sur les mêmes images annotées (sous-ensemble de MPIIFaceGaze, ou une vidéo et ses cibles avec `--video` / `--cibles`) avec la même calibration courte.
 
 **Diagnostics et calibration enregistrés.** `mesures.csv` contient, en plus des colonnes de regard, `ap` (ouverture moyenne des yeux), `fl` (iris par rapport au milieu des paupières), `bv` (blendshapes `eyeLookDown − eyeLookUp`), `lum` (luminosité), `theta` et `phi` (angles œil/tête avant correction, v2) et `paupiere_g`, `paupiere_d`, lus sur `tracker.diag` et `tracker.paupieres`. Les cellules sont vides quand le tracker ne les fournit pas (souris, simulation, anciens trackers), et les anciens `mesures.csv` sans ces colonnes se ré-analysent toujours. Après la calibration, le dossier de la passation reçoit `calibration.npz` (`tracker.save_calibration`) et `echantillons_calibration.npz` (`tracker.echantillons_calibration()`), de quoi réajuster le modèle hors ligne ; `session.json` garde `calibration_moyennes` (moyenne de `yaw`, `pitch`, `dist` et `ap` sur les échantillons) et `controle_calibration` (contrôle de dérive de fin de calibration). Tout ce que le tracker ne propose pas est simplement ignoré.
 

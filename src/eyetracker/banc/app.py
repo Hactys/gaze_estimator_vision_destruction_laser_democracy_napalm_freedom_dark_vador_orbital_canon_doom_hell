@@ -13,6 +13,7 @@
     eyetracker-banc --analyser resultats_banc/2026-12-09_14h30_v1     # refaire l'analyse / le rapport
     eyetracker-banc --analyser DOSSIER --disposition grille=2x2,zone_morte=30x20   # rejouer les clics autrement
     eyetracker-banc --comparer DOSSIER_V1 DOSSIER_V2                  # tableau comparatif
+    eyetracker-banc --v2 --enregistrer-yeux   # garde aussi les vignettes des yeux (yeux.npz), voir banc/yeux.py
 
 Déroulé : calibration (touche C de l'application, ≈ 45 s en v1, ≈ 80 s en v2 avec le contrôle de dérive), puis 4 phases de mesure
 (≈ 110 s au total, 130 s au plus) séparées par des pauses au rythme de l'utilisateur. L'ordre et le
@@ -174,6 +175,7 @@ class Passation:
         self.w, self.h = ecran.get_size()
         self.t = rendu.t
         self.lignes = []
+        self.yeux = []              # (rang de la ligne, tracker.yeux) : vignettes et landmarks (--enregistrer-yeux)
         self.affiches = []          # (phase, essai) dans l'ordre d'affichage, pour dater les mesures
         self.courant = None         # (phase, essai) affiché
         self.fond_selection = None
@@ -282,6 +284,9 @@ class Passation:
                                             getattr(tr, "head_pose", None), t_capture=getattr(tr, "t_capture", None),
                                             t_sortie=time.monotonic(),
                                             diag=getattr(tr, "diag", None), paupieres=getattr(tr, "paupieres", None)))
+        yeux = getattr(tr, "yeux", None)
+        if yeux is not None and yeux.get("vignettes") is not None:
+            self.yeux.append((len(self.lignes) - 1, yeux))
         return self.lignes[-1]
 
     # --- étapes ---
@@ -435,6 +440,22 @@ class Passation:
         self.courant = None
 
 
+def enregistrer_yeux(dossier, lignes, yeux):
+    """Écrit yeux.npz : pour chaque mesure qui en a, son rang dans mesures.csv (`ligne`), son instant
+    (`t`), les vignettes des deux yeux (`vignettes`, (n, 2, h, w) uint8) et les landmarks utiles
+    (`landmarks`, (n, k, 3) en pixels, indices dans `indices`). Rien si `yeux` est vide."""
+    if not yeux:
+        return None
+    from ..utils_v2 import LANDMARKS_UTILES
+    chemin = Path(dossier) / "yeux.npz"
+    np.savez_compressed(chemin, ligne=np.array([i for i, _ in yeux], dtype=int),
+                        t=np.array([lignes[i]["t"] for i, _ in yeux], dtype=float),
+                        vignettes=np.array([y["vignettes"] for _, y in yeux], dtype=np.uint8),
+                        landmarks=np.array([y["landmarks"] for _, y in yeux], dtype=np.float32),
+                        indices=np.array(LANDMARKS_UTILES, dtype=int))
+    return chemin
+
+
 def _creer_tracker(args, cfg, hauteur=None):
     if args.simulation:
         return simulation.TrackerSimule(graine=int(time.time()), min_cutoff=cfg.avance.filtre_stabilite,
@@ -510,6 +531,11 @@ def passation(args):
         tracker.taille_ecran = (w, h)
     if hasattr(tracker, "largeur_ecran_cm"):
         tracker.largeur_ecran_cm = largeur_cm
+    if getattr(args, "enregistrer_yeux", False):
+        if hasattr(tracker, "enregistrer_yeux"):
+            tracker.enregistrer_yeux = True
+        else:
+            print("--enregistrer-yeux : ce tracker ne fournit pas de vignettes des yeux (v2 ou simulation seulement).")
     if not args.souris:
         pygame.mouse.set_visible(False)
     params_disp = protocole.params_disposition(cfg.ecran)
@@ -558,6 +584,7 @@ def passation(args):
     session["phases"] = [dict(nom=ph.nom, titre=ph.titre, consigne=ph.consigne,
                               essais=[e.vers_dict() for e in ph.essais]) for ph in phases]
     analyse.enregistrer(dossier, session, p.lignes)
+    enregistrer_yeux(dossier, p.lignes, p.yeux)
     p._texte(["Analyse des mesures…"], "Terminé")
     r, u = rapport.generer(dossier, session, p.lignes, figures=not args.sans_figures)
     s = r["synthese"]
@@ -609,6 +636,10 @@ def main(argv=None):
                          "par ex. grille=2x2,zone_morte=30x20 (clés : grille, zone_morte, bandes)")
     ap.add_argument("--derive-y", type=float, metavar="PX_PAR_MIN",
                     help="avec --simulation : dérive verticale lente du regard simulé vers le haut, en px/min")
+    ap.add_argument("--enregistrer-yeux", action="store_true",
+                    help="enregistre les vignettes des yeux et les landmarks de chaque mesure (yeux.npz) et de la "
+                         "calibration (echantillons_calibration.npz), pour évaluer hors ligne une source "
+                         "d'apparence (v2 ; ~10 Mo par passation)")
     ap.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.disposition and not args.analyser:

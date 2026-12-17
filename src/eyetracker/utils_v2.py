@@ -57,6 +57,7 @@ from .utils import (BLINK_HOLD_S, BLINK_THRESHOLD, CAM_HEIGHT, CAM_WIDTH, CAL_CO
                    scores_paupieres,
                    instabilite, lire_calibration, luminosite, message_fin_calibration, ouvrir_camera, resolution_obtenue,
                    supprimer_calibration, texte_erreur)
+from .vignettes import vignettes_yeux
 
 # --- Réglages géométriques ----------------------------------------------------------------------
 CAM_HFOV_DEG = 60.0     # champ horizontal supposé de la webcam (ajusté en partie par la calibration)
@@ -523,6 +524,7 @@ class Calibration3D:
         self.cur = []
         self.samples = []  # (landmarks, bv, cible, groupe, type)
         self.aps = []      # ouverture des yeux de chaque échantillon (même ordre), NaN si inconnue
+        self.vignettes = []  # vignettes des yeux de chaque échantillon (même ordre), None si non enregistrées
         self.echantillons = None   # remplis par fit : voir echantillons_calibration du tracker
         self.t_head0 = None        # début de la phase « tête en mouvement » (pour alterner la consigne)
         self.head_prov = None      # modèle de tête provisoire (phase 1) pour suivre l'amplitude en phase 2
@@ -552,7 +554,8 @@ class Calibration3D:
         return 0.0 if self.t0 is None else now - self.t0
 
     def update(self, now, sample, cam=None):
-        """sample = (landmarks (N, 3), bv[, ap]) (ap : ouverture des yeux, covariable de φ) si exploitable, sinon None. `cam` (facultatif) permet
+        """sample = (landmarks (N, 3), bv[, ap[, vignettes]]) (ap : ouverture des yeux, covariable de φ ;
+        vignettes : voir vignettes.vignettes_yeux, ou None) si exploitable, sinon None. `cam` (facultatif) permet
         de suivre l'amplitude du mouvement de la tête pendant la phase 2 (voir jauges)."""
         if self.t0 is None:
             self.t0 = now
@@ -625,6 +628,7 @@ class Calibration3D:
             for lmk, bv, *reste in cur:
                 self.samples.append((lmk, bv, self.target, self.idx, self.kind))
                 self.aps.append(reste[0] if reste else float("nan"))
+                self.vignettes.append(reste[1] if len(reste) > 1 else None)
             self.idx += 1
             self.retries = 0
         elif self.retries < 2:
@@ -641,11 +645,18 @@ class Calibration3D:
         """Échantillons de calibration pour np.savez_compressed : landmarks utiles (points rigides, yeux
         et iris), la `bv` réellement utilisée par le modèle, cible, groupe, type, et par échantillon
         yaw, pitch, distance (pose mesurée avec le modèle de tête final) et ouverture des yeux `ap`.
-        Permet de réajuster le modèle hors ligne."""
+        Permet de réajuster le modèle hors ligne. Si des vignettes des yeux ont été enregistrées
+        (GazeTracker.enregistrer_yeux) : clés « vignettes » (n, 2, h, w) uint8, zéros quand elles
+        manquent, et « vignettes_ok »."""
         indices = np.array(LANDMARKS_UTILES)
         aps = [self.aps[i] if i < len(self.aps) else float("nan") for i in keep]
         poses = np.array([(*euler_deg(r)[:2], o[2]) for r, o in zip(obs["R"], obs["O"])]).reshape(-1, 3)
-        return {
+        vign = [self.vignettes[i] if i < len(self.vignettes) else None for i in keep]
+        modele = next((v for v in vign if v is not None), None)
+        extra = {} if modele is None else {
+            "vignettes": np.array([np.zeros_like(modele) if v is None else v for v in vign], dtype=np.uint8),
+            "vignettes_ok": np.array([v is not None for v in vign])}
+        return {**extra,
             "indices": indices,
             "landmarks": np.array([s[0][indices] for s in smp], dtype=np.float32),
             "bv": np.array([s[1] for s in smp], dtype=float),
@@ -820,6 +831,10 @@ class GazeTracker:
         self.plisser = int(plisser)    # cibles de calibration où l'on plisse les yeux (0 = aucune)
         self.iris_ellipse = bool(iris_ellipse)   # centre d'iris au sous-pixel (fixé au lancement : il change le modèle)
         self.iris_details = None                 # dernier détail de l'ajustement (diagnostic)
+        # vignettes des yeux et landmarks utiles de chaque image (banc --enregistrer-yeux, branche v2.c) :
+        # self.yeux = {"vignettes": (2, h, w) uint8, "landmarks": (len(LANDMARKS_UTILES), 3)}, remplacé d'un bloc
+        self.enregistrer_yeux = False
+        self.yeux = None
         self.controle_calibration_actif = bool(controle_calibration)  # pause + cibles de contrôle (A3)
         self.sortie = SortieRegard(min_cutoff, beta, ONE_EURO_D_CUTOFF)  # tampon d'une image, rejets, One Euro
         self.filters = self.sortie.filters   # réglables à chaud (main.appliquer_au_tracker)
@@ -971,6 +986,12 @@ class GazeTracker:
                         obs = None
                 if obs is not None:
                     obs["ap"] = float(feats[4])   # ouverture des yeux, covariable de φ
+        vign = None
+        if self.enregistrer_yeux and lmk is not None:   # avant l'annotation de l'image
+            vign = vignettes_yeux(image, lmk)
+            self.yeux = {"vignettes": vign, "landmarks": lmk[LANDMARKS_UTILES].astype(np.float32)}
+        else:
+            self.yeux = None
         self.head_pose = None
         # mesures de l'image pour le diagnostic (banc) : dict remplacé d'un bloc, jamais modifié
         self.diag = None if feats is None else {
@@ -1010,11 +1031,11 @@ class GazeTracker:
         # calibration et contrôle : une image de retard, l'image précédente est jetée si elle précède
         # un clignement. Le tampon garde les mesures brutes, chacun y prend ce qu'il lui faut.
         prec = self._tampon_cal.update(
-            now, (lmk, float(feats[3]), float(feats[4]), obs) if usable else None, is_blink)
+            now, (lmk, float(feats[3]), float(feats[4]), obs, vign) if usable else None, is_blink)
         t_prec, ech = prec if prec is not None else (None, None)
         if self.cal is not None:
             if prec is not None:
-                self.cal.update(t_prec, None if ech is None else ech[:3], self.cam)
+                self.cal.update(t_prec, None if ech is None else (*ech[:3], ech[4]), self.cam)
             if self.cal.done:
                 self._finish_calibration()
         elif self.ctrl is not None:

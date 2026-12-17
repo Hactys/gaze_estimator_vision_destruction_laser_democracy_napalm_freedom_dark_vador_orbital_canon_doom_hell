@@ -43,6 +43,7 @@ class Spec:
     sortie: str = "angles"           # "angles" : (pitch, yaw) en radians ; "bins" : deux sorties de logits
     bins: tuple = (90, 4.0, 180.0)   # nombre, largeur (°), décalage (°) des classes de L2CS (Gaze360)
     ordre_bins: tuple = ("yaw", "pitch")   # ce que contient chaque sortie de logits
+    ordre_angles: tuple = ("pitch", "yaw")   # sortie « angles » : ce que contient chaque valeur
     signes: tuple = (1.0, 1.0)       # (pitch, yaw) multipliés par ces signes avant geo.vecteur
     source: str = ""                 # URL des poids d'origine
     fichier_source: str = ""         # nom du fichier téléchargé (dans telechargements/<nom>/)
@@ -67,7 +68,8 @@ MODELES = {s.nom: s for s in [
          architecture="resnet18_timm", licence_code="MIT", licence_poids="MIT (annoncée par l'auteur)",
          donnees=_NC_ETH, gflops=3.6),
     Spec("gazetr", "GazeTR-Hybrid (ResNet-18 + transformeur), ETH-XGaze", "normalise", 224, couleurs="bgr",
-         moyenne_ecart=None, source="https://github.com/yihuacheng/GazeTR (Google Drive)",
+         moyenne_ecart=None, ordre_angles=("yaw", "pitch"),   # vérifié sur MPIIFaceGaze (corrélations)
+         source="https://github.com/yihuacheng/GazeTR (Google Drive)",
          fichier_source="GazeTR-H-ETH.pt", architecture="gazetr", licence_code="aucune licence publiée",
          licence_poids="aucune licence publiée", donnees=_NC_ETH, gflops=3.7),
     Spec("mpiifacegaze-r14", "MPIIFaceGaze ResNet « simple » (ptgaze)", "normalise", 224, couleurs="bgr",
@@ -183,7 +185,8 @@ def decoder(spec, sorties):
             val[nom] = np.radians(float(p @ np.arange(n)) * largeur - decalage)
         pitch, yaw = val["pitch"], val["yaw"]
     else:
-        pitch, yaw = np.asarray(sorties[0], float).reshape(-1)[:2]
+        val = dict(zip(spec.ordre_angles, np.asarray(sorties[0], float).reshape(-1)[:2]))
+        pitch, yaw = val["pitch"], val["yaw"]
     return spec.signes[0] * pitch, spec.signes[1] * yaw
 
 

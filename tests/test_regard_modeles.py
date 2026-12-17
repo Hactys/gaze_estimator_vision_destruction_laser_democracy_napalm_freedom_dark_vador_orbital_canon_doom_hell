@@ -110,6 +110,8 @@ def test_decoder_bins_et_angles():
     assert y == pytest.approx(0.0, abs=1e-6) and p == pytest.approx(math.radians(20), abs=1e-6)
     p, y = decoder(MODELES["eth-xgaze-r18"], [np.array([[0.1, -0.2]])])
     assert (p, y) == pytest.approx((0.1, -0.2))
+    p, y = decoder(MODELES["gazetr"], [np.array([[0.1, -0.2]])])   # GazeTR : (yaw, pitch)
+    assert (p, y) == pytest.approx((-0.2, 0.1))
 
 
 def _visage():

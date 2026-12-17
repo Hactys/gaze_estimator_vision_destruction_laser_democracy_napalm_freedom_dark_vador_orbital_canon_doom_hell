@@ -589,3 +589,39 @@ def test_passation_simulee_avec_derive_et_recal_direct(tmp_path, monkeypatch, ca
     assert session["recal_direct"] is True
     assert "ap" in (dossier / "mesures.csv").read_text().splitlines()[0]
     assert any(np.isfinite(li["fl"]) for li in lignes)
+
+
+class TrackerLandmarks(FauxTracker):
+    """Tracker v2 : diag porte les landmarks utiles de l'image."""
+    def step(self):
+        super().step()
+        lmk = np.full((5, 3), float(self.frame_id), dtype=np.float32)
+        self.diag = dict(ap=0.3, bv=0.1, lum=100.0, ox=1.0, oy=-2.0, roll=0.5, lmk=lmk)
+        return True
+
+
+def test_landmarks_d_usage_enregistres(fenetre, tmp_path):
+    cfg, ecran, rendu = fenetre
+    tr = TrackerLandmarks((0.3, 0.6))
+    essais = [protocole.Essai("fixation", 0, 0.1, cible=(0.3, 0.6))]
+    p = app.Passation(cfg, ecran, tr, rendu, [phase_courte("fixation", essais)], auto=True, session={},
+                      dossier=tmp_path / "pass")
+    p.phase(p.phases[0], 1, 1)
+    assert p.lignes and len(p.landmarks) == len(p.lignes)
+    assert (p.lignes[-1]["ox"], p.lignes[-1]["oy"], p.lignes[-1]["roll"]) == (1.0, -2.0, 0.5)
+    p.sauver_landmarks()
+    d = np.load(tmp_path / "pass" / "landmarks_usage.npz")
+    assert d["landmarks"].shape == (len(p.lignes), 5, 3) and d["landmarks"].dtype == np.float32
+    np.testing.assert_allclose(d["t"], [li["t"] for li in p.lignes])
+    assert d["bv"][0] == pytest.approx(0.1) and d["ap"][0] == pytest.approx(0.3)
+    assert len(d["indices"]) > 0
+
+
+def test_landmarks_d_usage_absents_sans_tracker_v2(fenetre, tmp_path):
+    cfg, ecran, rendu = fenetre
+    essais = [protocole.Essai("fixation", 0, 0.05, cible=(0.3, 0.6))]
+    p = app.Passation(cfg, ecran, FauxTracker(), rendu, [phase_courte("fixation", essais)], auto=True,
+                      session={}, dossier=tmp_path / "pass")
+    p.phase(p.phases[0], 1, 1)
+    p.sauver_landmarks()
+    assert p.landmarks == [] and not (tmp_path / "pass" / "landmarks_usage.npz").exists()

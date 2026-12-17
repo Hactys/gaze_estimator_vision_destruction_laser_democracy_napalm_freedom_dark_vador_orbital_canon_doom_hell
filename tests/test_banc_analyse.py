@@ -906,7 +906,7 @@ def test_csv_diagnostics_aller_retour_et_anciens_csv(tmp_path):
     session, lignes = passation_derivante()
     analyse.enregistrer(tmp_path / "neuf", session, lignes[:20])
     texte = (tmp_path / "neuf" / "mesures.csv").read_text().splitlines()
-    assert texte[0].endswith("ap,fl,bv,lum,theta,phi,paupiere_g,paupiere_d")
+    assert texte[0].endswith("ap,fl,bv,lum,theta,phi,paupiere_g,paupiere_d,ox,oy,roll")
     assert texte[1].endswith(",,,,") or ",,," in texte[1]             # theta, phi, paupières vides
     _, relues = analyse.charger(tmp_path / "neuf")
     assert relues[0]["ap"] == pytest.approx(0.4) and math.isnan(relues[0]["theta"])

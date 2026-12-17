@@ -23,6 +23,7 @@ Avec --etapes, seules les étapes choisies sont passées (la calibration reste f
 les mêmes que dans le protocole complet de même graine, et le rapport signale la passation partielle.
 """
 import argparse
+import json
 import math
 import sys
 import time
@@ -174,6 +175,7 @@ class Passation:
         self.w, self.h = ecran.get_size()
         self.t = rendu.t
         self.lignes = []
+        self.landmarks = []         # (instant, landmarks utiles, bv, ap) de chaque image mesurée (tracker v2)
         self.affiches = []          # (phase, essai) dans l'ordre d'affichage, pour dater les mesures
         self.courant = None         # (phase, essai) affiché
         self.fond_selection = None
@@ -282,6 +284,9 @@ class Passation:
                                             getattr(tr, "head_pose", None), t_capture=getattr(tr, "t_capture", None),
                                             t_sortie=time.monotonic(),
                                             diag=getattr(tr, "diag", None), paupieres=getattr(tr, "paupieres", None)))
+        diag = getattr(tr, "diag", None)
+        if isinstance(diag, dict) and diag.get("lmk") is not None:
+            self.landmarks.append((tr.now, diag["lmk"], diag.get("bv"), diag.get("ap")))
         return self.lignes[-1]
 
     # --- étapes ---
@@ -341,6 +346,25 @@ class Passation:
                 np.savez_compressed(Path(self.dossier) / "echantillons_calibration.npz", **ech)
         except Exception as e:  # noqa: BLE001 : la calibration enregistrée est un plus, pas une condition du banc
             print(f"Calibration non enregistrée : {e}")
+
+    def sauver_landmarks(self):
+        """Écrit landmarks_usage.npz : landmarks utiles, bv et ap de chaque image mesurée, datés par l'instant
+        de l'image (colonne t de mesures.csv). Avec la calibration, ils permettent de rejouer exactement un
+        autre modèle sur la passation (eyetracker-banc --rejouer-modele). Rien sans tracker v2 ; une erreur
+        d'écriture n'interrompt pas la passation."""
+        if not self.landmarks or self.dossier is None:
+            return
+        try:
+            from ..utils_v2 import LANDMARKS_UTILES
+            t, lmk, bv, ap = zip(*self.landmarks)
+            nan = float("nan")
+            Path(self.dossier).mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(Path(self.dossier) / "landmarks_usage.npz", indices=np.array(LANDMARKS_UTILES),
+                                t=np.array(t, dtype=float), landmarks=np.array(lmk, dtype=np.float32),
+                                bv=np.array([nan if v is None else v for v in bv], dtype=float),
+                                ap=np.array([nan if v is None else v for v in ap], dtype=float))
+        except Exception as e:  # noqa: BLE001 : un plus, pas une condition du banc
+            print(f"Landmarks non enregistrés : {e}")
 
     def _recalibrer(self, cible):
         """--recal-direct : comme main.py, un point de calibration entre le centre de la case et le regard,
@@ -463,6 +487,18 @@ def _etapes(texte):
         raise argparse.ArgumentTypeError(str(e)) from None
 
 
+def _ancrages(texte):
+    """Type argparse de --ancrages : liste de nombres positifs ou nuls séparés par des virgules."""
+    try:
+        vals = tuple(float(v) for v in str(texte).split(",") if v.strip())
+    except ValueError:
+        vals = ()
+    if not vals or any(not math.isfinite(v) or v < 0 for v in vals):
+        raise argparse.ArgumentTypeError(f"ancrages « {texte} » : attendu des nombres ≥ 0 séparés par des "
+                                         "virgules, par exemple 0,0.3,0.1")
+    return vals
+
+
 def _disposition(texte):
     """Type argparse de --disposition."""
     try:
@@ -558,6 +594,7 @@ def passation(args):
     session["phases"] = [dict(nom=ph.nom, titre=ph.titre, consigne=ph.consigne,
                               essais=[e.vers_dict() for e in ph.essais]) for ph in phases]
     analyse.enregistrer(dossier, session, p.lignes)
+    p.sauver_landmarks()
     p._texte(["Analyse des mesures…"], "Terminé")
     r, u = rapport.generer(dossier, session, p.lignes, figures=not args.sans_figures)
     s = r["synthese"]
@@ -609,6 +646,12 @@ def main(argv=None):
                          "par ex. grille=2x2,zone_morte=30x20 (clés : grille, zone_morte, bandes)")
     ap.add_argument("--derive-y", type=float, metavar="PX_PAR_MIN",
                     help="avec --simulation : dérive verticale lente du regard simulé vers le haut, en px/min")
+    ap.add_argument("--rejouer-modele", metavar="DOSSIER",
+                    help="rejouer une passation v2 avec le modèle réajusté sur sa calibration (sans et avec "
+                         "ancrage de l'échelle sur la taille de l'écran) et comparer les analyses")
+    ap.add_argument("--ancrages", type=_ancrages, default=(0.0, 0.3, 0.2, 0.1), metavar="S[,S...]",
+                    help="avec --rejouer-modele : écarts-types relatifs de l'ancrage d'échelle à essayer "
+                         "(0 = échelle libre ; défaut : 0,0.3,0.2,0.1)")
     ap.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.disposition and not args.analyser:
@@ -616,6 +659,18 @@ def main(argv=None):
     if args.derive_y is not None and not args.simulation:
         ap.error("--derive-y s'utilise avec --simulation")
 
+    if args.rejouer_modele:
+        from . import rejeu_modele
+        try:
+            res = rejeu_modele.rejouer(args.rejouer_modele, args.ancrages)
+        except rejeu_modele.ErreurRejeu as e:
+            print(f"Rejeu impossible : {e}")
+            sys.exit(1)
+        print(rejeu_modele.texte(res))
+        sortie = Path(args.rejouer_modele) / "rejeu_modele.json"
+        sortie.write_text(json.dumps(analyse.sans_prives(res), indent=2, ensure_ascii=False, default=analyse._json))
+        print(f"\nRésultats : {sortie}")
+        return
     if args.analyser:
         session, lignes = analyse.charger(args.analyser)
         if args.ecran_cm:

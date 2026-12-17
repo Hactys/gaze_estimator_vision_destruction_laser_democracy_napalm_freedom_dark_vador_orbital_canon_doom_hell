@@ -154,7 +154,7 @@ def simuler(phases, modele=None, fps=30.0, pause=2.0, graine=0):
     return lignes
 
 
-DIAG_CLES = ("ap", "fl", "bv", "lum", "theta", "phi")
+DIAG_CLES = ("ap", "fl", "bv", "lum", "theta", "phi", "ox", "oy", "roll")
 
 
 def ligne(t, phase, essai, valide, gaze, brut, tete, t_capture=None, t_sortie=None, t_affiche=None,

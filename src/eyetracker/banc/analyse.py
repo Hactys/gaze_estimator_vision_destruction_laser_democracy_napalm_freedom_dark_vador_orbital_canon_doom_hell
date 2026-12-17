@@ -64,7 +64,7 @@ COLONNES = ["t", "phase", "essai", "valide", "gx", "gy", "rx", "ry", "yaw", "pit
             "t_capture", "t_sortie", "t_affiche"]
 # diagnostics du tracker (absents des passations antérieures au 16/12/2026) : ouverture des yeux, iris par
 # rapport aux paupières, blendshapes, luminosité, angles œil/tête de la v2, scores de paupières
-COLONNES_DIAG = ["ap", "fl", "bv", "lum", "theta", "phi", "paupiere_g", "paupiere_d"]
+COLONNES_DIAG = ["ap", "fl", "bv", "lum", "theta", "phi", "paupiere_g", "paupiere_d", "ox", "oy", "roll"]
 COLONNES += COLONNES_DIAG
 
 

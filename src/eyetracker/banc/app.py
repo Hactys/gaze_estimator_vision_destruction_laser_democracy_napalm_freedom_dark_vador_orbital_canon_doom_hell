@@ -14,7 +14,8 @@
     eyetracker-banc --analyser DOSSIER --disposition grille=2x2,zone_morte=30x20   # rejouer les clics autrement
     eyetracker-banc --comparer DOSSIER_V1 DOSSIER_V2                  # tableau comparatif
 
-Déroulé : calibration (touche C de l'application, ≈ 45 s en v1, ≈ 80 s en v2 avec le contrôle de dérive), puis 4 phases de mesure
+Déroulé : calibration (touche C de l'application, ≈ 45 s en v1 ; en v2 ≈ 50 s avec le protocole riche, ≈ 80 s
+avec le protocole grille et son contrôle de dérive ; durée mesurée dans session.json, duree_calibration), puis 4 phases de mesure
 (≈ 110 s au total, 130 s au plus) séparées par des pauses au rythme de l'utilisateur. L'ordre et le
 rythme des cibles sont tirés au hasard (graine enregistrée). Résultats dans
 resultats_banc/<date>_<tracker>/ : mesures.csv, session.json, resultats.json, rapport.html, et, quand le
@@ -289,6 +290,7 @@ class Passation:
         from ..main import afficher_consigne
         tr = self.tracker
         while True:
+            debut = time.monotonic()
             tr.start_calibration()
             self._pas()
             while tr.calibrating:
@@ -300,6 +302,11 @@ class Passation:
                         raise Arret("calibration annulée")
                 self.rendu.dessiner_calibration(tr.calibration_state())
                 afficher_consigne(self.rendu, getattr(tr, "calibration_hint", None))
+            # du lancement au résultat (ajustement et contrôle compris), dernière tentative
+            self.session["duree_calibration"] = round(time.monotonic() - debut, 2)
+            protocole_cal = getattr(tr, "protocole", None)
+            if protocole_cal is not None:
+                self.session["protocole_calibration"] = protocole_cal
             infos = {k: getattr(tr, k) for k in INFOS_CALIBRATION if getattr(tr, k, None) is not None}
             self.session.update(analyse.sans_prives(infos))
             message = getattr(tr, "message_calibration", None)
@@ -531,7 +538,8 @@ def passation(args):
 
     p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto, session=session, dossier=dossier,
                    recal_direct=recal_direct)
-    calib = "calibration " + ("≈ 80 s" if args.v2 else "≈ 45 s") if nom in ("v1", "v2") else "pas de calibration"
+    duree_v2 = "≈ 50 s" if getattr(tracker, "protocole", "grille") == "riche" else "≈ 80 s"
+    calib = "calibration " + (duree_v2 if args.v2 else "≈ 45 s") if nom in ("v1", "v2") else "pas de calibration"
     try:
         p.attendre([
             "Ce banc mesure la précision et la réactivité de l'eye tracker.",

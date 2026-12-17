@@ -348,6 +348,10 @@ def _html(r, u, session, figs):
     o.append(_table(["Paramètre", "Valeur"], [
         ["Tracker", _esc(session.get("tracker"))],
         ["Calibration", _esc(session.get("calibration") or "—")],
+        ["Durée de la calibration", (f"{session['duree_calibration']:.1f} s" if session.get("duree_calibration") is not None
+                                     else "non mesurée")
+                                    + (f" (protocole {_esc(session['protocole_calibration'])})"
+                                       if session.get("protocole_calibration") else "")],
         ["Écran", f"{session['ecran']['w']}×{session['ecran']['h']} px"
                   + (f", {un['largeur_cm']:.1f} cm de large ({_esc(un.get('source_ecran') or '')})"
                      if un.get("largeur_cm") else " (taille physique inconnue)")],

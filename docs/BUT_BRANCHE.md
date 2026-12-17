@@ -58,3 +58,20 @@ Comparés à la calibration de `v2.b`, sur au moins deux passations complètes d
   comparer.
 - Ses tests, et sa description dans `FONCTIONNEMENT.md`.
 - Un compte rendu chiffré de la comparaison, dans `docs/`.
+
+## État d'avancement (17/12/2026)
+
+- **Fait.** Le protocole `riche` (`CalibrationRiche`, réglage `avance.calibration_protocole`, par défaut) enchaîne :
+  - 5 cibles fixes ;
+  - une poursuite, dont le retard est estimé et les saccades de rattrapage écartées ;
+  - la tête guidée par un cercle « nez » ;
+  - 4 cibles de contrôle, qui donnent l'erreur annoncée puis entrent dans le modèle final.
+
+  L'ancien protocole reste disponible (`grille`). Le banc enregistre la durée de la calibration (`duree_calibration`). Un utilisateur virtuel (`banc/simulation_v2.py`) compare les deux protocoles sans caméra.
+- **En simulation.**
+  - Durée : 48 s contre 80 s (50 s contre 118 s à 7,5 images/s).
+  - Écart entre l'erreur annoncée et l'usage : 0,20° contre 0,36°.
+  - Avertissement « tête » : 0/8 contre 3/8.
+  - Exactitude en usage : pas meilleure (0,77° contre 0,69°).
+  - Détails : [calibration_riche_2026-12-17.md](calibration_riche_2026-12-17.md).
+- **Reste à faire.** Les passations réelles de comparaison (§ 5 du compte rendu) : c'est sur elles que se jugent les critères ci-dessus.

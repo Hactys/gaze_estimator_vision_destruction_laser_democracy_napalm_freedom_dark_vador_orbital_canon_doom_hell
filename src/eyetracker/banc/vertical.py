@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import utils_v2 as u2
+from ..apparence import Ridge
 from ..utils import EYE_A, EYE_B
 from . import analyse
 
@@ -135,21 +136,78 @@ def charger_calibration(dossier):
             "obs": u2.stack_obs(obs, sig["bv"], ap) if obs else None}
 
 
-def logo_v2(cal, hauteur, iters=20):
+def modeles_v2(cal, iters=20):
     """Le modèle géométrique de la v2 (GeoGazeModel, cibles « tête » comprises, mêmes poids que la
-    calibration) en validation croisée sur les cibles fixes : erreurs_par_cible."""
-    obs, cible, groupes, types = cal["obs"], cal["cible"], cal["groupe"], cal["type"]
-    poids = u2.group_weights(groupes, types)
-    complet = u2.GeoGazeModel().fit(obs, cible, poids)
-    fixe = types == "fix"
+    calibration) appris sans chaque cible fixe : {groupe: GeoGazeModel}. Calculé une fois par
+    calibration (mis en cache dans `cal`)."""
+    if "_modeles_v2" not in cal:
+        obs, cible, groupes, types = cal["obs"], cal["cible"], cal["groupe"], cal["type"]
+        poids = u2.group_weights(groupes, types)
+        complet = u2.GeoGazeModel().fit(obs, cible, poids)
+        modeles = {}
+        for g in np.unique(groupes[types == "fix"]):
+            w = poids.copy()
+            w[groupes == g] = 0.0
+            modeles[g] = u2.GeoGazeModel().fit(obs, cible, w, p0=complet.p.copy(), iters=iters, ap_ref=complet.ap_ref)
+        cal["_modeles_v2"] = modeles
+    return cal["_modeles_v2"]
+
+
+def logo_v2(cal, hauteur):
+    """La v2 en validation croisée sur les cibles fixes : erreurs_par_cible."""
+    obs, cible, groupes = cal["obs"], cal["cible"], cal["groupe"]
+    fixe = cal["type"] == "fix"
     pred = np.full(len(cible), np.nan)
-    for g in np.unique(groupes[fixe]):
-        w = poids.copy()
-        w[groupes == g] = 0.0
-        m = u2.GeoGazeModel().fit(obs, cible, w, p0=complet.p.copy(), iters=iters, ap_ref=complet.ap_ref)
+    for g, m in modeles_v2(cal).items():
         test = groupes == g
         pred[test] = m.predict(u2.subset(obs, test))[:, 1]
     return erreurs_par_cible(pred[fixe], cible[fixe, 1], groupes[fixe], hauteur)
+
+
+def logo_source(cal, x, hauteur, fabrique=Ridge):
+    """Une autre source de φ' dans le modèle de la v2, en validation croisée sur les cibles fixes.
+
+    Pour chaque cible laissée de côté : le modèle de la v2 appris sans elle donne l'écran, la pose et
+    θ' ; on calcule (GeoGazeModel.viser) le φ' qui aurait envoyé le regard sur chaque cible
+    d'apprentissage, cibles « tête » comprises ; un régresseur `fabrique()` apprend φ' depuis les
+    colonnes `x` ; sa prédiction remplace φ' sur la cible de test. La compensation de la tête et
+    l'horizontale restent celles de la v2. Renvoie erreurs_par_cible."""
+    obs, cible, groupes, types = cal["obs"], cal["cible"], cal["groupe"], cal["type"]
+    x = np.asarray(x, dtype=float).reshape(len(cible), -1)
+    poids = u2.group_weights(groupes, types)
+    fixe = types == "fix"
+    pred = np.full(len(cible), np.nan)
+    for g, m in modeles_v2(cal).items():
+        test = groupes == g
+        app = ~test & (poids > 0)
+        _, phi_vise = u2.GeoGazeModel.viser(m.p, u2.subset(obs, app), cible[app])
+        reg = fabrique().fit(x[app], phi_vise, poids[app])
+        o_test = u2.subset(obs, test)
+        th, _ = u2.GeoGazeModel.corriger(m.p, o_test, m.ap_ref)
+        pred[test] = u2.GeoGazeModel.projeter(m.p, o_test, th, reg.predict(x[test]))[:, 1]
+    return erreurs_par_cible(pred[fixe], cible[fixe, 1], groupes[fixe], hauteur)
+
+
+# sources de φ' évaluées dans le modèle de la v2 (colonnes de la calibration ; « th2 »... : produits)
+SOURCES_PHI = {
+    "φ seul": ["phi"],
+    "θ, φ, bv, ap et produits (≈ correction de la v2)": ["theta", "phi", "th2", "ph2", "thph", "bv", "ap"],
+    "bv seul (blendshapes)": ["bv"],
+    "ap seul (ouverture)": ["ap"],
+    "paupières seules (landmarks)": ["paupiere_haut", "paupiere_bas"],
+    "φ + bv": ["phi", "bv"],
+    "φ + ap": ["phi", "ap"],
+    "φ + paupières (landmarks)": ["phi", "paupiere_haut", "paupiere_bas"],
+    "φ + bv + ap + paupières": ["phi", "bv", "ap", "paupiere_haut", "paupiere_bas"],
+    "sans iris : bv + ap + paupières": ["bv", "ap", "paupiere_haut", "paupiere_bas"],
+    "iris/coins + paupières (sans modèle 3D)": ["iris_v", "paupiere_haut", "paupiere_bas"],
+}
+
+
+def colonnes_calibration(cal, noms):
+    sig = dict(cal["signaux"])
+    sig.update(th2=sig["theta"] ** 2, ph2=sig["phi"] ** 2, thph=sig["theta"] * sig["phi"])
+    return np.column_stack([sig[k] for k in noms])
 
 
 def charger_fixations(dossier):
@@ -211,14 +269,7 @@ def fiche_signal(v, cible_y, groupes, hauteur):
 
 
 def _ajuster_ridge(x, y, poids, lam=LAMBDA):
-    mu, sd = np.average(x, axis=0, weights=poids), x.std(axis=0)
-    sd = np.where(sd > 1e-12, sd, 1.0)
-    a = np.column_stack([(x - mu) / sd, np.ones(len(x))])
-    sw = np.sqrt(poids / poids.sum() * len(x))
-    a, yw = a * sw[:, None], y * sw
-    pen = lam * len(x) * np.diag([1.0] * x.shape[1] + [0.0])
-    coef = np.linalg.solve(a.T @ a + pen, a.T @ yw)
-    return lambda z: np.column_stack([(z - mu) / sd, np.ones(len(z))]) @ coef
+    return Ridge(lam).fit(x, y, poids).predict
 
 
 def poids_groupes(groupes, types=None):
@@ -300,6 +351,9 @@ def analyser(dossier):
             combis[nom] = r
     if cal is not None and cal["obs"] is not None:
         combis["modèle 3D de la v2 (référence)"] = {"logo_calibration": logo_v2(cal, h)}
+        out["sources_phi"] = {"v2": logo_v2(cal, h)}
+        for nom, cols in SOURCES_PHI.items():
+            out["sources_phi"][nom] = logo_source(cal, colonnes_calibration(cal, cols), h)
     out["combinaisons"] = combis
     if cal is not None and "phi" in fix["signaux"]:
         # décalage de chaque signal entre la calibration et la passation, en pixels équivalents
@@ -337,6 +391,12 @@ def texte(res):
         cell = [f"{_f(r[k][0])} / {_f(r[k][2])}" if k in r else "—"
                 for k in ("logo_calibration", "logo_passation", "transfert")]
         li.append(f"| {nom} | " + " | ".join(cell) + " |")
+    if "sources_phi" in res:
+        li += ["", "### Sources de φ' dans le modèle 3D de la v2 (LOGO calibration, cibles fixes)", "",
+               "| Source de φ' | exactitude y (px) | biais y (px) | écart-type intra-cible (px) |",
+               "| --- | --- | --- | --- |"]
+        for nom, r in res["sources_phi"].items():
+            li.append(f"| {nom} | {_f(r[0])} | {_f(r[1])} | {_f(r[2])} |")
     if "decalage_px" in res:
         li += ["", "Décalage calibration → passation (pixels équivalents, négatif = vers le haut) : " +
                ", ".join(f"{k} {_f(v)}" for k, v in res["decalage_px"].items())]

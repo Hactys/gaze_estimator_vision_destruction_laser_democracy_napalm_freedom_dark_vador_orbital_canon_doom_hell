@@ -341,14 +341,38 @@ class GeoGazeModel:
         return (np.asarray(obs["ap"], dtype=float) - ap_ref) / AP_ECHELLE
 
     @staticmethod
-    def predict_with(p, obs, ap_ref=0.0):
+    def corriger(p, obs, ap_ref=0.0):
+        """Angles œil/tête corrigés (θ', φ') : mesure + correction apprise (_basis)."""
         f = _basis(obs["ang"], obs["bv"], GeoGazeModel.ap_centre(obs, ap_ref))
-        th = obs["ang"][:, 0] + f @ p[P_TH:P_TH + N_BASIS]
-        ph = obs["ang"][:, 1] + f @ p[P_PH:P_PH + N_BASIS]
+        return obs["ang"][:, 0] + f @ p[P_TH:P_TH + N_BASIS], obs["ang"][:, 1] + f @ p[P_PH:P_PH + N_BASIS]
+
+    @staticmethod
+    def predict_with(p, obs, ap_ref=0.0):
+        return GeoGazeModel.projeter(p, obs, *GeoGazeModel.corriger(p, obs, ap_ref))
+
+    @staticmethod
+    def _ecran(p, obs):
+        o = obs["O"] * np.array([1.0, 1.0, math.exp(p[P_KF])])
+        return o, rot_x(p[P_TILT]) @ rot_y(p[P_TILT + 1])
+
+    @staticmethod
+    def viser(p, obs, cibles):
+        """Inverse de `projeter` : angles (θ', φ') du repère tête qui envoient le regard sur les cibles
+        (fraction de fenêtre). Sert à apprendre une autre source de φ' que la mesure géométrique."""
+        o, rs = GeoGazeModel._ecran(p, obs)
+        s = p[P_SCREEN:P_SCREEN + 6]
+        ab = np.linalg.solve(np.array([s[0:2], s[3:5]]), (np.asarray(cibles, dtype=float) - [s[2], s[5]]).T).T
+        g = ab[:, :1] * rs[:, 0] + ab[:, 1:] * rs[:, 1] - o
+        g /= np.linalg.norm(g, axis=1, keepdims=True)
+        gh = np.einsum("nji,nj->ni", obs["R"], g)            # R^T g : repère tête
+        return np.arctan2(gh[:, 0], -gh[:, 2]), np.arctan2(gh[:, 1], np.hypot(gh[:, 0], gh[:, 2]))
+
+    @staticmethod
+    def projeter(p, obs, th, ph):
+        """Point visé (fraction de fenêtre) pour des angles œil/tête corrigés (θ', φ')."""
         gh = np.stack([np.cos(ph) * np.sin(th), np.sin(ph), -np.cos(ph) * np.cos(th)], axis=1)
         g = np.einsum("nij,nj->ni", obs["R"], gh)
-        o = obs["O"] * np.array([1.0, 1.0, math.exp(p[P_KF])])
-        rs = rot_x(p[P_TILT]) @ rot_y(p[P_TILT + 1])
+        o, rs = GeoGazeModel._ecran(p, obs)
         n = rs[:, 2]
         den = g @ n
         den = np.where(den > -1e-2, -1e-2, den)  # regard qui s'éloigne de l'écran : on borne

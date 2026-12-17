@@ -148,3 +148,20 @@ def test_main_ecrit_le_json(tmp_path, calibre, capsys):
     vertical.main([str(tmp_path), "--json", str(tmp_path / "r.json")])
     assert "Combinaisons" in capsys.readouterr().out
     assert (tmp_path / "r.json").exists()
+
+
+def test_logo_source_phi_vaut_la_v2_et_le_bruit_non(tmp_path, calibre):
+    passation_synthetique(tmp_path, calibre, np.random.default_rng(7))
+    cal = vertical.charger_calibration(tmp_path)
+    ref = vertical.logo_v2(cal, H)[0]
+    phi = vertical.logo_source(cal, vertical.colonnes_calibration(cal, ["phi"]), H)[0]
+    bruit = vertical.logo_source(cal, np.random.default_rng(0).normal(size=len(cal["cible"])), H)[0]
+    assert ref < 20 and phi < 20                 # tête synthétique sans bruit : φ suffit
+    assert bruit > 100
+
+
+def test_analyser_sources_phi(tmp_path, calibre):
+    passation_synthetique(tmp_path, calibre, np.random.default_rng(8))
+    res = vertical.analyser(tmp_path)
+    assert set(vertical.SOURCES_PHI) <= set(res["sources_phi"])
+    assert "Sources de φ'" in vertical.texte(res)

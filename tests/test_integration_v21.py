@@ -31,7 +31,25 @@ def test_coupure_verticale_appliquee_aux_deux_trackers(faux_tracker, avance, v2)
     av = SimpleNamespace(**{**vars(avance), "filtre_stabilite_vertical": 0.2, "filtre_stabilite": 0.6})
     t = main.creer_tracker(av, v2)
     main.appliquer_au_tracker(t, av, t.calibration_file)
+    t.step()    # la commande s'exécute dans le thread du tracker
     assert [f.min_cutoff for f in t.filters] == [0.6, 0.2]
+
+
+@pytest.mark.parametrize("v2", [False, True])
+def test_changement_de_filtre_passe_par_le_thread_du_tracker(faux_tracker, avance, v2):
+    from eyetracker.filtre_regard import FiltreKalman, FiltreSaccade
+    t = main.creer_tracker(avance, v2)
+    ancien = t.sortie.filtre
+    av = SimpleNamespace(**{**vars(avance), "filtre_regard": "saccade", "filtre_stabilite": 0.3,
+                            "filtre_stabilite_vertical": 0.1, "filtre_reactivite": 5.0})
+    main.appliquer_au_tracker(t, av, t.calibration_file)
+    assert t.sortie.filtre is ancien                      # rien n'est modifié depuis la boucle principale
+    t.step()
+    assert isinstance(t.sortie.filtre, FiltreSaccade) and t.filters is t.sortie.filters
+    assert [(f.min_cutoff, f.beta) for f in t.filters] == [(0.3, 5.0), (0.1, 5.0)]   # sur le nouveau filtre
+    main.appliquer_au_tracker(t, SimpleNamespace(**{**vars(av), "filtre_regard": "kalman"}), t.calibration_file)
+    t.step()
+    assert isinstance(t.sortie.filtre, FiltreKalman) and t.filters == ()
 
 
 @pytest.mark.parametrize("v2", [False, True])
@@ -39,6 +57,7 @@ def test_banc_applique_les_reglages_du_filtre(faux_tracker, avance, v2):
     cfg = SimpleNamespace(avance=SimpleNamespace(**{**vars(avance), "filtre_stabilite_vertical": 0.3}))
     args = SimpleNamespace(simulation=False, souris=False, v2=v2)
     t, nom = banc_app._creer_tracker(args, cfg)
+    t.step()
     assert nom == ("v2" if v2 else "v1")
     assert t.filters[1].min_cutoff == 0.3
 

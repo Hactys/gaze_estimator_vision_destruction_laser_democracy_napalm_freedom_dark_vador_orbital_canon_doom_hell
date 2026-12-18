@@ -407,16 +407,23 @@ def appliquer_au_tracker(tracker, av, fichier=None):
         tracker.calibration_file = fichier
     if hasattr(tracker, "blink_threshold"):
         tracker.blink_threshold = av.seuil_clignement
-    sortie = getattr(tracker, "sortie", None)
-    if hasattr(sortie, "regler_filtre"):
-        sortie.regler_filtre(av.filtre_regard, av.filtre_stabilite, av.filtre_reactivite,
-                             av.filtre_stabilite_vertical or None)
-        tracker.filters = sortie.filters
-    for axe, f in enumerate(getattr(tracker, "filters", ())):
-        # axe y : sa propre coupure si filtre_stabilite_vertical > 0, sinon la même que x
-        vertical = axe == 1 and av.filtre_stabilite_vertical > 0
-        f.min_cutoff = av.filtre_stabilite_vertical if vertical else av.filtre_stabilite
-        f.beta = av.filtre_reactivite
+    def regler_filtres():
+        sortie = getattr(tracker, "sortie", None)
+        if hasattr(sortie, "regler_filtre"):
+            sortie.regler_filtre(av.filtre_regard, av.filtre_stabilite, av.filtre_reactivite,
+                                 av.filtre_stabilite_vertical or None)
+            tracker.filters = sortie.filters
+        for axe, f in enumerate(getattr(tracker, "filters", ())):
+            # axe y : sa propre coupure si filtre_stabilite_vertical > 0, sinon la même que x
+            vertical = axe == 1 and av.filtre_stabilite_vertical > 0
+            f.min_cutoff = av.filtre_stabilite_vertical if vertical else av.filtre_stabilite
+            f.beta = av.filtre_reactivite
+    # le filtre appartient au thread du tracker : la commande s'y exécute (au prochain step), et les
+    # coupures s'appliquent au filtre alors en place ; sans thread (souris, faux trackers), tout de suite
+    if hasattr(tracker, "_cmds"):
+        tracker._cmds.put(regler_filtres)
+    else:
+        regler_filtres()
     if hasattr(tracker, "recal_weight"):
         tracker.recal_weight, tracker.recal_decay = av.recalibration_poids, av.recalibration_oubli
         tracker.recal_window_s = av.recalibration_fenetre

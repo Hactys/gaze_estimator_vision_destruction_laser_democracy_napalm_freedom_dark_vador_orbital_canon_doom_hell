@@ -272,7 +272,7 @@ def passation_courte(monkeypatch, faux_tracker):
             e.duree = 0.2
         return [fix]
     monkeypatch.setattr(protocole, "construire", court)
-    monkeypatch.setattr(app, "_creer_tracker", lambda args, cfg: (faux_tracker("v1"), "souris"))
+    monkeypatch.setattr(app, "_creer_tracker", lambda args, cfg, h=None: (faux_tracker("v1"), "souris"))
 
     def lancer(tmp_path, *options):
         app.main([str(tmp_path / "absent.yaml"), "--fenetre", "--auto", "--sans-figures", "--sans-ouvrir",

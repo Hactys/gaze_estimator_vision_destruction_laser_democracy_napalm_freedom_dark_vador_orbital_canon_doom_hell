@@ -46,8 +46,11 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | [18](#18) | [ ] ouvert | à discuter | tracker | Après rejet des aberrants, les cibles ne comptent plus toutes autant |
 | [19](#19) | [ ] ouvert | à discuter | banc | La fréquence des clignements est sous-estimée |
 | [20](#20) | [ ] ouvert | basse | banc | « Perte de données : nan % » quand il n'y a aucune mesure |
+| [29](#29) | [ ] ouvert | moyenne | regard | La recalibration au clic efface le biais lent de la fusion |
+| [30](#30) | [ ] ouvert | basse | regard | Le plancher SYS_MIN des écarts-types de la fusion n'est pas garanti |
 
-Les issues 1 à 16 ont un test `xfail` ; les issues 17 à 20 sont des observations sans test.
+Les issues 1 à 16, 29 et 30 ont un test `xfail` ; les issues 17 à 20 sont des observations sans test.
+Les issues 21 à 27, communes à toutes les branches v2, sont documentées sur v2.b.
 
 ---
 
@@ -367,3 +370,53 @@ durée réelle. Pas de test.
 
 Sans aucune mesure, le critère est bien classé « non mesuré », mais sa valeur s'affiche « nan % ».
 Même correction que #9. Pas de test.
+
+---
+
+## <a id="29"></a>#29 — La recalibration au clic efface le biais lent de la fusion
+
+**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `résultat faux`
+**Où** : [regard/tracker.py:277](../src/eyetracker/regard/tracker.py#L277) (`GazeTrackerModele._ajuster_recal`),
+[regard/tracker.py:258](../src/eyetracker/regard/tracker.py#L258) (`GazeTrackerModele.predire`)
+
+La fusion suit le biais lent de la v2 (dérive verticale) par une moyenne de constante
+`TAU_BIAIS` = 20 s, et `_reset_filters` le garde (`reset(garder_biais=True)`). Mais à chaque clic,
+`_ajuster_recal` installe un nouvel objet `ModeleFusion` dans `self.model`. `predire` voit alors
+`self._filtre_de is not self.model` et recrée le filtre : le biais lent et la fixation en cours sont
+perdus. Avec la recalibration au clic, activée par défaut, la correction de dérive ne dure jamais plus
+que l'intervalle entre deux clics.
+
+**Reproduire** : laisser le filtre apprendre 20 s une dérive de 0,1 (v2 plus basse que le modèle),
+puis remplacer `self.model` par un nouveau `ModeleFusion`, comme le fait `_ajuster_recal`.
+
+**Attendu** : le biais vertical reste au-dessus de 0,05 après le clic. **Obtenu** : il repart de 0.
+
+**Piste** : garder le filtre quand seul le modèle change, en recopiant son état (biais, gonflement),
+ou ne le recréer que si les écarts-types des sources changent.
+
+Trouvé par la vérification des invariants (voir `docs/INVARIANTS.md` sur master).
+
+**Test** : `tests/test_bugs_invariants.py::test_recalibration_au_clic_garde_le_biais_lent`
+
+---
+
+## <a id="30"></a>#30 — Le plancher SYS_MIN des écarts-types de la fusion n'est pas garanti
+
+**État** : ouvert · **Priorité** : basse · **Étiquettes** : `résultat faux`
+**Où** : [regard/fusion.py:230](../src/eyetracker/regard/fusion.py#L230) (`ecarts_types`)
+
+`ecarts_types` applique `np.maximum(var, SYS_MIN ** 2)` pour garantir un plancher, mais
+`np.maximum` propage NaN. Sans résidu fini et sans a priori, l'écart-type systématique rendu est NaN.
+Un `FiltreFusion` construit avec lui ne rend plus jamais de regard (`update` renvoie `None`), et le
+tracker retombe sans message sur la v2 seule.
+
+**Reproduire** : `ecarts_types(np.full((3, 2), np.nan), [0.01, 0.01])`.
+
+**Attendu** : des écarts-types finis, au moins égaux à `SYS_MIN`. **Obtenu** : `[nan, nan]`.
+
+**Piste** : utiliser `np.fmax`, ou remplacer les NaN avant le plancher, et lever `ValueError` si
+aucune estimation n'est possible.
+
+Trouvé par la vérification des invariants (voir `docs/INVARIANTS.md` sur master).
+
+**Test** : `tests/test_bugs_invariants.py::test_ecarts_types_respectent_le_plancher`

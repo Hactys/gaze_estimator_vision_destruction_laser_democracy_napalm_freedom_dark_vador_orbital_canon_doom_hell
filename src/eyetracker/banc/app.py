@@ -521,7 +521,7 @@ def passation(args):
     session = protocole.nouvelle_session(
         phases, w, h, params_disp, cfg.reglages.duree_clic, cfg.avance.delai_perte_regard, nom,
         largeur_cm=largeur_cm, source_largeur=source if largeur_cm else None, distance_cm=args.distance_cm,
-        filtres=dict(min_cutoff=cfg.avance.filtre_stabilite, beta=cfg.avance.filtre_reactivite,
+        filtres=dict(filtre_regard=cfg.avance.filtre_regard, min_cutoff=cfg.avance.filtre_stabilite, beta=cfg.avance.filtre_reactivite,
                      min_cutoff_y=cfg.avance.filtre_stabilite_vertical),
         date=date.strftime("%Y-%m-%d %H:%M"), graine=graine, selection=params_selection(cfg), safe=params_safe(cfg),
         fixation=params_fixation(cfg), recalibration=params_recalibration(cfg), etapes=etapes)

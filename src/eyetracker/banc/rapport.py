@@ -356,7 +356,7 @@ def _html(r, u, session, figs):
         ["1° d'angle visuel", f"{u.px_depuis_deg(1):.0f} px" if u.angulaire else "—"],
         ["Mesures", f"{_f(sig.get('frequence'))} /s (intervalle p95 {_ms(sig.get('intervalle_p95'))}, "
                     f"{_pct(sig.get('images_sautees'), '{:.1f} %')} d'images sautées)"],
-        ["Filtre One Euro", f"min_cutoff {filt.get('min_cutoff')} Hz, beta {filt.get('beta')}"],
+        ["Filtre du regard", f"{filt.get('filtre_regard', 'oneeuro')} ; min_cutoff {filt.get('min_cutoff')} Hz, beta {filt.get('beta')}"],
         ["Durée de fixation (clic)", f"{session.get('duree_clic')} s"],
         ["Tolérance de sortie de case", _f(sel.get("grace"), "{:.2f} s") + (f" ({_esc(sel.get('grace_source'))})"
                                                                             if sel.get("grace_source") else "")],

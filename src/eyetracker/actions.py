@@ -383,6 +383,10 @@ def _verifier_http(args, menus):
     if not parts.hostname or " " in args[0]:
         return f"adresse « {args[0]} » invalide (ex : 192.168.1.20/on ou http://lampe.local/on)"
     try:
+        parts.port
+    except ValueError:
+        return f"port de l'adresse « {args[0]} » invalide (entre 0 et 65535)"
+    try:
         _corps(args[1:])
     except ValueError:
         return "le contenu JSON est invalide (vérifie les guillemets doubles et les accolades)"
@@ -530,6 +534,8 @@ def _can_id(texte):
 
 def _can_donnees(args):
     """['01', 'FF', '00'] ou ['01FF00'] ou ['01.FF.00'] -> b'\\x01\\xff\\x00' (8 octets max)."""
+    if len(args) > 1 and any(len(re.sub(r"[.:]", "", a)) % 2 for a in args):
+        raise ValueError("données CAN invalides : deux chiffres par octet, ex : 01 02 (et non 1 2)")
     t = "".join(args).replace(".", "").replace(":", "")
     if not re.fullmatch(r"(?:[0-9A-Fa-f]{2}){0,8}", t):
         raise ValueError("données CAN invalides : jusqu'à 8 octets en hexadécimal, ex : 01 FF 00")
@@ -678,6 +684,8 @@ def _lecteur():
 @action("parler", 'parler "texte à prononcer"   (synthèse vocale Piper)')
 def parler(ctx, texte):
     global _piper_simule
+    if not shlex.split(_voix["piper"]):
+        raise ErreurAction("Voix : commande piper vide")
     if _piper_simule is None and not shutil.which(shlex.split(_voix["piper"])[0]):
         print("[VOIX] piper non installé : synthèse vocale simulée.")
         _piper_simule = True

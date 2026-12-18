@@ -169,9 +169,6 @@ def test_entete_incomplet_autre_version(tmp_path):
         lire_calibration(chemin, "v1", 0, (640, 480))
 
 
-@pytest.mark.xfail(strict=True, reason="bug: un fichier à l'en-tête valide mais sans un tableau du modèle "
-                   "lève KeyError (pas ErreurCalibration) : main.charger_calibration ne l'attrape pas "
-                   "et l'application plante au lancement")
 def test_v1_fichier_sans_tableau_du_modele(faux_tracker, tmp_path):
     model, _ = modele_v1()
     p = model.parametres()
@@ -181,8 +178,6 @@ def test_v1_fichier_sans_tableau_du_modele(faux_tracker, tmp_path):
         faux_tracker("v1").load_calibration(tmp_path / "c.npz")
 
 
-@pytest.mark.xfail(strict=True, reason="bug: même cas pour la v2 (d['pts'] -> KeyError au lieu "
-                   "d'ErreurCalibration)")
 def test_v2_fichier_sans_tableau_du_modele(faux_tracker, tmp_path):
     ecrire_calibration(tmp_path / "c.npz", "v2", 0, (640, 480), eyes=np.zeros((2, 3)), f_ratio=0.9,
                        params=np.zeros(utils_v2.N_PARAMS))

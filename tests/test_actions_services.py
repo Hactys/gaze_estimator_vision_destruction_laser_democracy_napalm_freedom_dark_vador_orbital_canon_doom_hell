@@ -310,8 +310,6 @@ def test_parler_lecture_impossible(voix, ctx, erreur):
         actions.parler(ctx, "Bonjour")
 
 
-@pytest.mark.xfail(strict=True, reason="bug: voix.piper vide (accepté par config) -> shlex.split('')[0] lève "
-                                       "IndexError dans parler (actions.py:681) au lieu d'une erreur lisible")
 def test_parler_commande_piper_vide(voix, ctx):
     actions.configurer(voix={"piper": ""})
     try:

@@ -183,9 +183,6 @@ def test_valeur_fautive_remplacee_par_le_defaut_et_erreurs_comptees(chemin):
         config.valider({"reglages": {"duree_clic": 0, "duree_message": "x"}, "ecran": {"theme": "bleu"}}, chemin)
 
 
-@pytest.mark.xfail(strict=True, reason="bug suspecté: les réglages entiers (avance.camera, voir ENTIERS dans "
-                                       "editeur_modele.py) acceptent un décimal ; main.py passe avance.camera tel "
-                                       "quel à la caméra")
 def test_camera_doit_etre_un_entier(chemin):
     une_erreur({"avance": {"camera": 1.5}}, chemin)
 
@@ -401,9 +398,6 @@ def test_bouton_est_navigation_calcule():
     assert not config.Bouton("A", [("touches", ["A"])]).navigue
 
 
-@pytest.mark.xfail(strict=True, reason="bug: un nom de menu non textuel (clé YAML « 2: ») fait planter "
-                                       "difflib.get_close_matches dans _verifier_ouvrir (TypeError au lieu "
-                                       "d'ErreurConfig) ; les noms de menus ne sont pas convertis en texte")
 def test_nom_de_menu_numerique(chemin):
     brut = {"menus": {"principal": [{"texte": "A", "action": "ouvrir 2"}], 2: [{"texte": "B", "action": "retour"}]}}
     try:

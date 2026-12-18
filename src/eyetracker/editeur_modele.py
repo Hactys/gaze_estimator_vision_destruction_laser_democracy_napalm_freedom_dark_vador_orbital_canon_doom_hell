@@ -366,7 +366,10 @@ def yaml_valeur(v):
     if isinstance(v, bool):
         return "oui" if v else "non"
     if isinstance(v, (int, float)):
-        return repr(v)
+        r = repr(v)
+        if "e" in r and "." not in r.split("e")[0]:   # « 1e-05 » est relu comme du texte par PyYAML
+            r = r.replace("e", ".0e")
+        return r
     if isinstance(v, list):
         return "[" + ", ".join(yaml_valeur(x) for x in v) + "]"
     return yaml_texte(v)

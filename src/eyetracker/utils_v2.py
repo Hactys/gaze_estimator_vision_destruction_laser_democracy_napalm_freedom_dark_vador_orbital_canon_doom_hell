@@ -903,6 +903,8 @@ class GazeTracker:
         ErreurCalibration s'il est inutilisable) ; le modèle est installé par le thread du tracker
         (immédiatement si le thread n'est pas encore lancé)."""
         d = lire_calibration(path, "v2", self.cam_index, self.resolution)
+        if any(k not in d for k in ("pts", "eyes", "params", "f_ratio")):
+            raise ErreurCalibration("Calibration incomplète : ignorée")
         if (d["pts"].shape != (len(RIGID_IDX), 3) or d["eyes"].shape != (2, 3)
                 or d["params"].shape != (N_PARAMS,) or d["f_ratio"].shape != ()):
             raise ErreurCalibration("Calibration d'une autre version : ignorée")

@@ -464,9 +464,6 @@ def test_boutons_apercu(ed, tmp_path):
 
 
 # --- boucle : images simulées ----------------------------------------------------------------
-@pytest.mark.xfail(strict=True, reason="bug: editeur.py:687 lit self.modifie, qui n'est défini qu'après "
-                                       "le traitement des évènements de la première image (ligne 723) : "
-                                       "fermer la fenêtre (ou Ctrl+Q/O/N) dès le démarrage plante")
 def test_fermer_la_fenetre_des_la_premiere_image(fichier, monkeypatch):
     e = editeur.Editeur(str(fichier), echelle=1.0)        # sans e.modifie posé à la main
     jouer(monkeypatch, e, [((5, 5), [pygame.event.Event(pygame.QUIT)])])

@@ -391,9 +391,12 @@ class Rendu:
         self.toast = (surf, rect, time.monotonic(), self.cfg.reglages.duree_message if duree is None else duree)
 
     def dessiner(self, menu, page, npages, boutons, fil, statut, survol, progression, curseur, regard_ok,
-                 pop=None, couleur_anneau=None, camera=None, qualite=None):
+                 pop=None, couleur_anneau=None, camera=None, qualite=None, halo=None, proposition=None):
         """Dessine une image. survol = GAUCHE/DROITE/index de case/None ; curseur = (x, y) en pixels ;
-        qualite = alerte de qualité du suivi (texte court) ou None, dans l'en-tête."""
+        qualite = alerte de qualité du suivi (texte court) ou None, dans l'en-tête ;
+        halo = (rayon en pixels, alerte) : cercle d'incertitude autour du curseur, ou None ;
+        proposition = progression (0 à 1) de la fixation qui valide le recentrage, affiché dans la zone
+        morte, ou None quand il n'est pas proposé."""
         now = time.monotonic()
         ecran, d = self.ecran, self.d
         self.voile = False
@@ -454,9 +457,14 @@ class Rendu:
                 surf.set_alpha(int(255 * min(1.0, reste / 0.3, age / 0.12)))
                 rects.append(ecran.blit(surf, rect))
 
+        if proposition is not None:
+            rects.append(self._proposition(proposition))
+
         if curseur is not None:
             x, y = round(curseur[0]), round(curseur[1])
             R, ep = self.r_anneau, self.ep_anneau
+            if halo is not None:
+                rects.append(self._halo(x, y, *halo))
             if progression > 0:
                 rects.append(self._anneau(x, y, R, ep, progression, couleur_anneau or self.accent))
             if pop is not None:
@@ -477,6 +485,33 @@ class Rendu:
         else:
             pygame.display.update(self.sales + rects)
         self.sales, self.tout = rects, False
+
+    def _halo(self, x, y, rayon, alerte):
+        """Cercle fin de la taille de l'incertitude du regard, autour du curseur. Le rayon est arrondi
+        (pas de 4 px : il ne frémit pas) et borné à la moitié de l'écran."""
+        R = int(min(max(rayon, self.r_anneau), 0.5 * min(self.d.w, self.d.h))) // 4 * 4
+        couleur = (*(self.t["alerte"] if alerte else self.accent), 190 if alerte else 130)
+        for k in range(max(2, self.ep_anneau // 2)):
+            pygame.gfxdraw.aacircle(self.ecran, x, y, R - k, couleur)
+        return pygame.Rect(x - R - 2, y - R - 2, 2 * R + 5, 2 * R + 5)
+
+    def _proposition(self, progression):
+        """Invitation à recentrer, au milieu de la zone morte : un anneau à fixer, qui se remplit."""
+        d, ecran = self.d, self.ecran
+        cx, cy = round(d.cx), round(d.cy)
+        R, ep = self.r_anneau, self.ep_anneau
+        img = self.texte("Recentrer : fixe ce point", self.petit, self.t["texte"])
+        if d.a > 0 and img.get_width() > 1.8 * d.a:
+            img = self.texte("Recentrer", self.petit, self.t["texte"])
+        y_anneau = cy - img.get_height() // 2 - 4
+        pygame.gfxdraw.filled_circle(ecran, cx, y_anneau, R + ep, (*self.t["carte"], 230))
+        if progression > 0:
+            r = self._anneau(cx, y_anneau, R, ep, min(progression, 1.0), self.accent)
+        else:
+            pygame.draw.circle(ecran, self.t["piste"], (cx, y_anneau), R, ep)
+            r = pygame.Rect(cx - R - 2, y_anneau - R - 2, 2 * R + 5, 2 * R + 5)
+        r = r.union(ecran.blit(img, img.get_rect(midtop=(cx, y_anneau + R + ep + 4))))
+        return r.inflate(ep * 2, ep * 2)
 
     def _anneau(self, x, y, R, ep, p, couleur):
         ecran = self.ecran

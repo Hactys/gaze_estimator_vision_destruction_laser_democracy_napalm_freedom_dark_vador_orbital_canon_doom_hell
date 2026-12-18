@@ -20,6 +20,7 @@ import pygame
 from . import actions
 from . import config
 from .chemins import DOSSIER_CALIBRATION, DOSSIER_CONFIG
+from .confiance import Confiance, Qualite, ecart_au_dela
 from .fixation import Fixation
 from .interface import DROITE, GAUCHE, MORTE, Rendu
 
@@ -290,6 +291,106 @@ class VerrouYeux:
         return self.actif
 
 
+SEUIL_PRECISION = 0.5      # précision jugée insuffisante quand l'incertitude dépasse cette part de la demi-case
+DELAI_RECENTRAGE_RETOUR_S = 2.0   # confiance revenue : la proposition disparaît après ce délai
+PAUSE_RECENTRAGE_S = 20.0  # après un recentrage, pas de nouvelle proposition pendant ce délai
+MSG_DECALE, MSG_PRECISION = "Le regard s'est décalé", "Précision faible"
+
+
+class RetourConfiance:
+    """Retour de confiance du suivi : alimente `Confiance` avec ce que le tracker publie (valeurs
+    simples, lues sans verrou), choisit le message et le halo, et pilote la proposition de recentrage.
+    Vit dans la boucle principale : il ne modifie jamais l'état du tracker, sauf `recenter()` (une
+    commande mise en file) après une fixation volontaire du centre.
+
+    Le recentrage proposé se valide en fixant la zone morte (au centre de l'écran, là où il n'y a aucun
+    bouton) pendant `duree_fixation` : c'est justement ce que `recenter` demande de regarder."""
+
+    def __init__(self, delai_recentrage, duree_fixation):
+        self.confiance = Confiance(delai_baisse=delai_recentrage)
+        self.duree_fixation = duree_fixation
+        self.stable = Qualite()
+        self.propose, self._depuis_ok, self._debut_fixation, self._pause = False, None, None, 0.0
+        self._t_brut = None
+
+    def reset(self):
+        self.confiance.reset()
+        self.stable = Qualite()
+        self.propose, self._depuis_ok, self._debut_fixation = False, None, None
+
+    def maj(self, tracker, now, w, h, case, qualite):
+        """Image suivante. case = demi-côté de la plus petite case (px) : l'échelle de ce qui est
+        « assez précis ». qualite = alerte du tracker. Renvoie le texte à afficher dans l'en-tête."""
+        c = self.confiance
+        brut = getattr(tracker, "regard_brut", None)
+        if brut is not None and brut[0] != self._t_brut:
+            self._t_brut = brut[0]
+            c.ajouter_brut(brut[0], brut[1][0], brut[1][1])
+        pose = getattr(tracker, "head_pose", None)
+        diag = getattr(tracker, "diag", None)
+        c.maj(now, visage=diag is not None or qualite is None, lum=None if diag is None else diag.get("lum"),
+              angles=None if pose is None else pose[:2], angles_max=getattr(tracker, "angles_max", (1.0, 1.0)),
+              erreur_calibration=getattr(tracker, "erreur_calibration", None))
+        rayon = c.rayon_px(w, h)
+        faible = rayon is not None and rayon > SEUIL_PRECISION * case
+        if qualite:
+            mesure = qualite
+        elif c.decalage_message(now):
+            mesure = MSG_DECALE
+        else:
+            mesure = MSG_PRECISION if faible else None
+        return self.stable.update(mesure, now)
+
+    def halo(self, w, h, case):
+        """(rayon px, alerte) du halo, ou None (visage perdu, pas encore de mesure, ou souris)."""
+        r = self.confiance.rayon_px(w, h)
+        return None if r is None else (r, r > SEUIL_PRECISION * case)
+
+    def clic(self, now, gx, gy, case_rect, w, h):
+        """Enregistre l'écart du regard au centre de la case cliquée (au-delà de l'écart naturel : on ne
+        vise jamais le centre exact)."""
+        demi = min(case_rect.w, case_rect.h) / 2
+        ex, ey = ecart_au_dela(gx - case_rect.centerx, gy - case_rect.centery, SEUIL_PRECISION * demi)
+        self.confiance.ecart_clic(now, ex / w, ey / h)
+
+    def proposition(self, now, w, h, case, dans_zone, regard_ok, actif, tracker):
+        """Gère la proposition de recentrage. Renvoie la progression de la fixation (0 à 1) quand elle
+        est proposée, sinon None. `dans_zone` : le regard est dans la zone morte. Après `duree_fixation`
+        de regard dans la zone, recentre le tracker."""
+        c = self.confiance
+        if not actif or now < self._pause:
+            self.propose, self._debut_fixation = False, None
+            return None
+        if not self.propose:
+            if c.baisse_durable(now, SEUIL_PRECISION * case, w, h):
+                self.propose = True
+                print("[SUIVI] confiance basse : recentrage proposé au centre de l'écran")
+        else:
+            r = c.rayon_px(w, h)
+            if r is not None and r <= SEUIL_PRECISION * case:
+                self._depuis_ok = self._depuis_ok or now
+                if now - self._depuis_ok >= DELAI_RECENTRAGE_RETOUR_S:
+                    self.propose, self._depuis_ok = False, None
+            else:
+                self._depuis_ok = None
+        if not self.propose:
+            self._debut_fixation = None
+            return None
+        if not (dans_zone and regard_ok):
+            self._debut_fixation = None
+            return 0.0
+        if self._debut_fixation is None:
+            self._debut_fixation = now
+        p = (now - self._debut_fixation) / self.duree_fixation
+        if p >= 1:
+            tracker.recenter()
+            print("[SUIVI] recentrage validé par fixation du centre")
+            self.propose, self._debut_fixation, self._pause = False, None, now + PAUSE_RECENTRAGE_S
+            self.confiance.reset()
+            return 1.0   # une dernière image : la boucle principale confirme par un message
+        return p
+
+
 class TrackerSouris:
     """Remplace le GazeTracker par la souris (option --souris)."""
     calibrating, calibrated, alive, status, frame, frame_id, qualite = False, True, True, "", None, 0, None
@@ -297,6 +398,9 @@ class TrackerSouris:
     diag = None                    # pas de mesures de diagnostic (banc)
     controle_calibration = None    # pas de calibration, donc pas de contrôle de dérive
     regard_brut = None             # pas d'images : Visee prend le regard à chaque tour
+    head_pose = None               # pas de tête : pas de retour de confiance (RetourConfiance)
+    erreur_calibration = None
+    angles_max = (1.0, 1.0)
 
     def __init__(self):
         self.gaze = (0.5, 0.5)
@@ -458,6 +562,8 @@ def main():
     visee = Visee(creer_fixation(cfg.avance), *ecran.get_size())
     safe = ModeSafe()
     verrou = VerrouYeux()
+    retour = RetourConfiance(cfg.avance.confiance_delai_recentrage, cfg.reglages.duree_clic)
+    alerte = None   # texte d'alerte de l'en-tête : qualité du tracker ou cause de confiance basse
     executeur = actions.Executeur()
     surveillant = config.Surveillant(chemin)
     horloge = pygame.time.Clock()
@@ -558,6 +664,7 @@ def main():
 
             # --- calibration ---
             if tracker.calibrating:
+                retour.reset()
                 rendu.dessiner_calibration(tracker.calibration_state())
                 afficher_consigne(rendu, getattr(tracker, "calibration_hint", None))  # v2 uniquement
                 selecteur.reset()
@@ -647,6 +754,7 @@ def main():
                         case = rendu.d.cartes[cible]
                         poids = poids_recalibration((gx, gy), case)
                         if poids > 0:
+                            retour.clic(now, gx, gy, case, w, h)
                             a = cfg.avance.recalibration_part_centre
                             tracker.add_calibration_point(((a * case.centerx + (1 - a) * gx) / (w - 1),
                                                            (a * case.centery + (1 - a) * gy) / (h - 1)), now,
@@ -661,10 +769,29 @@ def main():
                 boutons = nav.boutons()
 
             statut = None if tracker.calibrated else "Non calibré · touche C"
-            if tracker.qualite != qualite:
-                qualite = tracker.qualite
+            # --- retour de confiance : halo, cause de la baisse, proposition de recentrage ---
+            halo, proposition = None, None
+            if cfg.avance.confiance_halo and not souris and tracker.calibrated:
+                demi = min(rendu.d.cw, rendu.d.ch) / 2
+                retour.duree_fixation = cfg.reglages.duree_clic
+                retour.confiance.delai_baisse = cfg.avance.confiance_delai_recentrage
+                alerte = retour.maj(tracker, now, w, h, demi, tracker.qualite)
+                halo = retour.halo(w, h, demi)
+                if halo is not None:
+                    marge = min(halo[0], 0.5 * min(rendu.d.a, rendu.d.b))
+                    proposition = retour.proposition(
+                        now, w, h, demi, rendu.d.a > 0 and rendu.d.dans_zone_morte(vx, vy, marge),
+                        regard_ok and not hors_ecran, cfg.avance.confiance_recentrage, tracker)
+                if proposition is not None and proposition >= 1:
+                    rendu.message("Regard recentré")
+            else:
+                alerte = tracker.qualite
+                retour.reset()
+            if alerte != qualite:
+                qualite = alerte
                 print(f"[SUIVI] {qualite}" if qualite else "[SUIVI] qualité correcte")
             rendu.dessiner(nav.menu, nav.page, nav.npages, boutons, nav.fil(), statut, qualite=qualite,
+                           halo=halo if regard_ok else None, proposition=proposition,
                            survol=cible if duree is not None else None,
                            progression=selecteur.progression(now, duree),
                            curseur=curseur, regard_ok=regard_ok, pop=pop, couleur_anneau=couleur,

@@ -458,3 +458,42 @@ def test_mode_safe_yeux_desactivable(fichier, lancer):
     t.paupieres = (0.9, 0.9)                               # yeux « fermés » en permanence
     espion = lancer([str(fichier)], [(CASE_0, [], None)] * 120, tracker=t)
     assert espion.executeurs[0].lancees                    # la fixation déclenche quand même
+
+
+# --- retour de confiance (boucle principale, tracker factice) ---------------------------------------
+class TrackerBruite(TrackerFactice):
+    """Regard brut très dispersé : l'incertitude estimée dépasse la moitié de la demi-case."""
+
+    @property
+    def regard_brut(self):
+        import numpy as np
+        rng = np.random.default_rng(int(self.scenario.t * 1000))
+        x, y = self.gaze
+        return self.scenario.t, (x + rng.normal(0, 0.08), y + rng.normal(0, 0.08))
+
+
+def test_confiance_basse_propose_le_recentrage_et_la_fixation_du_centre_le_valide(fichier, lancer, capsys):
+    cfg = fichier.read_text(encoding="utf-8") + "avance:\n  confiance_delai_recentrage: 2\n"
+    fichier.write_text(cfg, encoding="utf-8")
+    t = TrackerBruite()
+    centre = (400, 300)
+    espion = lancer([str(fichier)], [(centre, [], None)] * 140, tracker=t)
+    assert t.appels == ["recentrer"]                   # une fois : puis pause avant une nouvelle proposition
+    assert "Regard recentré" in espion.messages
+    assert "recentrage proposé" in capsys.readouterr().out
+
+
+def test_sans_fixation_du_centre_pas_de_recentrage(fichier, lancer):
+    cfg = fichier.read_text(encoding="utf-8") + "avance:\n  confiance_delai_recentrage: 2\n"
+    fichier.write_text(cfg, encoding="utf-8")
+    t = TrackerBruite()
+    lancer([str(fichier)], [(CASE_0, [], None)] * 140, tracker=t)
+    assert t.appels == []
+
+
+def test_retour_de_confiance_desactive_par_le_reglage(fichier, lancer, capsys):
+    cfg = fichier.read_text(encoding="utf-8") + "avance:\n  confiance_halo: non\n  confiance_delai_recentrage: 2\n"
+    fichier.write_text(cfg, encoding="utf-8")
+    t = TrackerBruite()
+    lancer([str(fichier)], [((400, 300), [], None)] * 140, tracker=t)
+    assert t.appels == [] and "recentrage proposé" not in capsys.readouterr().out

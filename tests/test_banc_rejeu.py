@@ -1,163 +1,400 @@
-"""Rejeu d'une passation v2 avec un autre modèle (banc/rejeu_modele.py), sur une passation synthétique :
-tête 3D de test_v2_geometrie, calibration complète, puis une phase de fixations « enregistrée » avec le
-modèle de la calibration. Le rejeu doit retrouver le regard enregistré quand le modèle réajusté est le
-même, quelle que soit la reconstruction (landmarks, pose, approchée)."""
+"""Banc de mesure, rejeu sur la vidéo : horloge injectée, chronologie de la passation (images, cibles de
+calibration, commandes), cibles imposées et recalage de la calibration, et fidélité du rejeu.
+
+Fidélité : une passation complète (app.main, tracker v1, calibration réelle) est enregistrée avec une
+caméra et un détecteur factices. Chaque image encode dans des bandes de gris les features que
+« voit » le détecteur ; le regard vise la cible de calibration affichée. Le rejeu du même tracker
+doit redonner le même regard : à l'identique en vidéo sans perte, à quelques px en MJPG."""
 import json
 import math
-import random
+import time
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from eyetracker.banc import chronologie, rejeu, video
+
 pytest.importorskip("mediapipe")
+from eyetracker import utils, utils_v2  # noqa: E402
 
-from eyetracker import utils_v2 as v2  # noqa: E402
-from eyetracker.banc import analyse, protocole, rejeu_modele  # noqa: E402
-from eyetracker.banc import simulation as sim  # noqa: E402
-from eyetracker.utils import ecrire_calibration  # noqa: E402
-
-import test_v2_geometrie as g  # noqa: E402
-
-W, H = 1800, 1080          # fenêtre de 30 x 18 cm (test_v2_geometrie.ecran), pixels carrés
-LARGEUR_CM = 30.0
-DISP = {"grille": [2, 2], "largeur_bandes": 12, "zone_morte": {"largeur": 30, "hauteur": 40, "aplatissement_haut": 0}}
-FPS = 15.0
+H_IMAGE, W_IMAGE, BANDE = 60, 64, 10     # 6 bandes horizontales (insensibles au miroir)
 
 
-def passation_synthetique(dossier, landmarks=True, colonnes_pose=True):
-    """Écrit une passation v2 complète (calibration, échantillons, mesures, session) dans `dossier`."""
-    tete, cam = g.forme_tete(np.random.default_rng(0)), v2.Camera(g.W, g.H)
-    etat = random.getstate()
-    random.seed(3)
-    try:
-        cal = g.remplir(v2.Calibration3D(), tete, np.random.default_rng(4), cam)
-    finally:
-        random.setstate(etat)
-    head, modele, *_ = cal.fit(cam)
-    ecrire_calibration(dossier / "calibration.npz", "v2", 0, (g.W, g.H), pts=head.pts, eyes=head.eyes,
-                       f_ratio=cam.f / cam.w, params=modele.p, ap_ref=modele.ap_ref, bv_index=np.array(v2.BV_INDEX))
-    np.savez_compressed(dossier / "echantillons_calibration.npz", **cal.echantillons)
-
-    phases = [p for p in protocole.construire(W, H, DISP, 2.0, graine=1) if p.nom == "fixation"]
-    rng = np.random.default_rng(5)
-    lignes, lmks, t, prec = [], [], 10.0, None
-    for e in phases[0].essais:
-        e.debut = t
-        while t < e.debut + e.duree:
-            # la tête s'affaisse lentement (jusqu'à 1 cm) et tourne un peu
-            dec = (0.0, min(1.0, (t - 10.0) / 30.0), 0.0)
-            lmk = g.regarder(tete, e.cible, cam, *rng.normal(0, 1.0, 2), dec)
-            obs = head.observe(lmk)
-            yaw, pitch, roll = v2.euler_deg(obs["R"])
-            diag = {"ap": 0.3, "fl": 0.0, "bv": 0.0, "lum": 100.0, "theta": float(obs["ang"][0]),
-                    "phi": float(obs["ang"][1]), "ox": float(obs["O"][0]), "oy": float(obs["O"][1]), "roll": roll}
-            if not colonnes_pose:
-                diag.update(ox=None, oy=None, roll=None)
-            brut = modele.predict(v2.stack_obs([obs], [0.0], [0.3]))[0]
-            # le regard brut d'une ligne est celui de l'image précédente (tampon d'une image)
-            regard = prec[1] if prec is not None else None
-            lignes.append(sim.ligne(t, "fixation", e.index, regard is not None, regard, regard,
-                                    (yaw, pitch, roll, float(obs["O"][2])),
-                                    t_capture=prec[0] if prec is not None else None, t_sortie=t, diag=diag))
-            lmks.append((t, lmk[v2.LANDMARKS_UTILES]))
-            prec = (t, brut)
-            t += 1 / FPS
-        e.fin = t
-    session = protocole.nouvelle_session(phases, W, H, DISP, 2.0, 0.5, "v2", largeur_cm=LARGEUR_CM, graine=1)
-    session["phases"] = [dict(nom=ph.nom, titre=ph.titre, consigne=ph.consigne,
-                              essais=[e.vers_dict() for e in ph.essais]) for ph in phases]
-    analyse.enregistrer(dossier, session, lignes)
-    if landmarks:
-        ts, lm = zip(*lmks)
-        np.savez_compressed(dossier / "landmarks_usage.npz", indices=np.array(v2.LANDMARKS_UTILES),
-                            t=np.array(ts), landmarks=np.array(lm, dtype=np.float32),
-                            bv=np.zeros(len(ts)), ap=np.full(len(ts), 0.3))
-    return dossier
+# --- horloge ----------------------------------------------------------------------------------------
+def test_horloge_injectee_puis_restauree():
+    h = rejeu.Horloge(123.5)
+    with rejeu.horloge_injectee(h):
+        assert utils.time.monotonic() == 123.5 and utils_v2.time.monotonic() == 123.5
+        h.t = 124.0
+        assert utils.time.monotonic() == 124.0
+        assert utils.time.perf_counter() != 124.0          # le reste du module time est le vrai
+    assert utils.time is time and utils_v2.time is time
+    assert rejeu.time is time                              # le rejeu lui-même garde la vraie horloge
 
 
-@pytest.fixture(scope="module")
-def dossiers(tmp_path_factory):
-    racine = tmp_path_factory.mktemp("rejeu")
-    out = {}
-    for nom, kw in (("landmarks", {}), ("pose", dict(landmarks=False)),
-                    ("approchée", dict(landmarks=False, colonnes_pose=False))):
-        d = racine / nom
-        d.mkdir()
-        out[nom] = passation_synthetique(d, **kw)
-    return out
+def test_horloge_restauree_apres_une_erreur():
+    with pytest.raises(RuntimeError):
+        with rejeu.horloge_injectee(rejeu.Horloge(1.0)):
+            raise RuntimeError
+    assert utils.time is time
 
 
-# --- outils -------------------------------------------------------------------------------------------
-def test_params_actuels_convertit_l_ancienne_disposition():
-    ancien = np.arange(23, dtype=float)
-    q = rejeu_modele.params_actuels(ancien)
-    assert len(q) == v2.N_PARAMS
-    np.testing.assert_array_equal(q[:13], ancien[:13])
-    assert q[13] == 0.0 and q[21] == 0.0                       # coefficients d'ouverture nuls
-    np.testing.assert_array_equal(q[14:21], ancien[13:20])
-    np.testing.assert_array_equal(q[22:], ancien[20:])
-    np.testing.assert_array_equal(rejeu_modele.params_actuels(np.ones(v2.N_PARAMS)), np.ones(v2.N_PARAMS))
-    with pytest.raises(rejeu_modele.ErreurRejeu, match="disposition inconnue"):
-        rejeu_modele.params_actuels(np.zeros(10))
+# --- cibles et recalage de la calibration -------------------------------------------------------------
+def test_imposer_cibles_v1_et_v2():
+    cal = utils.Calibration()
+    assert rejeu.imposer_cibles(cal, {0: (0.1, 0.2), 3: (0.9, 0.8), 99: (0.5, 0.5)})
+    assert cal.targets[0] == (0.1, 0.2) and cal.targets[3] == (0.9, 0.8) and len(cal.targets) == 16
+    cal3 = utils_v2.Calibration3D()
+    kind = cal3.steps[-1][1]
+    assert rejeu.imposer_cibles(cal3, {0: (0.1, 0.2), len(cal3.steps) - 1: (0.3, 0.4)})
+    assert cal3.steps[0] == ((0.1, 0.2), "fix") and cal3.steps[-1] == ((0.3, 0.4), kind)
+    assert not rejeu.imposer_cibles(SimpleNamespace(autre=[]), {0: (0.1, 0.2)})   # protocole inconnu
+    assert not rejeu.imposer_cibles(None, {0: (0.1, 0.2)})
 
 
-@pytest.mark.parametrize("yaw, pitch, roll", [(0, 0, 0), (12, -20, 3), (-30, 15, -8), (5, -25, 0.5)])
-def test_rotation_par_angles_d_euler(yaw, pitch, roll):
-    r = rejeu_modele._r_euler(yaw, pitch, roll)
-    np.testing.assert_allclose(v2.euler_deg(r), (yaw, pitch, roll), atol=1e-9)
-    np.testing.assert_allclose(r.T @ r, np.eye(3), atol=1e-12)
+def test_recaler_et_terminer_calibration():
+    cal = utils.Calibration()
+    cal.update(10.0, None)
+    assert not rejeu.recaler_calibration(cal, dict(cal_idx=0, cal_t0=10.0, cal_retries=0))
+    assert rejeu.recaler_calibration(cal, dict(cal_idx=2, cal_t0=12.5, cal_retries=1))
+    assert (cal.idx, cal.t0, cal.retries) == (2, 12.5, 1) and isinstance(cal.idx, int)
+    assert rejeu.terminer_calibration(cal) and cal.done
 
 
-def test_passation_sans_calibration_refusee(tmp_path, dossiers):
-    with pytest.raises(rejeu_modele.ErreurRejeu, match="pas une passation"):
-        rejeu_modele.rejouer(tmp_path)
-    for f in ("session.json", "mesures.csv"):
-        (tmp_path / f).write_bytes((dossiers["pose"] / f).read_bytes())
-    with pytest.raises(rejeu_modele.ErreurRejeu, match="sans calibration"):
-        rejeu_modele.rejouer(tmp_path)
+def test_cibles_par_calibration():
+    li = lambda pas, n, idx, x: dict(pas=pas, calibration=n, cal_idx=idx, cal_x=x, cal_y=x)  # noqa: E731
+    chrono = [li(0, 0, None, None), li(1, 1, 0, 0.1), li(2, 1, 0, 0.1), li(3, 1, 1, 0.7), li(4, 2, 0, 0.3)]
+    assert rejeu.cibles_par_calibration(chrono) == {1: {0: (0.1, 0.1), 1: (0.7, 0.7)}, 2: {0: (0.3, 0.3)}}
 
 
-# --- rejeu ----------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("mode", ["landmarks", "pose", "approchée"])
-def test_le_modele_reajuste_retrouve_le_regard_enregistre(dossiers, mode):
-    res = rejeu_modele.rejouer(dossiers[mode], ancrages=(0.0,), ouverture=(False,))
-    assert res["mode"] == mode and res["n_images"] > 100
-    enr, refait = res["variantes"]
-    assert refait["nom"] == "échelle libre, sans terme d'ouverture"
-    # même échantillons, même ajustement : le rejeu redonne la passation enregistrée
-    assert refait["exactitude"] == pytest.approx(enr["exactitude"], abs=1.0)
-    assert refait["pente_y"] == pytest.approx(enr["pente_y"], abs=2.0)
-    assert refait["calibration_lopo"][1] < 60     # calibration synthétique précise (px)
+# --- journal --------------------------------------------------------------------------------------
+class TrackerJouet:
+    """Juste ce que le journal lit : step, now, cal, calibration_state et quelques commandes."""
+
+    def __init__(self):
+        self.now, self.cal, self.recus, self.start_time = 0.0, None, [], 5.0
+
+    def step(self):
+        self.now += 0.5
+        return True
+
+    def calibration_state(self):
+        return (0.25, 0.75), 0.0, False, 1, 4, ("", "")
+
+    def recenter(self):
+        self.recus.append("recenter")
+
+    def add_calibration_point(self, cible, t=None, poids=1.0):
+        self.recus.append(("point", cible, t, poids))
 
 
-def test_ancrage_rapproche_l_echelle_de_la_taille_physique(dossiers):
-    res = rejeu_modele.rejouer(dossiers["pose"], ancrages=(0.0, 0.05), ouverture=(False,))
-    libre, ancre = res["variantes"][1:]
-    assert ancre["nom"].startswith("ancrage d'échelle σ = 0.05")
-    ecart = [abs(e - 1) for e in ancre["echelle_sur_physique"]]
-    assert max(ecart) < 0.15
-    # monde synthétique bien posé : l'ancrage ne dégrade pas l'exactitude
-    assert ancre["exactitude"] < libre["exactitude"] + 30
-    texte = rejeu_modele.texte(res)
-    assert "reconstruction « pose »" in texte and "ancrage d'échelle σ = 0.05" in texte
+def test_journal_chronologie_et_commandes(tmp_path):
+    tr = TrackerJouet()
+    j = chronologie.Journal(tr, tmp_path)
+    tr.step()
+    tr.recenter()                                 # avant le step 1
+    tr.cal = SimpleNamespace(idx=2, t0=1.25, retries=1)
+    tr.step()
+    tr.add_calibration_point(np.array([0.2, 0.3]), poids=0.5)
+    tr.cal = None
+    tr.step()
+    meta = j.fermer()
+    assert tr.recus == ["recenter", ("point", pytest.approx([0.2, 0.3]), None, 0.5)]   # vraies méthodes appelées
+    assert meta["pas"] == 3 and meta["calibrations"] == 1 and meta["start_time"] == 5.0
+    assert set(meta["version_code"]) == {"commit", "branche", "modifie"}
+    lignes = chronologie.lire_chronologie(tmp_path)
+    assert [li["t"] for li in lignes] == [0.5, 1.0, 1.5] and [li["lecture"] for li in lignes] == [0, 1, 2]
+    assert [li["calibration"] for li in lignes] == [0, 1, 0]
+    assert (lignes[1]["cal_x"], lignes[1]["cal_y"], lignes[1]["cal_idx"], lignes[1]["cal_t0"],
+            lignes[1]["cal_retries"]) == (0.25, 0.75, 2, 1.25, 1)
+    cmds = chronologie.lire_commandes(tmp_path)
+    assert [(c["pas"], c["nom"]) for c in cmds] == [(1, "recenter"), (2, "add_calibration_point")]
+    assert cmds[1]["args"] == [[0.2, 0.3]] and cmds[1]["kw"] == {"poids": 0.5}
+    json.dumps(cmds)
 
 
-def test_ligne_de_commande(dossiers, capsys):
+def test_journal_commande_pendant_un_step_vaut_pour_le_suivant(tmp_path):
+    tr = TrackerJouet()
+    j = chronologie.Journal(tr, tmp_path)
+    vrai_step = j._step
+
+    def step_avec_commande():
+        tr.recenter()                             # ex. thread de l'interface, pendant le step 0
+        return vrai_step()
+    j._step = step_avec_commande
+    tr.step()
+    j.fermer()
+    assert chronologie.lire_commandes(tmp_path)[0]["pas"] == 1
+
+
+def test_rejeu_refuse_une_passation_sans_chronologie(tmp_path):
+    (tmp_path / "session.json").write_text("{}")
+    with pytest.raises(rejeu.ErreurRejeu, match="chronologie.csv"):
+        rejeu.rejouer(tmp_path)
+
+
+def test_nom_de_sortie():
+    assert rejeu._nom_sortie("v2", None, dict(branche="v2.e/derive")) == "rejeu_v2_v2.e-derive"
+    assert rejeu._nom_sortie("v1", "essai 1", {}) == "rejeu_essai-1"
+    assert rejeu._nom_sortie("v1", None, dict(branche=None)) == "rejeu_v1"
+
+
+# --- fidélité : passation enregistrée puis rejouée ---------------------------------------------------
+def encoder(valeurs, visage=True):
+    """Image dont chaque bande horizontale porte une valeur de [0, 1] (bande 0 : visage présent)."""
+    im = np.zeros((H_IMAGE, W_IMAGE, 3), np.uint8)
+    im[:BANDE] = 200 if visage else 20
+    for k, v in enumerate(valeurs, 1):
+        im[k * BANDE:(k + 1) * BANDE] = int(round(30 + 195 * min(max(v, 0.0), 1.0)))
+    return im
+
+
+def decoder(image):
+    """Inverse d'encoder sur l'image vue par le détecteur (moyenne de chaque bande, marges exclues)."""
+    m = [float(image[k * BANDE + 2:(k + 1) * BANDE - 2, 4:-4].mean()) for k in range(H_IMAGE // BANDE)]
+    return m[0] > 110, [(v - 30) / 195 for v in m[1:]]
+
+
+class CameraSynthetique:
+    """Le « sujet » regarde la cible de calibration affichée, puis un point qui se promène. Il cligne
+    de temps en temps, et le visage est perdu pendant le 1er essai de la 3e cible (le point est refait).
+    Pendant les mesures, il demande un recentrage puis un point de recalibration (comme l'interface)."""
+    tracker = None
+
+    def __init__(self, index):
+        self.n, self.rng = 0, np.random.default_rng(4)
+
+    def isOpened(self):
+        return True
+
+    def set(self, *a):
+        return True
+
+    def get(self, prop):
+        import cv2
+        return {cv2.CAP_PROP_FRAME_WIDTH: W_IMAGE, cv2.CAP_PROP_FRAME_HEIGHT: H_IMAGE, cv2.CAP_PROP_FPS: 60}.get(prop, 0)
+
+    def getBackendName(self):
+        return "SYNTHETIQUE"
+
+    def read(self):
+        time.sleep(1 / 60)                      # cadence d'une webcam : l'encodeur suit
+        self.n += 1
+        tr, n = self.tracker, self.n
+        cal = getattr(tr, "cal", None) if tr is not None else None
+        bruit = self.rng.normal(0, 0.01, 2)
+        if cal is not None:
+            cx, cy = tr.calibration_state()[0]
+            visage = not (cal.idx == 2 and cal.retries == 0)
+        else:
+            cx, cy = 0.5 + 0.35 * math.sin(n / 23), 0.5 + 0.3 * math.cos(n / 31)
+            visage = True
+            if tr is not None and tr.calibrated:
+                if n == self.n_recentrage:
+                    tr.recenter()
+                elif n == self.n_point:
+                    tr.add_calibration_point((cx, cy))
+        clignement = 0.9 if n % 47 in (0, 1, 2) else 0.05
+        if cal is not None and cal.idx == 4 and cal.retries == 0:
+            clignement = 0.45                   # paupières mi-closes sur la 5e cible : sous le seuil de 0,6
+        yaw, pitch = 0.5 + 0.3 * math.sin(n / 5), 0.5 + 0.3 * math.cos(n / 7)
+        return True, encoder([0.5 + (cx - 0.5) * 0.6 + bruit[0], 0.5 + (cy - 0.5) * 0.6 + bruit[1],
+                              yaw, pitch, clignement], visage)
+
+    def release(self):
+        pass
+
+
+@pytest.fixture
+def monde_synthetique(monkeypatch, faux_tracker):
+    """Caméra et détecteur synthétiques (features lues dans l'image), calibration v1 raccourcie."""
+    import cv2
+    points = [SimpleNamespace(x=0.4 + 0.2 * (i % 2), y=0.4 + 0.2 * (i // 2 % 2), z=0.0) for i in range(478)]
+
+    class Detecteur:
+        def detect_for_video(self, mp_image, ts):
+            visage, v = decoder(mp_image.numpy_view())
+            if not visage:
+                return SimpleNamespace(face_landmarks=[], face_blendshapes=[], facial_transformation_matrixes=[])
+            fx, fy, yaw, pitch, blink = (v[0] - 0.5) / 2, (v[1] - 0.5) / 2, (v[2] - 0.5) * 20, (v[3] - 0.5) * 20, v[4]
+            feats = np.array([fx, fy, fy, 0.0, 0.3, yaw, pitch, 0.5, 0.5, 0.12])
+            return SimpleNamespace(face_landmarks=[points], face_blendshapes=[], facial_transformation_matrixes=[],
+                                   synthese=(feats, blink))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", CameraSynthetique)
+    monkeypatch.setattr(utils.FaceLandmarker, "create_from_options", lambda options: Detecteur())
+    for module in (utils, utils_v2):
+        monkeypatch.setattr(module, "extract_features", lambda result, w, h: result.synthese)
+    for nom, v in dict(CAL_COLS=3, CAL_ROWS=3, CAL_LEAD_S=0.1, CAL_SETTLE_S=0.1, CAL_COLLECT_S=0.3,
+                       CAL_MIN_SAMPLES=8, CAL_MIN_POINTS=6).items():
+        monkeypatch.setattr(utils, nom, v)
+    return CameraSynthetique
+
+
+@pytest.fixture
+def passation_enregistree(monkeypatch, monde_synthetique):
+    """Passation complète en accéléré (app.main --auto) : calibration v1 puis 8 fixations de 0,4 s."""
+    pytest.importorskip("pygame")
+    from eyetracker.banc import app, protocole
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+    monkeypatch.setattr(app.webbrowser, "open", lambda *a, **k: None)
+    vrai = protocole.construire
+
+    def court(w, h, disp, duree_clic, graine=None):
+        fix = vrai(w, h, disp, duree_clic, graine=graine)[0]
+        fix.essais = fix.essais[:8]
+        for e in fix.essais:
+            e.duree = 0.4
+        return [fix]
+    monkeypatch.setattr(protocole, "construire", court)
+
+    def creer(args, cfg):
+        from eyetracker.main import creer_tracker
+        tr = creer_tracker(cfg.avance, False)
+        monde_synthetique.tracker = tr
+        monde_synthetique.n_recentrage, monde_synthetique.n_point = None, None
+        return tr, "v1"
+    monkeypatch.setattr(app, "_creer_tracker", creer)
+
+    def lancer(tmp_path, *options):
+        cfg = tmp_path / "config.yaml"
+        cfg.write_text("avance:\n  filtre_stabilite: 0.7\n  afficher_camera: false\n")
+        app.main([str(cfg), "--fenetre", "--auto", "--sans-figures", "--sans-ouvrir",
+                  "--sortie", str(tmp_path / "res"), *options])
+        (dossier,) = (tmp_path / "res").iterdir()
+        monde_synthetique.tracker = None
+        return dossier
+    return lancer
+
+
+def comparer(dossier, sortie):
+    from eyetracker.banc import analyse
+    _, orig = analyse.charger(dossier)
+    session, rej = analyse.charger(sortie)
+    return session, orig, rej
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+@pytest.mark.parametrize("format", ["sans-perte", "mjpg"])
+def test_rejeu_fidele_au_meme_tracker(passation_enregistree, monde_synthetique, tmp_path, monkeypatch, format):
+    monde_synthetique.n_recentrage = None
+    dossier = passation_enregistree(tmp_path, "--video", format)
+    session0 = json.loads((dossier / "session.json").read_text())
+    assert session0["calibration"].startswith("CALIBRE")
+    assert session0["video"]["perdues"] == 0, "images perdues à l'enregistrement : le test ne mesurerait rien"
+    chrono = chronologie.lire_chronologie(dossier)
+    assert session0["chronologie"]["pas"] == len(chrono) == session0["video"]["lues"]
+    retries = [li["cal_retries"] for li in chrono if li["calibration"]]
+    assert max(retries) == 1                       # le point refait (visage perdu) est dans la chronologie
+    assert (dossier / "config_passation.yaml").exists()        # le rejeu reprend la configuration d'origine
+
+    sortie = rejeu.rejouer(dossier, rapport_html=False, bavard=False)
+    assert sortie == dossier / "rejeu_v1" or sortie.name.startswith("rejeu_v1_")
+    assert sortie.name and session0["filtres"]["min_cutoff"] == 0.7
+    session, orig, rej = comparer(dossier, sortie)
+    r = session["rejeu"]
+    assert r["images_rejouees"] == len(chrono) and r["images_perdues_enregistrement"] == 0
+    assert r["calibrations"] == 1 and r["cibles_imposees"] == 9
+    assert r["version_code"]["commit"] is None or len(r["version_code"]["commit"]) >= 7
+    assert session["calibration"].startswith("CALIBRE") and session["tracker"].startswith("v1 rejoué")
+    assert len(rej) == len(orig) > 50
+    assert [li["t"] for li in rej] == [li["t"] for li in orig]
+    assert [(li["phase"], li["essai"]) for li in rej] == [(li["phase"], li["essai"]) for li in orig]
+    e = r["ecart_original"]
+    print(f"\nfidélité {format} : {e}, recalages {r['calibration_recalee']}, vitesse ×{r['vitesse']}")
+    if format == "sans-perte":
+        # mêmes images, mêmes instants, mêmes cibles : même regard, même calibration
+        assert r["calibration_recalee"] == 0 and r["calibration_differente"] == 0
+        assert r["calibration_terminee_de_force"] == 0
+        assert [li["valide"] for li in rej] == [li["valide"] for li in orig]
+        for a, b in zip(orig, rej):
+            for k in ("gx", "gy", "rx", "ry", "yaw", "pitch", "t_capture"):
+                assert a[k] == pytest.approx(b[k], abs=1e-6, nan_ok=True), k
+        assert session["erreur_calibration"] == pytest.approx(session0["erreur_calibration"], abs=1e-9)
+    else:
+        # MJPG : les bandes de gris bougent d'un niveau au plus, le regard de quelques px
+        assert e["validite_differente"] <= 2
+        assert e["mediane_px"] < 5 and e["p95_px"] < 15
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_rejeu_des_commandes_recentrage_et_recalibration(passation_enregistree, monde_synthetique, tmp_path,
+                                                         monkeypatch):
+    # recentrage et point de recalibration demandés pendant les mesures, au milieu d'un step
+    vrai = monde_synthetique.read
+
+    def read(self):
+        if self.tracker is not None and self.tracker.calibrated and not getattr(self, "fixe", False):
+            self.fixe = True
+            type(self).n_recentrage, type(self).n_point = self.n + 20, self.n + 60
+        return vrai(self)
+    monkeypatch.setattr(monde_synthetique, "read", read)
+    dossier = passation_enregistree(tmp_path, "--video", "sans-perte")
+    noms = [c["nom"] for c in chronologie.lire_commandes(dossier)]
+    assert noms == ["start_calibration", "recenter", "add_calibration_point"]
+    sortie = rejeu.rejouer(dossier, rapport_html=False, bavard=False)
+    session, orig, rej = comparer(dossier, sortie)
+    assert session["rejeu"]["commandes"] == 3
+    for a, b in zip(orig, rej):
+        assert a["gx"] == pytest.approx(b["gx"], abs=1e-6, nan_ok=True)
+        assert a["gy"] == pytest.approx(b["gy"], abs=1e-6, nan_ok=True)
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_rejeu_d_un_autre_tracker_suit_les_cibles_de_la_video(passation_enregistree, tmp_path, monkeypatch):
+    dossier = passation_enregistree(tmp_path, "--video", "sans-perte")
+    # tracker « variante » au seuil de clignement de 0,4 : il rejette la 5e cible (paupières à 0,45) que
+    # l'original avait gardée, et voudrait la refaire ; le rejeu le recale sur la chronologie de la vidéo
+    from eyetracker.main import creer_tracker
+
+    def variante(cfg, version):
+        tr = creer_tracker(cfg.avance, False)
+        tr.blink_threshold = 0.4
+        return tr
+    sortie = rejeu.rejouer(dossier, fabrique=variante, nom="variante", rapport_html=False, bavard=False)
+    session, orig, rej = comparer(dossier, sortie)
+    r = session["rejeu"]
+    assert sortie.name == "rejeu_variante"
+    assert session["calibration"].startswith("CALIBRE")
+    assert r["calibration_recalee"] >= 1             # la variante a rejeté la 5e cible, gardée à l'origine
+    assert r["ecart_original"]["mediane_px"] > 0
+    assert r["images_rejouees"] == r["images_journal"]
+    assert r["calibration_differente"] <= 2 * 9      # au plus une image décalée par changement de cible
+    assert len(rej) == len(orig)
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_rejeu_du_tracker_v2_sur_une_passation_v1(passation_enregistree, tmp_path):
+    dossier = passation_enregistree(tmp_path)
+    sortie = rejeu.rejouer(dossier, "v2", rapport_html=False, bavard=False)
+    session, orig, rej = comparer(dossier, sortie)
+    r = session["rejeu"]
+    assert sortie.name.startswith("rejeu_v2") and session["tracker"].startswith("v2 rejoué")
+    assert r["tracker"] == "v2" and r["images_rejouees"] == r["images_journal"] and r["calibrations"] == 1
+    assert r["cibles_imposees"] == 9          # les 9 cibles vues ; les cibles « tête » de la v2 restent les siennes
+    assert len(rej) == len(orig)
+
+
+@pytest.mark.filterwarnings("ignore::RuntimeWarning")
+def test_ligne_de_commande_rejouer(passation_enregistree, tmp_path, capsys):
     from eyetracker.banc import app
-    app.main(["--rejouer-modele", str(dossiers["landmarks"]), "--ancrages", "0", "--sans-ouvrir"])
-    sortie = capsys.readouterr().out
-    assert "Rejeu du modèle" in sortie
-    res = json.loads((dossiers["landmarks"] / "rejeu_modele.json").read_text())
-    assert res["mode"] == "landmarks" and len(res["variantes"]) == 3     # enregistré + 2 variantes d'ouverture
-    assert all(v["exactitude"] is None or math.isfinite(v["exactitude"]) for v in res["variantes"])
+    dossier = passation_enregistree(tmp_path)
+    app.main(["--rejouer", str(dossier), "--v1", "--nom", "cli", "--sans-figures", "--sans-ouvrir"])
+    assert (dossier / "rejeu_cli" / "rapport.html").exists() and (dossier / "rejeu_cli" / "mesures.csv").exists()
+    assert "Rejeu :" in capsys.readouterr().out
+    app.main(["--comparer", str(dossier), str(dossier / "rejeu_cli"), "--sortie", str(tmp_path), "--sans-ouvrir"])
+    assert (tmp_path / "comparaison.html").exists()
 
 
-def test_ligne_de_commande_erreurs(tmp_path, capsys):
+def test_ligne_de_commande_rejouer_sans_video(tmp_path, capsys):
     from eyetracker.banc import app
+    (tmp_path / "session.json").write_text("{}")
     with pytest.raises(SystemExit):
-        app.main(["--rejouer-modele", str(tmp_path)])
-    assert "Rejeu impossible" in capsys.readouterr().out
-    with pytest.raises(SystemExit):
-        app.main(["--rejouer-modele", str(tmp_path), "--ancrages", "-1"])
-    with pytest.raises(SystemExit):
-        app.main(["--rejouer-modele", str(tmp_path), "--ancrages", "a,b"])
+        app.main(["--rejouer", str(tmp_path), "--sans-ouvrir"])
+    assert "camera.avi" in capsys.readouterr().out
+

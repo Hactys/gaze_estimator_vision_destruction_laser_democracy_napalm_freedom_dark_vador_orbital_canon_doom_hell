@@ -93,7 +93,7 @@ grand que la demi-distance entre les rangées. L'ancrage les supprime toutes les
 | `f15f96f` feat(v2) | **Ancrage de l'échelle** : `GeoGazeModel.fit(…, echelle)`, `Calibration3D.fit(cam, echelle)`, `echelle_fenetre`, `a_priori_echelle` ; réglage `avance.ancrage_echelle` (0,2 ; 0 = libre) ; l'application lit la largeur de l'écran dans l'EDID. **Terme d'ouverture nul sans cibles à plisser** (`Calibration3D.terme_ouverture`). `diag` porte `ox`, `oy`, `roll`, `lmk`. |
 | `2f83568` feat(banc) | Colonnes `ox, oy, roll` ; `landmarks_usage.npz` ; `eyetracker-banc --rejouer-modele DOSSIER [--ancrages …]` (rejeu exact avec les landmarks, sinon par la pose, sinon approché). |
 
-Tests : `tests/test_v2_echelle.py` et `tests/test_banc_rejeu.py` (monde synthétique, graines fixes), et
+Tests : `tests/test_v2_echelle.py` et `tests/test_banc_rejeu_modele.py` (monde synthétique, graines fixes), et
 ajouts dans `tests/test_banc_app.py`.
 
 ## 5. Effets au rejeu (20h11)

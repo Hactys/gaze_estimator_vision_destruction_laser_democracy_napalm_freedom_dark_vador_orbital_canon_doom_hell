@@ -676,7 +676,7 @@ class Calibration3D:
         mask = np.ones(len(smp), dtype=bool)
         for g in np.unique(groups[kinds == "fix"]):
             m = groups == g
-            a = obs["ang"][m]
+            a = obs["ang"][m][:, :2]   # angles de l'iris (la fusion ajoute ceux du réseau, parfois absents)
             med = np.median(a, axis=0)
             mad = np.maximum(np.median(np.abs(a - med), axis=0) * 1.4826, 0.003)
             mask[np.where(m)[0][~np.all(np.abs(a - med) <= 3.5 * mad, axis=1)]] = False
@@ -710,6 +710,24 @@ class Calibration3D:
             cv.append(np.abs(m.predict(subset(obs, te)) - targets[te]))
         cv = np.vstack(cv).mean(axis=0)
         return head, model, train, cv, head_err, bouge
+
+
+def ajuster_recalage(base, obs, targets, sw, delta0):
+    """Recalibration : correction `delta` des RECAL_PARAMS du modèle `base` (GeoGazeModel) sur des
+    points (obs, cibles, racine des poids `sw`), a priori RECAL_SIGMA. -> (delta, modèle corrigé)."""
+    p_base, p_ref = base.p, base.ap_ref
+
+    def residuals(d):
+        p = p_base.copy()
+        p[RECAL_PARAMS] += d
+        r = ((GeoGazeModel.predict_with(p, obs, p_ref) - targets) / FIT_SIGMA).ravel()
+        r = np.sign(r) * np.sqrt(2.0 * (np.sqrt(1.0 + r * r) - 1.0))
+        return np.concatenate([r * np.repeat(sw, 2), d / RECAL_SIGMA])
+
+    delta = levenberg_marquardt(residuals, np.asarray(delta0, float).copy(), iters=15)
+    p = p_base.copy()
+    p[RECAL_PARAMS] += delta
+    return delta, GeoGazeModel(p, p_ref)
 
 
 # --- Contrôle de dérive ---------------------------------------------------------------------------
@@ -1019,7 +1037,7 @@ class GazeTracker:
             brut, donnee = None, None
             if usable and (self.model is None or obs is not None):
                 if self.model is not None:
-                    raw = self.model.predict(stack_obs([obs], [feats[3]]))[0]
+                    raw = self.predire(obs, float(feats[3]), now)
                     donnee = (obs, float(feats[3]))   # pour la recalibration au clic
                 else:
                     raw = fallback_gaze(feats)
@@ -1043,6 +1061,11 @@ class GazeTracker:
         self.frame, self.now, self.usable = image, now, usable
         self.frame_id += 1
         return True
+
+    def predire(self, obs, bv, now):
+        """Point d'extension : regard brut (x, y) d'une image d'usage, avant recentrage et filtre. La
+        fusion de regard/tracker.py y garde un état d'une image à l'autre."""
+        return self.model.predict(stack_obs([obs], [bv]))[0]
 
     def completer_landmarks(self, lmk, image):
         """Point d'extension : landmarks de l'image (pixels) avant toute mesure. La v2 les garde tels
@@ -1176,23 +1199,14 @@ class GazeTracker:
         sw = np.sqrt(np.concatenate([
             np.full(len(o["ang"]), poids * self.recal_weight * self.recal_decay ** (len(points) - 1 - i) / len(o["ang"]))
             for i, (o, _, poids) in enumerate(points)]))
-        p_base, p_ref = self.base_model.p, self.base_model.ap_ref
-
-        def residuals(d):
-            p = p_base.copy()
-            p[RECAL_PARAMS] += d
-            r = ((GeoGazeModel.predict_with(p, obs, p_ref) - targets) / FIT_SIGMA).ravel()
-            r = np.sign(r) * np.sqrt(2.0 * (np.sqrt(1.0 + r * r) - 1.0))
-            return np.concatenate([r * np.repeat(sw, 2), d / RECAL_SIGMA])
-
         try:
-            self.recal_delta = levenberg_marquardt(residuals, self.recal_delta.copy(), iters=15)
+            self._ajuster_recal(obs, targets, sw)
         except (np.linalg.LinAlgError, ValueError) as e:
             print(f"Recalibration : erreur d'ajustement ({e})")
-            return
-        p = p_base.copy()
-        p[RECAL_PARAMS] += self.recal_delta
-        self.model = GeoGazeModel(p, p_ref)
+
+    def _ajuster_recal(self, obs, targets, sw):
+        """Point d'extension : installe le modèle corrigé par les points de recalibration."""
+        self.recal_delta, self.model = ajuster_recalage(self.base_model, obs, targets, sw, self.recal_delta)
 
     # --- commandes (thread-safe : exécutées par le thread du tracker) ---
     def start_calibration(self):
@@ -1270,10 +1284,20 @@ class GazeTracker:
         try:
             ecrire_calibration(path, self.VERSION_CALIBRATION, self.cam_index, self.resolution, iris_ellipse=self.iris_ellipse,
                                pts=self.head.pts, eyes=self.head.eyes, f_ratio=self.cam.f / self.cam.w,
-                               params=self.base_model.p, ap_ref=self.base_model.ap_ref, bv_index=np.array(BV_INDEX))
+                               params=self.base_model.p, ap_ref=self.base_model.ap_ref, bv_index=np.array(BV_INDEX),
+                               **self._tableaux_calibration())
             print(f"Calibration sauvegardee dans {path}")
         except OSError as e:
             print(f"[CALIBRATION] sauvegarde impossible : {e}")
+
+    def _tableaux_calibration(self):
+        """Point d'extension : tableaux de plus à sauvegarder avec la calibration."""
+        return {}
+
+    def _modele_sauvegarde(self, d):
+        """Point d'extension : modèle de regard relu d'un fichier de calibration (dict de tableaux).
+        Lève ErreurCalibration s'il manque quelque chose."""
+        return GeoGazeModel(d["params"], float(d["ap_ref"]))
 
     def save_calibration(self, path):
         """Sauvegarde le modèle de tête + regard (fichier .npz). Utile entre deux lancements."""
@@ -1299,6 +1323,7 @@ class GazeTracker:
         # avant la correction, la v2 lisait fl (feats[2]) à la place de bv : ces fichiers n'ont pas cette clé
         if "bv_index" not in d or int(d["bv_index"]) != BV_INDEX:
             raise ErreurCalibration("Calibration d'une autre version : ignorée")
+        modele = self._modele_sauvegarde(d)
 
         def cmd():
             if self.cam is None:  # pas encore d'image : résolution demandée
@@ -1306,7 +1331,7 @@ class GazeTracker:
                                   int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
             self.cam.f = float(d["f_ratio"]) * self.cam.w
             self.head = self.classe_tete(d["pts"], d["eyes"], self.cam)
-            self.model = self.base_model = GeoGazeModel(d["params"], float(d["ap_ref"]))
+            self.model = self.base_model = modele
             self.cal, self.ctrl = None, None
             self._clear_recal()
             self.offset = np.zeros(2)

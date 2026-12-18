@@ -289,6 +289,7 @@ def rejouer(dossier, version=None, cfg=None, chemin_config=None, nom=None, fabri
             tracker.largeur_ecran_cm = ecran.get("largeur_cm")
         mesureur = Passation.__new__(Passation)      # pour reprendre _enregistrer tel quel
         mesureur.tracker, mesureur.session, mesureur.lignes = tracker, session, []
+        mesureur.landmarks = []
         mesureur.w, mesureur.h, mesureur.courant, mesureur.affiches = ecran.get("w"), ecran.get("h"), None, []
         k_cmd, n_cal, etait_en_calibration = 0, 0, False
         try:

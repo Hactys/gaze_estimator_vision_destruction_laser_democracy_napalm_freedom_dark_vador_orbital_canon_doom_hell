@@ -285,3 +285,21 @@ def test_creer_tracker_fusion_et_reglage_a_chaud(faux_tracker, monkeypatch):
         assert tr.une_image_sur == 4
     finally:
         tr.close()
+
+
+def test_modele_seul_une_image_sur_n_garde_la_derniere_estimation(faux_tracker):
+    faux_tracker("v2").close()
+    vals = iter(range(1, 100))
+    est = EstimateurFactice(lambda v: [0.01 * next(vals), 0.0, -1.0], nom="factice")
+    tr = GazeTrackerModele(est, fusion="modele", une_image_sur=3)
+    try:
+        tr.cam = utils_v2.Camera(640, 480)
+        lmk = visage_synthetique(tr.cam)
+        tr.head = tr.classe_tete.build([lmk] * 3, tr.cam)
+        img = np.zeros((480, 640, 3), np.uint8)
+        lignes = np.array([tr.completer_landmarks(lmk, img)[-1] for _ in range(6)])
+        assert est.appels == 2 and np.isfinite(lignes).all()
+        assert np.allclose(lignes[0], lignes[1]) and np.allclose(lignes[0], lignes[2])
+        assert not np.allclose(lignes[2], lignes[3]) and np.allclose(lignes[3], lignes[5])
+    finally:
+        tr.close()

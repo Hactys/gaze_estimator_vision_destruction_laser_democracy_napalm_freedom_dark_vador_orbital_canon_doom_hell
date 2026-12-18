@@ -192,7 +192,8 @@ class GazeTrackerModele(GazeTracker):
     """Tracker v2 dont la mesure des yeux vient de `estimateur` (voir estimateurs.Estimateur).
 
     Même interface que utils_v2.GazeTracker ; en plus : `estimateur`, `fusion`, `une_image_sur`
-    (le réseau ne tourne qu'une image sur N ; réglable à chaud), `regard_modele` (dernier regard
+    (le réseau ne tourne qu'une image sur N ; réglable à chaud ; sans fusion, sa dernière estimation
+    est gardée entre deux, avec « fusion » la v2 assure ces images), `regard_modele` (dernier regard
     estimé, repère caméra, ou None) et, avec la fusion « fusion », `sources_regard` : dernier
     (instant, point v2, point modèle ou None, poids de la v2 par axe ou None) pour le banc."""
 
@@ -204,6 +205,7 @@ class GazeTrackerModele(GazeTracker):
         self.estimateur, self.fusion = estimateur, fusion
         self.une_image_sur = max(1, int(une_image_sur))
         self._images_visage = 0
+        self._dernier_regard = None
         self._filtre, self._filtre_de = None, None
         self.sources_regard = None
         self.VERSION_CALIBRATION = f"regard-{estimateur.nom}-{fusion}"
@@ -243,6 +245,11 @@ class GazeTrackerModele(GazeTracker):
             except (np.linalg.LinAlgError, ValueError, ZeroDivisionError) as e:
                 print(f"[REGARD] estimation impossible : {e}")
                 g = None
+            self._dernier_regard = g
+        elif not lancer and self.fusion != "fusion":
+            # sans fusion, rien d'autre ne donne le regard : la dernière estimation du réseau (repère
+            # caméra) est gardée jusqu'à la suivante, la pose de la tête restant celle de l'image
+            g = self._dernier_regard
         self.regard_modele = g
         ligne = np.full((1, 3), np.nan) if g is None else np.asarray(g, float).reshape(1, 3)
         return np.vstack([lmk, ligne])

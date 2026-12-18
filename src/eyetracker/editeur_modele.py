@@ -118,7 +118,7 @@ REGLAGES = {
                             "paupières ne comptent plus) ; relancer puis recalibrer après un changement"),
     "avance.modele_une_image_sur": ("Modèle de regard : une image sur",
                                     "--modele : le réseau ne tourne qu'une image sur N (1 = toutes) ; avec "
-                                    "NOM:fusion, la v2 assure les autres images (Raspberry Pi : 3)"),
+                                    "NOM:fusion, la v2 assure les autres images ; sinon la dernière estimation est gardée (Raspberry Pi : 3)"),
     "voix.piper": ("Commande Piper", 'commande qui lance Piper (ex : "python -m piper" ou /opt/piper/piper)'),
     "voix.modele": ("Modèle de voix", "fichier .onnx de la voix (chemin relatif au fichier de configuration)"),
     "voix.vitesse": ("Vitesse", "0.25 à 4 : plus haut = parle plus vite"),

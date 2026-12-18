@@ -532,6 +532,11 @@ $$
 
 Les filtres sont réinitialisés après une calibration, un recentrage, un reset ou une coupure de plus de 0,1 s (ci-dessus). `tracker.filters` désigne les filtres de `SortieRegard`, donc le réglage à chaud de `filtre_stabilite` et `filtre_reactivite` fonctionne toujours.
 
+**Choix du filtre (`avance.filtre_regard`).** `SortieRegard.regler_filtre` (appelée par `main.appliquer_au_tracker`, à chaud) remplace le One Euro (`filtre_regard.py`) par un autre filtre du regard, de même interface (`reset()`, appel `(x, y), t`, `filters`). Le One Euro reste le défaut : aucun des autres n'a été mesuré en réel (voir [filtre_temporel_2026-12-18.md](filtre_temporel_2026-12-18.md)).
+- `saccade` (`FiltreSaccade`) : le One Euro, plus une détection de saccade. Quand les 2 dernières mesures brutes s'écartent toutes de plus de 0,08 (fraction de fenêtre) du regard filtré, dans le même sens, le filtre saute sur leur moyenne et reste relâché 0,15 s. Il utilise `filtre_stabilite` et `filtre_reactivite`.
+- `kalman` (`FiltreKalman`) : filtre position-vitesse par axe, à deux régimes. Une innovation (mesure moins prédiction) au-delà de 3 écarts-types sur 2 images consécutives le met en régime « mouvement » (grande accélération attendue) pendant 0,15 s, sinon il lisse fort. Le bruit de mesure est estimé par la médiane des écarts d'une image à l'autre. Il n'a pas de `filters` à régler à chaud.
+- Rejeu hors ligne sur les passations enregistrées : `python -m eyetracker.banc.filtres <dossiers> --filtres oneeuro saccade kalman`.
+
 **Coupure verticale séparée.** Le bruit en y est plus lent et 2 à 3 fois plus grand qu'en x (paupières). `filtre_stabilite_vertical` (0 par défaut = comme `filtre_stabilite`) fixe la `min_cutoff` du filtre de l'axe y seul (`SortieRegard(min_cutoff_y=…)`, `filters[1]`). Le v1 la reçoit par son constructeur (`min_cutoff_y`). Le v2 construit sa `SortieRegard` sans ce paramètre : `main.appliquer_au_tracker` règle `filters[1].min_cutoff` au lancement, puis à chaque rechargement à chaud. Une valeur plus basse que `filtre_stabilite` lisse plus le vertical, au prix d'un peu de retard en y.
 
 ### Recentrage (touche Espace)
@@ -783,6 +788,7 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `avance.images_par_seconde` | 30 | | Cadence de l'interface |
 | `avance.seuil_clignement` | 0,6 | | Seuil de détection des clignements |
 | `avance.filtre_stabilite` | 0,6 | | `min_cutoff` du One Euro (Hz) |
+| `avance.filtre_regard` | oneeuro | | `oneeuro`, `saccade` ou `kalman` (voir « Choix du filtre ») |
 | `avance.filtre_stabilite_vertical` | 0 | | `min_cutoff` de l'axe y seul (Hz, 0 à 5) ; 0 = comme `filtre_stabilite` |
 | `avance.filtre_reactivite` | 3,0 | | `beta` du One Euro |
 | `avance.delai_perte_regard` | 0,5 s | | Délai avant de considérer le regard perdu |

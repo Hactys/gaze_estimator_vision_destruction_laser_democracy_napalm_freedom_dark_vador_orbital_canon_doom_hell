@@ -62,6 +62,9 @@ REGLAGES = {
     "avance.afficher_camera": ("Afficher la caméra", "vignette caméra en bas à gauche (touche D)"),
     "avance.images_par_seconde": ("Images par seconde", "fréquence de rafraîchissement de l'interface"),
     "avance.seuil_clignement": ("Seuil de clignement", "0 à 1 : au-dessus, on considère que l'œil est fermé"),
+    "avance.filtre_regard": ("Filtre : type",
+                             "oneeuro (défaut), saccade (One Euro + saut sur les changements de cible) ou "
+                             "kalman (position-vitesse à deux régimes)"),
     "avance.filtre_stabilite": ("Filtre : stabilité", "plus bas = curseur plus stable mais plus lent"),
     "avance.filtre_stabilite_vertical": ("Filtre : stabilité verticale",
                                          "coupure du filtre pour l'axe vertical seul ; 0 = comme la stabilité"),

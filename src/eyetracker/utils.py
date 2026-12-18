@@ -28,6 +28,7 @@ from mediapipe.tasks.python.vision import FaceLandmarker, FaceLandmarkerOptions,
 
 from . import iris_ellipse
 from .chemins import DOSSIER_MODELES
+from .filtre_regard import OneEuroFilter, creer_filtre  # noqa: F401  (OneEuroFilter réexporté)
 
 MODEL_URL = (
     "https://storage.googleapis.com/mediapipe-models/"
@@ -119,38 +120,6 @@ PENALTY = np.array([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 4, 4], dtype=float)
 
 
 # --- Utilitaires de calcul --------------------------------------------------------------------
-class OneEuroFilter:
-    """Filtre One Euro (Casiez et al., 2012) pour un signal scalaire."""
-
-    def __init__(self, min_cutoff, beta, d_cutoff):
-        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
-        self.reset()
-
-    def reset(self):
-        self.t_prev = None
-        self.x_prev = 0.0
-        self.dx_prev = 0.0
-
-    @staticmethod
-    def _alpha(dt, cutoff):
-        tau = 1.0 / (2.0 * math.pi * cutoff)
-        return 1.0 / (1.0 + tau / dt)
-
-    def __call__(self, x, t):
-        if self.t_prev is None:
-            self.t_prev, self.x_prev, self.dx_prev = t, x, 0.0
-            return x
-        dt = max(t - self.t_prev, 1e-3)
-        dx = (x - self.x_prev) / dt
-        a_d = self._alpha(dt, self.d_cutoff)
-        dx_hat = a_d * dx + (1.0 - a_d) * self.dx_prev
-        cutoff = self.min_cutoff + self.beta * abs(dx_hat)
-        a = self._alpha(dt, cutoff)
-        x_hat = a * x + (1.0 - a) * self.x_prev
-        self.t_prev, self.x_prev, self.dx_prev = t, x_hat, dx_hat
-        return x_hat
-
-
 def debut_clignement(score, precedent, seuil):
     """True si l'image montre un clignement : score au-dessus du seuil, ou montée rapide du score
     (paupière qui commence à se fermer, le seuil n'est pas encore atteint). `precedent` = score de
@@ -169,8 +138,8 @@ class SortieRegard:
     2. Rejet des sauts impossibles : une image qui sort franchement de l'écran (marge) loin de
        l'image sortie avant elle ET de la suivante est jetée. Après une coupure, la première image
        doit être confirmée par la suivante (moins de saut_max entre les deux).
-    3. Filtre One Euro, remis à zéro quand la mesure reprend après plus de `coupure` secondes sans
-       image sortie : il repart de la nouvelle position au lieu de traîner l'ancienne.
+    3. Filtre du regard (One Euro par défaut, voir filtre_regard.py), remis à zéro quand la mesure
+       reprend après plus de `coupure` secondes sans image sortie : il repart de la nouvelle position au lieu de traîner l'ancienne.
 
     `min_cutoff_y` : coupure minimale du filtre de l'axe y seul (None ou 0 : la même que x). Le bruit
     vertical est plus lent et plus grand que l'horizontal (paupières), on peut donc le lisser plus.
@@ -180,8 +149,8 @@ class SortieRegard:
 
     def __init__(self, min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, d_cutoff=ONE_EURO_D_CUTOFF,
                  saut_max=SAUT_MAX, marge=HORS_ECRAN_MARGE, coupure=COUPURE_RESET_S, min_cutoff_y=None):
-        coupure_y = min_cutoff_y if min_cutoff_y else min_cutoff
-        self.filters = [OneEuroFilter(c, beta, d_cutoff) for c in (min_cutoff, coupure_y)]
+        self.d_cutoff = d_cutoff
+        self.regler_filtre("oneeuro", min_cutoff, beta, min_cutoff_y)
         self.saut_max, self.marge, self.coupure = saut_max, marge, coupure
         self.reset()
 
@@ -189,8 +158,14 @@ class SortieRegard:
         self._attente = None    # (instant, brut, donnée) : image reçue, pas encore sortie
         self._ref = None        # brut de la dernière image sortie ; None après une coupure
         self._t_sortie = None   # instant de capture de la dernière image sortie
-        for f in self.filters:
-            f.reset()
+        self.filtre.reset()
+
+    def regler_filtre(self, nom, min_cutoff, beta, min_cutoff_y=None):
+        """Choisit le filtre du regard (voir filtre_regard.FILTRES). Un filtre de même nom est conservé
+        (ses coupures se règlent par `filters`) ; sinon le nouveau repart de zéro."""
+        if nom != getattr(self, "nom_filtre", None):
+            self.filtre = creer_filtre(nom, min_cutoff, beta, self.d_cutoff, min_cutoff_y)
+            self.nom_filtre, self.filters = nom, self.filtre.filters
 
     def _hors(self, p):
         return bool(np.any((p < -self.marge) | (p > 1 + self.marge)))
@@ -222,9 +197,8 @@ class SortieRegard:
 
     def _sortir(self, t, brut, donnee):
         if self._t_sortie is None or t - self._t_sortie > self.coupure:
-            for f in self.filters:
-                f.reset()
-        filtre = np.array([f(float(v), t) for f, v in zip(self.filters, brut)])
+            self.filtre.reset()
+        filtre = np.asarray(self.filtre(brut, t), dtype=float)
         self._ref, self._t_sortie = brut, t
         return t, brut, filtre, donnee
 

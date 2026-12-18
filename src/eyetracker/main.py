@@ -407,6 +407,11 @@ def appliquer_au_tracker(tracker, av, fichier=None):
         tracker.calibration_file = fichier
     if hasattr(tracker, "blink_threshold"):
         tracker.blink_threshold = av.seuil_clignement
+    sortie = getattr(tracker, "sortie", None)
+    if hasattr(sortie, "regler_filtre"):
+        sortie.regler_filtre(av.filtre_regard, av.filtre_stabilite, av.filtre_reactivite,
+                             av.filtre_stabilite_vertical or None)
+        tracker.filters = sortie.filters
     for axe, f in enumerate(getattr(tracker, "filters", ())):
         # axe y : sa propre coupure si filtre_stabilite_vertical > 0, sinon la même que x
         vertical = axe == 1 and av.filtre_stabilite_vertical > 0

@@ -31,6 +31,7 @@
     "afficher_camera": "non",
     "images_par_seconde": 30,
     "seuil_clignement": 0.6,
+    "filtre_regard": "oneeuro",
     "filtre_stabilite": 0.6,
     "filtre_stabilite_vertical": 0.0,
     "filtre_reactivite": 3.0,

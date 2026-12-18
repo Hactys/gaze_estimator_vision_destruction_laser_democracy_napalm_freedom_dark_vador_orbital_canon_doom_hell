@@ -48,6 +48,7 @@ DEFAUTS = {
         "afficher_camera": False,
         "images_par_seconde": 30,
         "seuil_clignement": 0.6,
+        "filtre_regard": "oneeuro",
         "filtre_stabilite": 0.6,
         "filtre_stabilite_vertical": 0.0,
         "filtre_reactivite": 3.0,
@@ -128,7 +129,8 @@ BORNES = {
     "avance.recalibration_mise_en_place_facteur": (1, 20),
     "voix.vitesse": (0.25, 4),
 }
-CHOIX = {"ecran.theme": ("sombre", "clair"), "avance.fixation_methode": ("ivt", "idt")}
+CHOIX = {"ecran.theme": ("sombre", "clair"), "avance.fixation_methode": ("ivt", "idt"),
+         "avance.filtre_regard": ("oneeuro", "saccade", "kalman")}
 
 COULEURS = {
     "rouge": "#E5484D", "vert": "#30A46C", "bleu": "#4F8EF7", "orange": "#F76B15",

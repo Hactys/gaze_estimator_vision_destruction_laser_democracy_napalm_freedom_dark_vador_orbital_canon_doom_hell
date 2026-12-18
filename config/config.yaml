@@ -53,6 +53,9 @@ avance:
   afficher_camera: non           # vignette caméra en bas à gauche (touche D)
   images_par_seconde: 30         # fréquence de rafraîchissement de l'interface
   seuil_clignement: 0.6          # 0 à 1 : au-dessus, on considère que l'œil est fermé
+  filtre_regard: oneeuro         # oneeuro : un seul compromis bruit / retard (défaut, mesuré en réel) ;
+                                 # saccade : One Euro + saut quand le regard change de cible ;
+                                 # kalman : position-vitesse à deux régimes (fixation / mouvement)
   filtre_stabilite: 0.6          # plus bas = curseur plus stable mais plus lent
   filtre_stabilite_vertical: 0.0 # coupure du filtre pour l'axe vertical seul (0 à 5) ; 0 = comme filtre_stabilite.
                                  # Le bruit vertical (paupières) est plus lent et plus fort : essayer 0.3

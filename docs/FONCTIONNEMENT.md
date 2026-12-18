@@ -578,6 +578,30 @@ Ce verrou est testé avant le mode safe par le regard, et il est prioritaire sur
 - **Stabilisation** (`Qualite`) : un diagnostic n'est adopté qu'après `QUALITE_DELAI_S` = 0,6 s sans changement, et l'alerte ne disparaît qu'après 0,6 s sans problème. Un clignement ou une perte d'une fraction de seconde ne fait donc rien clignoter.
 - L'interface l'affiche dans l'en-tête, à droite (pastille et texte de la couleur `alerte` du thème, à gauche du statut « Non calibré »), et la console l'écrit à chaque changement (`[SUIVI] ...`). `TrackerSouris` a toujours `qualite = None`.
 
+### Confiance du suivi (`confiance.py`, `main.RetourConfiance`)
+
+La qualité ci-dessus dit *quel* problème a le suivi ; la confiance dit *de combien* le curseur peut se tromper, et aide à le corriger. Elle vit côté interface (boucle principale) : elle lit seulement `tracker.regard_brut`, `head_pose`, `diag`, `erreur_calibration`, `qualite` et `angles_max`, et ne modifie le tracker que par `recenter()`, une commande mise en file. Tout se coupe avec `avance.confiance_halo: non`. Rien de tout cela n'existe en mode `--souris` ni tant que le tracker n'est pas calibré.
+
+**Estimation (`confiance.Confiance`).** Incertitude `(sx, sy)` en fraction de la fenêtre, combinée en quadrature :
+
+| Source | Contribution |
+| --- | --- |
+| Plancher | `PLANCHER` = 0,01 |
+| Bruit | `K_BRUIT` (3) × écart-type robuste (MAD × 1,4826) du regard brut sur `FENETRE_S` = 1,5 s, 8 images au moins ; les saccades isolées sont ignorées |
+| Calibration | `K_CALIBRATION` (0,5) × l'erreur de calibration annoncée par axe (`tracker.erreur_calibration`) |
+| Décalage | valeur quadratique moyenne des 5 derniers écarts au clic (moins de `AGE_ECART_S` = 90 s). L'écart est celui du regard au centre de la case au clic, **diminué de la moitié de la demi-case** (`ecart_au_dela` : on ne vise jamais le centre exact, seul le dépassement compte) |
+| Tête | écart du lacet / tangage à la pose habituelle (moyenne glissante de 60 s), au-delà de la moitié de l'angle de rejet (`tracker.angles_max`) : jusqu'à `K_POSE` = 0,06 à l'angle de rejet |
+| Lumière | sous 80 / 255, jusqu'à `K_LUMIERE` = 0,05 dans le noir |
+
+Sans visage, l'incertitude est inconnue (`None`). Le rayon en pixels est la moyenne quadratique des deux axes. `en_degres` le convertit avec la largeur de l'écran et la distance de calibration.
+
+**Affichage (`RetourConfiance`, `Rendu`).**
+- **Halo** : un cercle fin autour du curseur, de la taille du rayon (arrondi à 4 px, borné à la moitié de l'écran, jamais plus petit que l'anneau de sélection). Couleur d'accent, puis couleur d'`alerte` du thème quand le rayon dépasse `SEUIL_PRECISION` = 0,5 demi-case (la plus petite case) : au-delà, un clic au centre d'une case n'est plus garanti.
+- **Message** dans l'en-tête (même emplacement que la qualité, stabilisé 0,6 s) : la qualité du tracker d'abord (« Lumière faible », « Visage perdu », « Tête trop tournée »…) ; sinon « Le regard s'est décalé » (au moins 3 clics récents dont l'écart moyen dépasse 3 % de la fenêtre dans une même direction) ; sinon « Précision faible » (rayon au-dessus du seuil).
+- **Proposition de recentrage** : quand le rayon reste au-dessus du seuil pendant `confiance_delai_recentrage` (8 s), `Rendu._proposition` affiche au milieu de la zone morte (là où il n'y a aucun bouton) un anneau « Recentrer : fixe ce point ». Fixer la zone morte pendant `reglages.duree_clic` remplit l'anneau, puis appelle `tracker.recenter()` (le regard est alors au centre, ce que le recentrage suppose), vide les écarts et fait taire la proposition 20 s (« Regard recentré »). Comme la zone morte n'a jamais d'action, regarder le centre ne peut rien déclencher d'autre ; regarder ailleurs remet l'anneau à zéro, et la proposition disparaît seule 2 s après le retour de la confiance. `confiance_recentrage: non` la supprime. La zone de fixation est la zone morte élargie du rayon du halo, au plus de la moitié de la zone, pour qu'une dérive n'empêche pas de la fixer. La calibration remet tout à zéro.
+
+**Validité.** Sur les 8 passations réelles v2 de `resultats_banc/` (phase de fixation), l'incertitude estimée suit l'erreur mesurée : corrélation 0,72 entre passations, 0,30 entre cibles (120), 0,17 image par image ; le rayon estimé est la médiane de l'erreur (l'erreur lui est inférieure dans 53 % des images). La dispersion explique le bruit, pas la dérive, qui n'est vue qu'à travers les écarts au clic (non mesurables hors ligne ; avec les écarts de la cible précédente comme substitut, 0,34 et 71 % de couverture). Voir `docs/COMPTE_RENDU_RETOUR_CONFIANCE.md`.
+
 ### Sauvegarde de la calibration
 
 Avec `avance.sauvegarder_calibration: oui` (défaut), `main.py` passe au tracker le fichier `calibration/calibration_v1.npz` (ou `_v2` avec `--v2`, `main.fichier_calibration`) :
@@ -809,6 +833,9 @@ Les valeurs ci-dessous sont celles de `DEFAUTS` dans `config.py`, c'est-à-dire 
 | `avance.recalibration_mise_en_place_facteur` | 2,0 | | Facteur de poids des clics pendant la mise en place (≥ 1) |
 | `avance.controle_calibration` | oui | | Contrôle de dérive en fin de calibration (v2 seulement, ignoré par le v1) |
 | `avance.sauvegarder_calibration` | oui | | Calibration sauvegardée dans `calibration/`, rechargée au lancement, effacée par R (§ 7) |
+| `avance.confiance_halo` | oui | | Halo de confiance autour du curseur et messages sur la cause de la baisse (section « Confiance du suivi ») |
+| `avance.confiance_recentrage` | oui | | Propose le recentrage au centre de l'écran quand la confiance reste basse (section « Confiance du suivi ») |
+| `avance.confiance_delai_recentrage` | 8 | 2 à 120 s | Durée de confiance basse avant la proposition de recentrage |
 | `avance.iris_ellipse` | non | | Centre d'iris affiné au sous-pixel par ellipse sur les bords latéraux du limbe (§ 4.4). Relancer le programme pour l'appliquer ; une calibration faite dans l'autre mode est refusée |
 | `voix.piper` | piper | | Commande qui lance Piper |
 | `voix.modele` | (vide) | | Fichier `.onnx` de la voix, relatif au fichier de config (existence vérifiée) |

@@ -20,6 +20,7 @@ dependencies = [
 voix = ["piper-tts"]
 raspberry = ["gpiozero"]
 banc = ["matplotlib"]
+verif = ["hypothesis", "z3-solver"]   # verification/ : preuves et propriétés (docs/INVARIANTS.md)
 dev = [
     "pytest", 
     "pytest-cov"

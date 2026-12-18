@@ -46,8 +46,10 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | [18](#18) | [ ] ouvert | à discuter | tracker | Après rejet des aberrants, les cibles ne comptent plus toutes autant |
 | [19](#19) | [ ] ouvert | à discuter | banc | La fréquence des clignements est sous-estimée |
 | [20](#20) | [ ] ouvert | basse | banc | « Perte de données : nan % » quand il n'y a aucune mesure |
+| [21](#21) | [ ] ouvert | moyenne | interface | Des bandes latérales très étroites chevauchent les cartes |
+| [31](#31) | [ ] ouvert | moyenne | interface | Avec une loupe forte, la première ligne passe sous l'en-tête |
 
-Les issues 1 à 16 ont un test `xfail` ; les issues 17 à 20 sont des observations sans test.
+Les issues 1 à 16, 21 et 31 ont un test `xfail` ; les issues 17 à 20 sont des observations sans test.
 
 ---
 
@@ -367,3 +369,53 @@ durée réelle. Pas de test.
 
 Sans aucune mesure, le critère est bien classé « non mesuré », mais sa valeur s'affiche « nan % ».
 Même correction que #9. Pas de test.
+
+---
+
+## <a id="21"></a>#21 — Des bandes latérales très étroites chevauchent les cartes
+
+**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `validation`, `résultat faux`
+**Où** : [interface.py:99](../src/eyetracker/interface.py#L99) (`Disposition._placer`)
+
+`ecran.largeur_bandes: 1` est accepté (bornes 0 à 30), mais la bande fait
+`bande - marge - marge // 2` pixels, une largeur négative quand la marge dépasse la bande. Sur cette
+branche, `_placer` la force à 1 px (`max(1, ...)`) : l'application ne plante plus (sur v2.b, pygame
+plante : même numéro d'issue), mais quand la loupe déplace les frontières, cette bande de 1 px peut
+recouvrir la carte de la colonne 0.
+
+**Reproduire** : écran 320×240, grille 1×1, `largeur_bandes: 1`, loupe de force 1 avec le regard en
+haut à droite.
+
+**Attendu** : la bande gauche ne touche aucune carte. **Obtenu** : elle chevauche la carte 0.
+
+**Piste** : refuser à la validation une bande plus étroite que deux marges, ou ne pas créer de bande
+trop étroite.
+
+Trouvé par la vérification des invariants (voir `docs/INVARIANTS.md` sur master).
+
+**Test** : `tests/test_bugs_invariants.py::test_bande_tres_etroite_ne_chevauche_pas_la_carte`
+
+---
+
+## <a id="31"></a>#31 — Avec une loupe forte, la première ligne passe sous l'en-tête
+
+**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `résultat faux`
+**Où** : [interface.py:129](../src/eyetracker/interface.py#L129) (`Disposition.deformer`)
+
+`deformer` déforme les frontières des lignes sur toute la hauteur de l'écran, alors que l'en-tête ne
+bouge pas et que la carte de la ligne 0 commence toujours à `entete`. Avec le regard en bas de
+l'écran, la ligne 0 rétrécit jusqu'à tenir sous l'en-tête. Sa carte est forcée à 1 px de haut
+(invisible) et chevauche celle de la ligne 1. Regarder l'en-tête sélectionne alors un bouton invisible.
+
+**Reproduire** : 1280×720, grille 4×3, loupe 5, regard en (640, 719) : la ligne 0 est détectée sur
+y ∈ [0, 38) alors que l'en-tête fait 43 px.
+
+**Attendu** : la zone de la ligne 0 dépasse de l'en-tête et sa carte reste visible. **Obtenu** :
+`ys[1]` ≈ 38 < 43, carte 0 de 1 px qui chevauche la carte 3.
+
+**Piste** : ne déformer les lignes que sous l'en-tête (de `entete` à h), ou garantir une hauteur
+minimale par ligne.
+
+Trouvé par la vérification des invariants (voir `docs/INVARIANTS.md` sur master).
+
+**Test** : `tests/test_bugs_invariants.py::test_loupe_ne_cache_pas_la_premiere_ligne_sous_l_en_tete`

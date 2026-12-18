@@ -76,6 +76,9 @@ DEFAUTS = {
         "afficher_centres": True,
         "sauvegarder_calibration": True,
         "iris_ellipse": False,
+        "confiance_halo": True,
+        "confiance_recentrage": True,
+        "confiance_delai_recentrage": 8.0,
     },
     "voix": {
         "piper": "piper",
@@ -112,6 +115,7 @@ BORNES = {
     "avance.filtre_reactivite": (0, 100),
     "avance.delai_perte_regard": (0, 10),
     "avance.zone_safe": (100, 300),
+    "avance.confiance_delai_recentrage": (2, 120),
     "avance.delai_safe": (0, 10),
     "avance.delai_yeux_fermes": (0.5, 30),
     "avance.fenetre_clins": (0.5, 10),

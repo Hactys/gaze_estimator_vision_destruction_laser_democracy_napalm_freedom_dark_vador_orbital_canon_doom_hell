@@ -116,6 +116,14 @@ REGLAGES = {
     "avance.iris_ellipse": ("Centre d'iris par ellipse",
                             "affine le centre de l'iris au sous-pixel sur les bords latéraux du limbe (les "
                             "paupières ne comptent plus) ; relancer puis recalibrer après un changement"),
+    "avance.confiance_halo": ("Halo de confiance",
+                              "cercle autour du curseur (taille = incertitude du regard) et messages sur la cause "
+                              "(« Le regard s'est décalé »…)"),
+    "avance.confiance_recentrage": ("Proposer le recentrage",
+                                    "quand la confiance baisse longtemps, propose au centre de l'écran de recentrer "
+                                    "en le fixant"),
+    "avance.confiance_delai_recentrage": ("Délai avant la proposition (s)",
+                                          "durée de confiance basse avant de proposer le recentrage"),
     "voix.piper": ("Commande Piper", 'commande qui lance Piper (ex : "python -m piper" ou /opt/piper/piper)'),
     "voix.modele": ("Modèle de voix", "fichier .onnx de la voix (chemin relatif au fichier de configuration)"),
     "voix.vitesse": ("Vitesse", "0.25 à 4 : plus haut = parle plus vite"),

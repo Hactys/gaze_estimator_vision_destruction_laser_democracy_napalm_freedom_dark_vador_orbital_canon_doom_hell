@@ -103,6 +103,11 @@ avance:
                                  # Repli sur MediaPipe si l'ajustement échoue. Non validé avec une vraie caméra.
                                  # Relancer le programme après un changement, puis recalibrer : une calibration
                                  # faite dans l'autre mode est refusée.
+  confiance_halo: oui            # halo autour du curseur (taille = incertitude estimée du regard) et messages
+                                 # précis dans l'en-tête (« Le regard s'est décalé »...). Non qualifié en réel.
+  confiance_recentrage: oui      # confiance basse durablement : propose, au centre de l'écran, de recentrer le
+                                 # regard en le fixant (la sélection normale des boutons reste inchangée)
+  confiance_delai_recentrage: 8  # secondes de confiance basse avant la proposition
 
 # ---- Synthèse vocale (Piper, action « parler ») ------------------------------------------------
 #  Installation : pip install piper-tts   puis   python -m piper.download_voices fr_FR-siwis-medium

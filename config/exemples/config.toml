@@ -65,6 +65,7 @@ fixation_vitesse = 1.0             # largeurs d'écran par seconde : au-delà, s
 fixation_dispersion = 0.1          # largeur d'écran : diamètre maximal d'une fixation (idt)
 fixation_duree_min = 0.15          # secondes de regard stable avant d'utiliser la médiane
 iris_ellipse = false               # centre d'iris au sous-pixel (relancer puis recalibrer après un changement)
+modele_une_image_sur = 1           # --modele : le réseau ne tourne qu'une image sur N (NOM:fusion : la v2 entre deux)
 
 # ---- Menu principal --------------------------------------------------------------------------
 [[menus.principal]]

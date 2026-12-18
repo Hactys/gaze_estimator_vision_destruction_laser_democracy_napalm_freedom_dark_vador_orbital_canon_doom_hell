@@ -103,6 +103,11 @@ avance:
                                  # Repli sur MediaPipe si l'ajustement échoue. Non validé avec une vraie caméra.
                                  # Relancer le programme après un changement, puis recalibrer : une calibration
                                  # faite dans l'autre mode est refusée.
+  # Modèle de regard (--modele NOM, --modele NOM:fusion) : le réseau ne tourne qu'une image sur N
+  # (1 = toutes). Il coûte ≈ 20 ms par image sur PC, 80 à 180 ms sur Raspberry Pi 5. Avec NOM:fusion,
+  # la v2 donne le regard des autres images et le réseau le corrige : 3 garde presque toute la précision.
+  # Sans fusion, les images sans réseau n'ont pas de regard. Ignoré sans --modele. Appliqué à chaud.
+  modele_une_image_sur: 1         # 1 à 10
 
 # ---- Synthèse vocale (Piper, action « parler ») ------------------------------------------------
 #  Installation : pip install piper-tts   puis   python -m piper.download_voices fr_FR-siwis-medium

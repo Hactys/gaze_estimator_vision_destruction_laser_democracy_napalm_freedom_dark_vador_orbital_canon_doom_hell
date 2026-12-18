@@ -6,7 +6,7 @@ Lancement :
     eyetracker --v2                 # eye tracker 3D de utils_v2 (robuste aux mouvements de tête)
                                     # au lieu du tracker v1 de utils
     eyetracker --souris             # le regard est remplacé par la souris (tester un layout sans caméra)
-    eyetracker --modele NOM[:hybride]   # v2 dont la mesure des yeux vient d'un modèle de regard
+    eyetracker --modele NOM[:hybride|:fusion]   # v2 dont la mesure des yeux vient d'un modèle de regard
                                     # préentraîné (eyetracker-regard liste ; docs/modeles_regard.md)
     (équivalent : python -m eyetracker ...)
 
@@ -388,7 +388,7 @@ def charger_calibration(tracker, fichier):
 def creer_tracker(av, v2, fichier=None, modele=None):
     """Tracker v1 (utils) par défaut, tracker 3D (utils_v2) avec --v2, tracker « modèle de regard »
     (regard.tracker, une v2 dont la mesure des yeux vient d'un réseau) avec `modele` = « NOM » ou
-    « NOM:hybride ». Lève regard.estimateurs.ErreurModele (message clair) si le modèle est inutilisable.
+    « NOM:hybride » ou « NOM:fusion ». Lève regard.estimateurs.ErreurModele (message clair) si le modèle est inutilisable.
     `fichier` : sauvegarde automatique de la calibration (voir fichier_calibration).
     Import tardif : MediaPipe est long à charger."""
     if modele:
@@ -422,7 +422,7 @@ def creer_tracker(av, v2, fichier=None, modele=None):
         kw["min_cutoff_y"] = av.filtre_stabilite_vertical or None
     if modele:
         kw["plisser"] = 0
-        return GazeTrackerModele(estimateur, fusion, **kw)
+        return GazeTrackerModele(estimateur, fusion, une_image_sur=int(av.modele_une_image_sur), **kw)
     return GazeTracker(**kw)
 
 
@@ -446,6 +446,8 @@ def appliquer_au_tracker(tracker, av, fichier=None):
         tracker.calibration_file = fichier
     if hasattr(tracker, "blink_threshold"):
         tracker.blink_threshold = av.seuil_clignement
+    if hasattr(tracker, "une_image_sur"):
+        tracker.une_image_sur = int(av.modele_une_image_sur)
     for axe, f in enumerate(getattr(tracker, "filters", ())):
         # axe y : sa propre coupure si filtre_stabilite_vertical > 0, sinon la même que x
         vertical = axe == 1 and av.filtre_stabilite_vertical > 0

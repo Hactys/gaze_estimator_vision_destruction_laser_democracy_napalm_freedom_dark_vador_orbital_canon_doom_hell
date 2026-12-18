@@ -618,7 +618,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="eyetracker-banc", description="Banc de mesure de l'eye tracker.")
     ap.add_argument("config", nargs="?", help="fichier de configuration (défaut : config/config.yaml)")
     ap.add_argument("--v2", action="store_true", help="tracker v2 (modèle 3D)")
-    ap.add_argument("--modele", metavar="NOM[:hybride]",
+    ap.add_argument("--modele", metavar="NOM[:hybride|:fusion]",
                     help="tracker « modèle de regard » (v2 + réseau préentraîné, voir eyetracker-regard liste)")
     ap.add_argument("--souris", action="store_true", help="la souris remplace le regard")
     ap.add_argument("--simulation", action="store_true", help="tracker simulé à paramètres connus")

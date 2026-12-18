@@ -76,6 +76,7 @@ DEFAUTS = {
         "afficher_centres": True,
         "sauvegarder_calibration": True,
         "iris_ellipse": False,
+        "modele_une_image_sur": 1,
     },
     "voix": {
         "piper": "piper",
@@ -92,7 +93,8 @@ DEFAUTS = {
 # (min, max) pour les valeurs numériques
 # Réglages qui doivent être des nombres entiers (passés tels quels à la caméra ou utilisés comme compteurs)
 ENTIERS_STRICTS = {"avance.camera", "avance.gain_camera", "avance.resolution_camera", "avance.images_par_seconde",
-                   "avance.recalibration_points_max", "avance.calibration_plisser"}
+                   "avance.recalibration_points_max", "avance.calibration_plisser",
+                   "avance.modele_une_image_sur"}
 
 BORNES = {
     "ecran.largeur_bandes": (0, 30),
@@ -126,6 +128,7 @@ BORNES = {
     "avance.calibration_plisser": (0, 15),
     "avance.recalibration_mise_en_place": (0, 600),
     "avance.recalibration_mise_en_place_facteur": (1, 20),
+    "avance.modele_une_image_sur": (1, 10),
     "voix.vitesse": (0.25, 4),
 }
 CHOIX = {"ecran.theme": ("sombre", "clair"), "avance.fixation_methode": ("ivt", "idt")}

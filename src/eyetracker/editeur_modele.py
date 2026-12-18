@@ -116,6 +116,9 @@ REGLAGES = {
     "avance.iris_ellipse": ("Centre d'iris par ellipse",
                             "affine le centre de l'iris au sous-pixel sur les bords latéraux du limbe (les "
                             "paupières ne comptent plus) ; relancer puis recalibrer après un changement"),
+    "avance.modele_une_image_sur": ("Modèle de regard : une image sur",
+                                    "--modele : le réseau ne tourne qu'une image sur N (1 = toutes) ; avec "
+                                    "NOM:fusion, la v2 assure les autres images (Raspberry Pi : 3)"),
     "voix.piper": ("Commande Piper", 'commande qui lance Piper (ex : "python -m piper" ou /opt/piper/piper)'),
     "voix.modele": ("Modèle de voix", "fichier .onnx de la voix (chemin relatif au fichier de configuration)"),
     "voix.vitesse": ("Vitesse", "0.25 à 4 : plus haut = parle plus vite"),
@@ -127,7 +130,8 @@ REGLAGES = {
 ENTIERS = {"ecran.taille_fenetre", "avance.camera", "avance.resolution_camera", "avance.exposition_camera",
            "avance.gain_camera",
            "avance.images_par_seconde",
-           "avance.recalibration_points_max", "avance.calibration_plisser", "ecran.taille_texte", "avance.zone_safe"}
+           "avance.recalibration_points_max", "avance.calibration_plisser", "ecran.taille_texte", "avance.zone_safe",
+           "avance.modele_une_image_sur"}
 
 ENTETES_FICHIER = {
     "ecran": "Écran",

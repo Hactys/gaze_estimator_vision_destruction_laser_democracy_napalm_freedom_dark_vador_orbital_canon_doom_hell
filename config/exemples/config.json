@@ -54,7 +54,8 @@
     "fixation_vitesse": 1.0,
     "fixation_dispersion": 0.1,
     "fixation_duree_min": 0.15,
-    "iris_ellipse": false
+    "iris_ellipse": false,
+    "modele_une_image_sur": 1
   },
   "menus": {
     "principal": [

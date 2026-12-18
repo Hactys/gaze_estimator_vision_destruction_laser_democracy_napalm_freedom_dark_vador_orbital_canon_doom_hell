@@ -57,3 +57,21 @@ passation, avec les horodatages d'origine, et produit un dossier analysable par 
 - Le rejeu : `eyetracker-banc --rejouer DOSSIER [--v1|--v2]`, avec ses tests (vidéos synthétiques).
 - La documentation dans `FONCTIONNEMENT.md` (§ 12.6) : conception, fichiers, usage, limites.
 - La liste des points à vérifier sur une vraie passation.
+
+## État d'avancement (18/12/2026)
+
+Fait (voir `FONCTIONNEMENT.md` § 12.7) :
+
+- `banc/chronologie.py` : la passation enregistre `chronologie.csv`, `commandes.json` et une copie de la
+  configuration, sans toucher au tracker (enveloppes posées sur l'instance).
+- `banc/rejeu.py` et `eyetracker-banc --rejouer DOSSIER [--v1|--v2] [--nom N]` :
+  - horloge d'origine par remplacement du module `time` des modules du paquet ;
+  - commandes rejouées avant le même step ;
+  - cibles de calibration imposées et calibration recalée sur la chronologie ;
+  - sortie `DOSSIER/rejeu_<tracker>_<branche>/`, avec la version du code et l'écart au regard d'origine.
+- Fidélité mesurée sur une passation synthétique : exacte en vidéo sans perte (écart 0,0004 px, l'arrondi du
+  CSV), médiane de 0,3 px et maximum de 1,8 px en MJPG. Rejeu environ 40 fois plus rapide que le temps
+  réel avec un détecteur factice.
+
+Reste : une vraie passation avec caméra, puis le rejeu du même tracker, pour mesurer l'écart avec MediaPipe.
+Ensuite, le rejeu de chaque branche v2.x sur les mêmes passations.

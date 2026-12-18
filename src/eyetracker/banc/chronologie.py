@@ -14,6 +14,9 @@ des enveloppes qui notent puis appellent la vraie méthode.
         cal_x, cal_y   cible de calibration affichée (calibration_state()), vide hors calibration
         cal_idx, cal_t0, cal_retries   état de la machine de calibration (attributs idx, t0, retries
                        du tracker.cal, s'ils existent) : le rejeu s'y resynchronise
+        cal_type       type de la cible (attribut `kind` : « fix », « head »), vide s'il n'existe pas
+                       (utils.Calibration) ; absente des chronologies plus anciennes. Sert au rejeu par
+                       un tracker dont le protocole de calibration diffère (rejeu.imposer_cibles)
     commandes.json   liste des commandes : {pas, t, nom, args, kw}. `pas` est le rang du step au début
                      duquel la commande s'exécute (les commandes sont mises en file, voir utils.py :
                      une commande reçue pendant un step vaut pour le suivant), `t` l'instant de l'appel.
@@ -35,7 +38,8 @@ COMMANDES = ("start_calibration", "cancel_calibration", "recenter", "reset", "ad
              "load_calibration", "save_calibration")
 # attributs de la machine de calibration (utils.Calibration, utils_v2.Calibration3D) enregistrés à chaque image
 ETAT_CALIBRATION = ("idx", "t0", "retries")
-COLONNES = ["pas", "lecture", "t", "calibration", "cal_x", "cal_y"] + [f"cal_{a}" for a in ETAT_CALIBRATION]
+COLONNES = (["pas", "lecture", "t", "calibration", "cal_x", "cal_y"] + [f"cal_{a}" for a in ETAT_CALIBRATION]
+            + ["cal_type"])
 
 
 def en_json(v):
@@ -124,7 +128,7 @@ class Journal:
         ligne = [self.pas, lecture, _nombre(tr.now)]
         if cal is None:
             self._cal = None
-            ligne += [0, "", ""] + [""] * len(ETAT_CALIBRATION)
+            ligne += [0, "", ""] + [""] * len(ETAT_CALIBRATION) + [""]
         else:
             if cal is not self._cal:
                 self._cal = cal
@@ -133,6 +137,8 @@ class Journal:
             x, y = (etat[0] if etat else (None, None))
             ligne += [self.calibrations, _nombre(x), _nombre(y)]
             ligne += [_nombre(getattr(cal, a, None)) for a in ETAT_CALIBRATION]
+            kind = getattr(cal, "kind", None) if not getattr(cal, "done", False) else None
+            ligne.append(kind if isinstance(kind, str) else "")
         self.pas += 1
         if self.erreur is None:
             try:
@@ -176,6 +182,7 @@ def lire_chronologie(dossier):
             d["cal_x"], d["cal_y"] = (None if d[k] is None else float(d[k]) for k in ("cal_x", "cal_y"))
             for a in ETAT_CALIBRATION:
                 d[f"cal_{a}"] = _lire_nombre(li.get(f"cal_{a}"))
+            d["cal_type"] = li.get("cal_type") or None
             lignes.append(d)
     return lignes
 

@@ -906,6 +906,7 @@ eyetracker-banc --simulation                     # tracker simulé aux défauts 
 eyetracker-banc --etapes poursuite               # une seule étape ; plusieurs : --etapes fixation,tete
 eyetracker-banc --sans-video                     # ne pas enregistrer la vidéo de la caméra (§ 12.6)
 eyetracker-banc --video sans-perte               # vidéo sans perte (≈ 1 Go/min) au lieu de MJPG
+eyetracker-banc --rejouer resultats_banc/<passation> [--v1|--v2]   # rejouer un tracker sur la vidéo (§ 12.7)
 ```
 
 **Passer une partie du banc** (`--etapes`) : les noms possibles sont `fixation`, `poursuite`, `selection` et `tete`, séparés par des virgules. Les accents et les majuscules sont acceptés, un nom inconnu est refusé avec la liste des noms possibles (`protocole.lire_etapes`). Les étapes choisies sont toujours jouées dans l'ordre du protocole, et la calibration reste faite. `protocole.selectionner` construit le protocole complet, puis le filtre : avec la même `--graine`, une étape a exactement les mêmes cibles et le même rythme que dans une passation complète. `session.json` enregistre la liste dans `etapes` (`null` pour un banc complet, ou si les quatre étapes sont demandées). L'analyse ne calcule que les métriques des étapes présentes, et le rapport ajoute aux limites « Passation partielle (étapes : …) » : le verdict ne porte que sur les critères mesurés.
@@ -920,6 +921,8 @@ eyetracker-banc --video sans-perte               # vidéo sans perte (≈ 1 Go/m
 | `rapport.py` | `rapport.html` (figures matplotlib intégrées) et `resultats.json` ; page de comparaison |
 | `app.py` | Passation pygame : calibration, phases, enregistrement dans `resultats_banc/<date>_<tracker>/` |
 | `video.py` | Enregistrement de la vidéo brute de la caméra pendant la passation, et `CameraVideo` pour la relire comme une caméra (§ 12.6) |
+| `chronologie.py` | Journal de la passation pour le rejeu : instant de chaque image traitée, cible de calibration affichée, commandes reçues par le tracker (§ 12.7) |
+| `rejeu.py` | Rejeu d'un tracker sur la vidéo d'une passation, à l'horloge d'origine, et écart au regard d'origine (§ 12.7) |
 
 ### 12.2 Protocole
 
@@ -997,7 +1000,46 @@ Limite : une webcam qui envoie déjà du MJPG a compressé l'image une première
 
 **Relecture.** `video.CameraVideo(chemin)` lit `camera.avi` et `camera_temps.csv` avec l'interface de `cv2.VideoCapture` qu'utilisent les trackers (`read`, `get`, `set`, `isOpened`, `release`, `getBackendName` = `VIDEO`). Après chaque `read()`, `t_image` et `lecture` donnent l'horodatage et le rang de lecture d'origine. `temps_reel=True` respecte les écarts entre les horodatages. `set` est refusé (rien à régler sur une vidéo). En fin de vidéo, `read()` retourne `(False, None)` et le tracker s'arrête comme sur une caméra débranchée. `video.brancher(tracker, CameraVideo(...))` remplace la caméra d'un tracker avant son premier `step()`.
 
-Étape suivante, pas encore faite : un **banc de rejeu**. Il ferait tourner un tracker sur la vidéo, en lui donnant les horodatages d'origine plutôt que `time.monotonic()` (le filtre One Euro, la calibration et les timestamps MediaPipe dépendent du temps). Il rejouerait les commandes de la passation au bon instant (début de calibration, recentrage), puis produirait un `mesures.csv` analysable par `analyse.py` et `--comparer`.
+Le **banc de rejeu** (§ 12.7) fait tourner un tracker sur cette vidéo.
+
+### 12.7 Rejeu d'un tracker sur la vidéo
+
+```bash
+eyetracker-banc --rejouer resultats_banc/2026-12-18_10h00_v2        # même tracker que la passation
+eyetracker-banc --rejouer resultats_banc/2026-12-18_10h00_v2 --v1   # un autre tracker sur les mêmes images
+eyetracker-banc --rejouer DOSSIER --nom filtre_fort config/essai.yaml   # autre configuration, nom de sortie
+eyetracker-banc --comparer DOSSIER DOSSIER/rejeu_v2_master DOSSIER/rejeu_v2_v2.e-vertical-drift
+```
+
+Le rejeu fait tourner le code **de la branche courante** sur les images d'une passation, aux instants d'origine, et écrit `DOSSIER/rejeu_<nom>/` (`mesures.csv`, `session.json`, `rapport.html`, `resultats.json`). `--analyser` et `--comparer` le lisent comme une passation. Par défaut `<nom>` vaut `<tracker>_<branche git>` : on rejoue une même passation depuis chaque branche, puis on compare les dossiers. Le tracker est celui de la passation, sauf avec `--v1` ou `--v2`. La configuration est la copie faite au début de la passation (`config_passation.yaml`), sauf si on en donne une. Si ce code ne sait pas la lire, le rejeu prend `config/` et le signale.
+
+**Ce que la passation enregistre en plus de la vidéo** (`chronologie.Journal`, seulement quand la vidéo est enregistrée). Le journal enveloppe, sur l'instance du tracker, `step()` et les commandes (`start_calibration`, `cancel_calibration`, `recenter`, `reset`, `add_calibration_point`…). Ni le tracker ni `Passation` ne changent.
+
+| Fichier | Contenu |
+| --- | --- |
+| `chronologie.csv` | Une ligne par `step()` : `pas`, `lecture` (rang de l'image, comme dans `camera_temps.csv`), `t` (`tracker.now` en pleine précision), `calibration` (numéro de la calibration en cours, 0 hors calibration), `cal_x`, `cal_y` (cible affichée, d'après `calibration_state()`), `cal_idx`, `cal_t0`, `cal_retries` (état de la machine de calibration) |
+| `commandes.json` | Chaque commande : `pas` (step au début duquel elle s'exécute ; une commande reçue pendant un step vaut pour le suivant), `t` (instant de l'appel), `nom`, `args`, `kw` |
+| `config_passation.<ext>` | Copie du fichier de configuration utilisé |
+| `session.json`, clé `chronologie` | Nombre de pas et de calibrations, `start_time` du tracker (origine des horodatages MediaPipe), version du code (commit, branche, fichiers modifiés) |
+
+**Le temps.** Pendant le rejeu, l'attribut `time` de chaque module du paquet `eyetracker` est remplacé par une `rejeu.Horloge`. Sa méthode `monotonic()` rend l'instant d'origine du step en cours (colonne `t`), ou l'instant d'appel pendant une commande rejouée. Le reste du module `time` est inchangé. Le filtre One Euro, la durée des cibles de calibration, les clignements, la recalibration et les horodatages MediaPipe (`start_time` repris de la passation) voient donc exactement les instants d'origine, sans aucune modification des trackers. Le rejeu tourne aussi vite que le tracker calcule (× 35 à 40 sur les tests, où le détecteur est factice ; avec MediaPipe, environ le temps de calcul du tracker). Ce remplacement vaut pour tout le processus : le rejeu doit y tourner seul. Les trackers sont construits pendant le remplacement, avec `ouvrir_camera` qui rend la vidéo (`rejeu.camera_imposee`), et `calibration_file` à `None` : le rejeu n'écrit jamais dans `calibration/`.
+
+**Les commandes** sont rejouées avant le même step, horloge à leur instant d'appel (`add_calibration_point` sans `t` reprend donc le même instant). Une commande tombée sur une image perdue à l'enregistrement passe avant l'image suivante. `load_calibration` et `save_calibration` sont ignorées.
+
+**Les cibles de calibration.** Le tirage aléatoire des cibles est remplacé, juste après la création de la calibration, par les cibles affichées pendant la passation (`imposer_cibles` : `targets` de `utils.Calibration`, `steps` de `utils_v2.Calibration3D`). Avant chaque step, `idx`, `t0` et `retries` de la machine de calibration sont recalés sur leur valeur d'origine après le step précédent (`recaler_calibration`). Pour le même tracker, ce recalage ne change rien. Pour une variante qui garde ou rejette un point autrement, la calibration suit quand même la chronologie de la vidéo : un point que l'original a gardé et qu'elle voudrait refaire est passé, et ses échantillons ne comptent que pour la cible réellement affichée. Si la calibration d'origine se termine alors que celle du rejeu continue (protocole plus long, comme les cibles « tête » de la v2 sur une passation v1), elle est terminée au step suivant (`terminer_calibration`), avec les seuls points vus. `session.json` du rejeu compte les images recalées (`calibration_recalee`), celles où la cible du rejeu diffère de celle affichée (`calibration_differente`) et les fins forcées. **Une branche qui change le protocole de calibration** (autre classe, autres attributs) doit compléter `imposer_cibles` et `ETAT_CALIBRATION`. Sinon, ses cibles ne sont pas imposées et `calibration_differente` le signale.
+
+**Les mesures** sont prises aux mêmes images que dans la passation (même `t`), attribuées au même essai, par le même `Passation._enregistrer` (les colonnes ajoutées par une branche suivent). `t_sortie` et `t_affiche` sont ceux d'origine : le rejeu ne mesure pas le temps de calcul. La latence rapportée reste donc celle de la passation, plus l'éventuel retard d'image propre au tracker rejoué (`t_capture`). Les cibles du protocole et la fin des essais de sélection sont celles de `session.json` : un tracker rejoué qui « cliquerait » plus tôt ne raccourcit pas l'essai.
+
+**Fidélité.** `session.json` du rejeu donne, dans `rejeu.ecart_original`, l'écart image par image entre le regard d'origine et le regard rejoué (médiane, p95, max en px, et nombre d'images dont la validité diffère). Mesuré dans `tests/test_banc_rejeu.py`, sur une passation complète faite par `app.main` (calibration v1 réelle avec un point refait, clignements), avec une caméra et un détecteur synthétiques. Un second test y ajoute un recentrage et un point de recalibration au clic, rejoués à l'identique.
+
+| Vidéo | Écart médian | p95 | max | Validité différente |
+| --- | --- | --- | --- | --- |
+| Sans perte (HuffYUV) | 0,0004 px | 0,0006 px | 0,0007 px | 0 |
+| MJPG qualité 95 | 0,3 px | 1,1 px | 1,8 px | 0 |
+
+Sans perte, l'écart restant est l'arrondi à 10⁻⁶ de `mesures.csv` : le rejeu est exact, calibration comprise (même erreur validée). En MJPG, l'écart vient seulement de la compression des images. Sur une vraie vidéo, MediaPipe ajoute la perte MJPG sur les landmarks (≈ 0,2 à 0,7 px d'iris, § 12.6).
+
+Limites : les images perdues à l'enregistrement (`perdues` > 0) ne sont pas rejouées, et le filtre voit un trou que l'original n'avait pas (`images_perdues_enregistrement`). Une passation enregistrée avant le journal (sans `chronologie.csv`) ne se rejoue pas. Seuls les trackers v1 et v2 et leurs variantes de branche se rejouent, pas la simulation ni la souris.
 
 ---
 

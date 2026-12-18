@@ -1,7 +1,7 @@
 # Branche v2.c : d'autres sources de regard vertical — compte rendu (17/12/2026)
 
 But de la branche : [BUT_BRANCHE.md](BUT_BRANCHE.md). Ce document dit ce qui est **mesuré**, ce qui
-reste **hypothétique**, et les **passations** à faire pour conclure. Outils : § 12.6 de
+reste **hypothétique**, et les **passations** à faire pour conclure. Outils : § 12.8 de
 [FONCTIONNEMENT.md](FONCTIONNEMENT.md).
 
 ## 1. En bref

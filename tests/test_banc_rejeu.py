@@ -253,7 +253,7 @@ def passation_enregistree(monkeypatch, monde_synthetique):
         return [fix]
     monkeypatch.setattr(protocole, "construire", court)
 
-    def creer(args, cfg):
+    def creer(args, cfg, h=None):
         from eyetracker.main import creer_tracker
         tr = creer_tracker(cfg.avance, False)
         monde_synthetique.tracker = tr
@@ -336,7 +336,8 @@ def test_rejeu_des_commandes_recentrage_et_recalibration(passation_enregistree, 
     monkeypatch.setattr(monde_synthetique, "read", read)
     dossier = passation_enregistree(tmp_path, "--video", "sans-perte")
     noms = [c["nom"] for c in chronologie.lire_commandes(dossier)]
-    assert noms == ["start_calibration", "recenter", "add_calibration_point"]
+    # le banc sauvegarde la calibration après l'avoir faite : la commande est enregistrée, mais pas rejouée
+    assert noms == ["start_calibration", "save_calibration", "recenter", "add_calibration_point"]
     sortie = rejeu.rejouer(dossier, rapport_html=False, bavard=False)
     session, orig, rej = comparer(dossier, sortie)
     assert session["rejeu"]["commandes"] == 3

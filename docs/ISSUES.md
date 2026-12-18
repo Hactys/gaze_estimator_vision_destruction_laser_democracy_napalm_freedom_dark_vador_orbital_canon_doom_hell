@@ -46,8 +46,10 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | [18](#18) | [ ] ouvert | à discuter | tracker | Après rejet des aberrants, les cibles ne comptent plus toutes autant |
 | [19](#19) | [ ] ouvert | à discuter | banc | La fréquence des clignements est sous-estimée |
 | [20](#20) | [ ] ouvert | basse | banc | « Perte de données : nan % » quand il n'y a aucune mesure |
+| [28](#28) | [ ] ouvert | moyenne | calibration | La calibration riche peut durer plus de 60 s |
 
-Les issues 1 à 16 ont un test `xfail` ; les issues 17 à 20 sont des observations sans test.
+Les issues 1 à 16 et 28 ont un test `xfail` ; les issues 17 à 20 sont des observations sans test. 
+Les issues 21 à 27, communes à toutes les branches v2, sont documentées sur v2.b.
 
 ---
 
@@ -367,3 +369,22 @@ durée réelle. Pas de test.
 
 Sans aucune mesure, le critère est bien classé « non mesuré », mais sa valeur s'affiche « nan % ».
 Même correction que #9. Pas de test.
+
+---
+
+## <a id="28"></a>#28 — La calibration riche peut durer plus de 60 s
+
+**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `résultat faux`
+**Où** : [utils_v2.py:1014](../src/eyetracker/utils_v2.py#L1014) (`CalibrationRiche._finish_point`)
+
+La calibration riche est annoncée pour durer moins de 60 s ; la durée nominale est de 47,1 s. Lorsqu’une cible échoue au premier essai puis réussit à la reprise, le pire cas peut atteindre environ 77 s.
+
+**Reproduire** : chaque cible ratée au premier essai puis réussie à la reprise.
+
+**Attendu** : moins de 60 s. **Obtenu** : environ 77 s.
+
+**Piste** : limiter le temps total des reprises, par exemple en fixant un budget global de reprises, ou simplement annoncer la plage « 47 s – 77 s au pire ».
+
+Trouvé par la vérification des invariants (voir `docs/INVARIANTS.md` sur master).
+
+**Test** : `tests/test_bugs_invariants.py::test_calibration_riche_moins_de_60_s_meme_avec_reprises`

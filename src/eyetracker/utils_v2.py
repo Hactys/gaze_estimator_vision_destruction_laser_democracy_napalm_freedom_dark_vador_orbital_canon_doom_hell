@@ -775,6 +775,7 @@ class GazeTracker:
     distance_calibration, taille_ecran, largeur_ecran_cm (voir utils.GazeTracker), plus head_pose
     (yaw, pitch, roll, distance cm) et calibration_hint.
     """
+    angles_max = (MAX_HEAD_ANGLE_DEG, MAX_HEAD_ANGLE_DEG)   # angles de la tête où la mesure est rejetée
 
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False, head_phase=True,

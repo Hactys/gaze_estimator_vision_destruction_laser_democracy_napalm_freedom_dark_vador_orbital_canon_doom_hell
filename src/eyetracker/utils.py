@@ -27,6 +27,7 @@ from mediapipe.tasks.python import BaseOptions
 from mediapipe.tasks.python.vision import FaceLandmarker, FaceLandmarkerOptions, RunningMode
 
 from . import iris_ellipse
+from .confiance import QUALITE_DELAI_S, Qualite  # noqa: F401 (réexportés : tests et trackers)
 from .chemins import DOSSIER_MODELES
 
 MODEL_URL = (
@@ -95,7 +96,6 @@ LUMIERE_TAILLE = (64, 48)            # image réduite sur laquelle la luminosit�
 QUALITE_PART_TETE = 0.8              # alerte « tête trop tournée » à 80 % de l'angle où la mesure est rejetée
 QUALITE_INSTABLE = 0.05              # médiane des sauts du regard brut d'une image à l'autre (fraction de fenêtre)
 QUALITE_FENETRE = 10                 # images utilisées pour juger l'instabilité
-QUALITE_DELAI_S = 0.6                # un état doit durer ce temps avant d'être affiché (ou effacé)
 QUALITE_VISAGE, QUALITE_TETE = "Visage perdu", "Tête trop tournée"
 QUALITE_SOMBRE, QUALITE_CLAIRE, QUALITE_INSTABLE_TEXTE = "Lumière faible", "Trop de lumière", "Regard instable"
 
@@ -635,22 +635,6 @@ def diagnostic(visage, lum, angles=None, angles_max=(MAX_YAW_DEG, MAX_PITCH_DEG)
     return None
 
 
-class Qualite:
-    """Stabilise le diagnostic dans le temps : un état (ou son absence) n'est adopté qu'après
-    `delai` secondes sans changement. Évite le clignotement de l'alerte (et les redessins complets)."""
-
-    def __init__(self, delai=QUALITE_DELAI_S):
-        self.delai = delai
-        self.etat, self._candidat, self._depuis = None, None, None
-
-    def update(self, mesure, now):
-        if mesure != self._candidat:
-            self._candidat, self._depuis = mesure, now
-        if mesure != self.etat and now - self._depuis >= self.delai:
-            self.etat = mesure
-        return self.etat
-
-
 # --- Sauvegarde de la calibration -------------------------------------------------------------
 class ErreurCalibration(ValueError):
     """Fichier de calibration inutilisable ; le message (court) est affiché à l'écran."""
@@ -990,6 +974,7 @@ class GazeTracker:
     Les commandes (start_calibration, recenter, reset...) sont mises en file et exécutées par le
     thread du tracker au début du step() suivant : on peut les appeler depuis n'importe quel thread.
     """
+    angles_max = (MAX_YAW_DEG, MAX_PITCH_DEG)   # angles de la tête (lacet, tangage) où la mesure est rejetée
 
     def __init__(self, cam_index=0, resolution=(CAM_WIDTH, CAM_HEIGHT), blink_threshold=BLINK_THRESHOLD,
                  min_cutoff=ONE_EURO_MIN_CUTOFF, beta=ONE_EURO_BETA, annotate=False,

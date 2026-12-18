@@ -14,17 +14,22 @@
     eyetracker-banc --analyser resultats_banc/2026-12-09_14h30_v1     # refaire l'analyse / le rapport
     eyetracker-banc --analyser DOSSIER --disposition grille=2x2,zone_morte=30x20   # rejouer les clics autrement
     eyetracker-banc --comparer DOSSIER_V1 DOSSIER_V2                  # tableau comparatif
+    eyetracker-banc --sans-video          # ne pas enregistrer la vidéo de la caméra
+    eyetracker-banc --video sans-perte    # vidéo sans perte (HuffYUV, ≈ 1 Go/min) au lieu de MJPG
+    eyetracker-banc --rejouer DOSSIER [--v1|--v2]   # rejouer un tracker sur la vidéo d'une passation
 
 Déroulé : calibration (touche C de l'application, ≈ 45 s en v1, ≈ 80 s en v2 avec le contrôle de dérive), puis 4 phases de mesure
 (≈ 110 s au total, 130 s au plus) séparées par des pauses au rythme de l'utilisateur. L'ordre et le
 rythme des cibles sont tirés au hasard (graine enregistrée). Résultats dans
 resultats_banc/<date>_<tracker>/ : mesures.csv, session.json, resultats.json, rapport.html, et, quand le
-tracker les fournit, calibration.npz et echantillons_calibration.npz (calibration faite par le banc).
+tracker les fournit, calibration.npz et echantillons_calibration.npz (calibration faite par le banc), et la
+vidéo brute de la caméra (camera.avi, camera_temps.csv ; voir video.py) avec les trackers v1 et v2.
 Avec --etapes, seules les étapes choisies sont passées (la calibration reste faite) : leurs cibles sont
 les mêmes que dans le protocole complet de même graine, et le rapport signale la passation partielle.
 """
 import argparse
 import math
+import shutil
 import sys
 import time
 import webbrowser
@@ -38,7 +43,8 @@ import pygame.gfxdraw
 
 from .. import config
 from ..chemins import DOSSIER_CONFIG
-from . import analyse, protocole, rapport, simulation
+from . import analyse, protocole, rapport, simulation, video
+from . import chronologie, rejeu
 from ..regard.estimateurs import ErreurModele
 
 FPS_SIMULE = 30.0
@@ -539,6 +545,11 @@ def passation(args):
     recal_direct = bool(getattr(args, "recal_direct", False))
     session["recal_direct"] = recal_direct
     dossier = Path(args.sortie) / f"{date.strftime('%Y-%m-%d_%Hh%M')}_{nom}"
+    enregistreur, avert_video = (None, None) if args.sans_video else video.demarrer(
+        tracker, dossier, args.video, duree_s=protocole.duree_max(phases) + 180)   # + calibration et pauses
+    journal = chronologie.Journal(tracker, dossier, enregistreur) if enregistreur is not None else None  # rejeu
+    if journal is not None and Path(chemin).exists():
+        shutil.copy(chemin, dossier / (rejeu.NOMS_CONFIG + Path(chemin).suffix))
 
     p = Passation(cfg, ecran, tracker, rendu, phases, auto=args.auto, session=session, dossier=dossier,
                    recal_direct=recal_direct)
@@ -551,7 +562,8 @@ def passation(args):
             f"(≈ {protocole.duree_totale(phases, cfg.reglages.duree_clic):.0f} s de mesures en tout),",
             "séparées par des pauses : tu reprends quand tu veux avec Espace.",
             "Installe-toi comme pour une utilisation normale, et regarde chaque point sans le quitter des yeux.",
-            "Le curseur n'est pas affiché : c'est voulu, il ne faut pas le suivre."],
+            "Le curseur n'est pas affiché : c'est voulu, il ne faut pas le suivre."]
+            + (["", avert_video] if avert_video else []),
             "Banc de mesure de l'eye tracker", "Espace : commencer   ·   Échap : quitter")
         if calibrable:
             session["calibration"] = p.calibrer()
@@ -562,10 +574,16 @@ def passation(args):
         print(f"Passation interrompue ({e}).")
     finally:
         tracker.close()
+        if enregistreur is not None:
+            session["video"] = enregistreur.arreter()
+        if journal is not None:
+            session["chronologie"] = journal.fermer()
 
     if not p.lignes:
         pygame.quit()
         print("Aucune mesure enregistrée.")
+        if enregistreur is not None:
+            print(f"Vidéo de la caméra : {dossier / video.FICHIER_VIDEO}")
         return
     session["phases"] = [dict(nom=ph.nom, titre=ph.titre, consigne=ph.consigne,
                               essais=[e.vers_dict() for e in ph.essais]) for ph in phases]
@@ -623,6 +641,13 @@ def main(argv=None):
                          "par ex. grille=2x2,zone_morte=30x20 (clés : grille, zone_morte, bandes)")
     ap.add_argument("--derive-y", type=float, metavar="PX_PAR_MIN",
                     help="avec --simulation : dérive verticale lente du regard simulé vers le haut, en px/min")
+    ap.add_argument("--video", choices=sorted(video.FORMATS), default=video.FORMAT_DEFAUT,
+                    help="format de la vidéo de la caméra : mjpg (défaut, ≈ 200 Mo/min en 640x480) "
+                         "ou sans-perte (≈ 1 Go/min)")
+    ap.add_argument("--sans-video", action="store_true", help="ne pas enregistrer la vidéo de la caméra")
+    ap.add_argument("--rejouer", metavar="DOSSIER", help="rejouer un tracker sur la vidéo d'une passation (rejeu.py)")
+    ap.add_argument("--v1", action="store_true", help="avec --rejouer : tracker v1 (défaut : celui de la passation)")
+    ap.add_argument("--nom", help="avec --rejouer : nom du dossier de sortie rejeu_<nom> (défaut : tracker_branche)")
     ap.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.disposition and not args.analyser:
@@ -639,6 +664,17 @@ def main(argv=None):
         r, _ = rapport.generer(args.analyser, session, lignes, figures=not args.sans_figures,
                                disposition=args.disposition)
         afficher_resume(r, Path(args.analyser))
+        return
+    if args.rejouer:
+        try:
+            sortie = rejeu.rejouer(args.rejouer, "v2" if args.v2 else "v1" if args.v1 else None,
+                                   chemin_config=args.config, nom=args.nom, figures=not args.sans_figures)
+        except (rejeu.ErreurRejeu, config.ErreurConfig) as e:
+            print(e)
+            sys.exit(1)
+        print(f"Rejeu : {sortie}/ (rapport.html, mesures.csv, session.json)")
+        if not args.sans_ouvrir and (sortie / "rapport.html").exists():
+            webbrowser.open((sortie / "rapport.html").resolve().as_uri())
         return
     if args.comparer:
         sortie = Path(args.sortie) / "comparaison.html"

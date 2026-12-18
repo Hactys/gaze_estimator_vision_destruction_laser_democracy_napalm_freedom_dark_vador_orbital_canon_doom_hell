@@ -3,6 +3,7 @@
     eyetracker-banc --rejouer resultats_banc/2026-12-18_10h00_v2          # même tracker que la passation
     eyetracker-banc --rejouer DOSSIER --v1                                # un autre tracker
     eyetracker-banc --rejouer DOSSIER --nom essai_filtre                  # nom du dossier de sortie
+    eyetracker-banc --rejouer DOSSIER --modele eth-xgaze-r18:fusion       # tracker « modèle de regard »
 
 Il faut, dans le dossier de la passation : camera.avi et camera_temps.csv (video.py), chronologie.csv et
 commandes.json (chronologie.py), session.json et mesures.csv. Le résultat va dans
@@ -16,7 +17,9 @@ Conception (voir docs/FONCTIONNEMENT.md § 12.7) :
   changent pas, et le rejeu va aussi vite que le tracker calcule.
 - **Les commandes** de la passation sont rejouées au début du même step, horloge à l'instant d'appel.
 - **Les cibles de calibration.** Le tirage aléatoire des cibles est remplacé par les cibles
-  affichées pendant la passation (`imposer_cibles`). Avant chaque step, la machine de calibration
+  affichées pendant la passation (`imposer_cibles`). Si le tracker rejoué a un autre protocole
+  (autre nombre de cibles, ou cibles « tête » ailleurs), sa liste de cibles est remplacée en entier
+  par celle de la vidéo. Avant chaque step, la machine de calibration
   (idx, t0, retries) est recalée sur son état d'origine : un tracker qui garderait ou rejetterait un
   point autrement suit quand même la chronologie de la vidéo, et ne compte ses échantillons que pour la
   cible réellement affichée. Le nombre d'images recalées est rapporté.
@@ -33,6 +36,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..regard.estimateurs import ErreurModele
 from . import analyse, chronologie, protocole, video
 
 PREFIXE = "rejeu_"
@@ -101,10 +105,39 @@ def cibles_par_calibration(chrono):
     return cibles
 
 
-def imposer_cibles(cal, cibles):
+def types_par_calibration(chrono):
+    """{numéro de calibration: {idx: type de cible}} (colonne cal_type ; vide si elle n'existe pas)."""
+    types = {}
+    for li in chrono:
+        if li["calibration"] and li["cal_idx"] is not None and li.get("cal_type"):
+            types.setdefault(li["calibration"], {}).setdefault(int(li["cal_idx"]), li["cal_type"])
+    return types
+
+
+def protocole_different(cal, cibles, types=None):
+    """La calibration `cal` du tracker rejoué suit-elle un autre protocole que celle de la vidéo ?
+    Il faut connaître les types des cibles de la vidéo (`types`, chronologies récentes, trackers dont
+    la calibration a un `kind`) ; oui alors si la vidéo a plus de cibles, ou si un type diffère (une
+    calibration sans types, comme celle du v1, n'a que des cibles « fix »). Sans `types` : non (les
+    cibles sont remplacées une à une, comme avant)."""
+    liste = cal.targets if isinstance(getattr(cal, "targets", None), list) else getattr(cal, "steps", [])
+    if not types:
+        return False
+    if max(cibles) >= len(liste):
+        return True
+    a_soi = (lambda i: "fix") if liste is getattr(cal, "targets", None) else (lambda i: liste[i][1])
+    return any(types.get(i, "fix") != a_soi(i) for i in cibles)
+
+
+def imposer_cibles(cal, cibles, types=None):
     """Remplace les cibles tirées au hasard par celles de la passation. Reconnaît utils.Calibration
     (`targets`) et utils_v2.Calibration3D (`steps` = (cible, type)). Retourne False si la calibration
-    n'a ni l'un ni l'autre (autre protocole : à ajouter ici)."""
+    n'a ni l'un ni l'autre (autre protocole : à ajouter ici).
+
+    `types` ({idx: « fix » | « head »}, colonne cal_type de la chronologie) : s'il est donné et que le protocole diffère
+    (protocole_different : tracker rejoué autre que celui de la passation), la liste est remplacée en
+    entier par les cibles de la vidéo, avec leur type, et la calibration accepte jusqu'à 2 cibles
+    fixes ratées (`min_points`). Les consignes de plissement (`plisse`) sont alors oubliées."""
     if cal is None or not cibles:
         return False
     if isinstance(getattr(cal, "targets", None), list):
@@ -113,6 +146,25 @@ def imposer_cibles(cal, cibles):
         liste, cle = cal.steps, 0
     else:
         return False
+    if protocole_different(cal, cibles, types):
+        types = types or {}
+        n = max(cibles) + 1
+        nouvelle = []
+        for i in range(n):
+            c = tuple(cibles.get(i, cibles[max(k for k in cibles if k <= i)] if any(k <= i for k in cibles)
+                                 else cibles[min(cibles)]))
+            if cle is None:
+                nouvelle.append(c)
+            else:
+                t = types.get(i) or (liste[i][1] if i < len(liste) else "fix")
+                nouvelle.append((c, t, *(liste[i][2:] if i < len(liste) else ())))
+        liste[:] = nouvelle
+        n_fix = sum(1 for e in nouvelle if cle is None or e[1] == "fix")
+        if hasattr(cal, "min_points"):
+            cal.min_points = max(1, min(cal.min_points, n_fix - 2))
+        if isinstance(getattr(cal, "plisse", None), set):
+            cal.plisse = set()
+        return True
     for idx, c in cibles.items():
         if 0 <= idx < len(liste):
             liste[idx] = tuple(c) if cle is None else (tuple(c), *liste[idx][1:])
@@ -149,6 +201,30 @@ def terminer_calibration(cal):
 
 
 # --- Rejeu ---------------------------------------------------------------------------------------
+FUSIONS_MODELE = ("modele", "hybride", "fusion")
+
+
+def tracker_de_la_session(session):
+    """(version, modele) du tracker de la passation : ("v1" | "v2", None), ou ("v2", "NOM[:fusion]")
+    pour le tracker « modèle de regard » (clé `modele` de session.json, sinon relu dans le nom
+    « regard-NOM[-fusion] » donné par le banc)."""
+    if session.get("modele"):
+        return "v2", str(session["modele"])
+    t = str(session.get("tracker") or "")
+    if not t.startswith("regard-"):
+        return (t or None), None
+    reste = t[len("regard-"):]
+    for f in FUSIONS_MODELE:
+        if reste.endswith("-" + f):
+            return "v2", f"{reste[:-len(f) - 1]}:{f}"
+    return "v2", reste
+
+
+def nom_tracker(version, modele):
+    """Nom du tracker, comme le banc le donne à une passation : v1, v2 ou regard-NOM[-fusion]."""
+    return "regard-" + modele.replace(":", "-") if modele else version
+
+
 def config_de_la_passation(dossier):
     """Copie de la configuration enregistrée au début de la passation, ou None."""
     copies = sorted(Path(dossier).glob(NOMS_CONFIG + ".*"))
@@ -225,12 +301,14 @@ def ecart(originales, rejouees, w, h):
 
 
 def rejouer(dossier, version=None, cfg=None, chemin_config=None, nom=None, fabrique=None, rapport_html=True,
-            figures=False, bavard=True):
+            figures=False, bavard=True, modele=None):
     """Rejoue un tracker sur la vidéo de la passation `dossier`. Retourne le dossier de sortie.
 
-    version : "v1" ou "v2" (défaut : celle de la passation). cfg : configuration (défaut : copie de la
-    passation, sinon config/ du dépôt). fabrique(cfg, version) : construit le tracker (défaut :
-    main.creer_tracker) ; ouvrir_camera y rend la vidéo. nom : suffixe du dossier rejeu_<nom>."""
+    version : "v1" ou "v2" ; modele : "NOM[:fusion|:hybride]" (tracker « modèle de regard », regard/) ;
+    sans l'un ni l'autre, le tracker de la passation (tracker_de_la_session). cfg : configuration
+    (défaut : copie de la passation, sinon config/ du dépôt). fabrique(cfg, version) : construit le
+    tracker (défaut : main.creer_tracker) ; `version` y vaut v1, v2 ou regard-NOM[-fusion] ;
+    ouvrir_camera y rend la vidéo. nom : suffixe du dossier rejeu_<nom>."""
     dossier = Path(dossier)
     manquants = [f for f in (video.FICHIER_VIDEO, video.FICHIER_TEMPS, chronologie.FICHIER_CHRONOLOGIE,
                              "session.json", "mesures.csv") if not (dossier / f).exists()]
@@ -240,9 +318,14 @@ def rejouer(dossier, version=None, cfg=None, chemin_config=None, nom=None, fabri
                              if chronologie.FICHIER_CHRONOLOGIE in manquants or video.FICHIER_VIDEO in manquants
                              else ""))
     session, originales = analyse.charger(dossier)
-    version = version or session.get("tracker")
+    if modele:
+        version = "v2"
+    elif version is None:
+        version, modele = tracker_de_la_session(session)
     if version not in ("v1", "v2"):
-        raise ErreurRejeu(f"tracker {version!r} : seuls v1 et v2 se rejouent (préciser --v1 ou --v2)")
+        raise ErreurRejeu(f"tracker {version!r} : seuls v1, v2 et --modele se rejouent "
+                          "(préciser --v1, --v2 ou --modele NOM[:fusion])")
+    version = nom_tracker(version, modele)
     if cfg is None:
         cfg, chemin_config = charger_config(dossier, chemin_config)
     chrono = chronologie.lire_chronologie(dossier)
@@ -252,6 +335,7 @@ def rejouer(dossier, version=None, cfg=None, chemin_config=None, nom=None, fabri
     par_lecture = {li["lecture"]: li for li in chrono}
     par_pas = {li["pas"]: li for li in chrono}
     cibles = cibles_par_calibration(chrono)
+    types = types_par_calibration(chrono)
     lecture_de_t = {round(li["t"], 6): li["lecture"] for li in chrono}
     a_mesurer = {}
     for o in originales:
@@ -267,7 +351,7 @@ def rejouer(dossier, version=None, cfg=None, chemin_config=None, nom=None, fabri
     from .app import INFOS_CALIBRATION, Passation
     if fabrique is None:
         def fabrique(cfg, version):
-            return main.creer_tracker(cfg.avance, version == "v2")
+            return main.creer_tracker(cfg.avance, version == "v2", None, modele)
 
     camera = video.CameraVideo(dossier / video.FICHIER_VIDEO)
     horloge = Horloge(chrono[0]["t"])
@@ -277,7 +361,10 @@ def rejouer(dossier, version=None, cfg=None, chemin_config=None, nom=None, fabri
     lignes, statut_calibration, infos_calibration = [], None, {}
     t0_rejeu = time.perf_counter()
     with horloge_injectee(horloge), camera_imposee(camera):
-        tracker = fabrique(cfg, version)
+        try:
+            tracker = fabrique(cfg, version)
+        except ErreurModele as e:            # poids absents, onnxruntime manquant…
+            raise ErreurRejeu(f"tracker {version} : {e}") from e
         if hasattr(tracker, "calibration_file"):
             tracker.calibration_file = None          # jamais d'écriture dans calibration/
         if infos_chrono.get("start_time") is not None and hasattr(tracker, "start_time"):
@@ -309,10 +396,10 @@ def rejouer(dossier, version=None, cfg=None, chemin_config=None, nom=None, fabri
                         if c["nom"] == "start_calibration":
                             n_cal += 1
                             stats["calibrations"] += 1
-                            cib = cibles.get(n_cal, {})
+                            cib, typ = cibles.get(n_cal, {}), types.get(n_cal, {})
 
-                            def imposer(cib=cib):
-                                if imposer_cibles(tracker.cal, cib):
+                            def imposer(cib=cib, typ=typ):
+                                if imposer_cibles(tracker.cal, cib, typ):
                                     stats["cibles_imposees"] += len(cib)
                             tracker._cmds.put(imposer)       # juste après la création de la calibration
                 horloge.t = li["t"]
@@ -375,7 +462,8 @@ def rejouer(dossier, version=None, cfg=None, chemin_config=None, nom=None, fabri
         nouvelle.update(analyse.sans_prives(infos_calibration))
     nouvelle["calibration"] = statut_calibration
     nouvelle["tracker"] = f"{version} rejoué" + (f" ({code['branche']}@{code['commit']})" if code.get("commit") else "")
-    nouvelle["rejeu"] = dict(source=str(dossier), tracker=version, config=chemin_config, version_code=code,
+    nouvelle["rejeu"] = dict(source=str(dossier), tracker=version, modele=modele, config=chemin_config,
+                             tracker_passation=session.get("tracker"), version_code=code,
                              version_code_passation=infos_chrono.get("version_code"),
                              date=time.strftime("%Y-%m-%d %H:%M"), **stats,
                              ecart_original=ecart(originales, lignes, w, h))

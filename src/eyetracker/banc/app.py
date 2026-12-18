@@ -16,7 +16,7 @@
     eyetracker-banc --comparer DOSSIER_V1 DOSSIER_V2                  # tableau comparatif
     eyetracker-banc --sans-video          # ne pas enregistrer la vidéo de la caméra
     eyetracker-banc --video sans-perte    # vidéo sans perte (HuffYUV, ≈ 1 Go/min) au lieu de MJPG
-    eyetracker-banc --rejouer DOSSIER [--v1|--v2]   # rejouer un tracker sur la vidéo d'une passation
+    eyetracker-banc --rejouer DOSSIER [--v1|--v2|--modele NOM[:fusion]]   # rejouer un tracker sur la vidéo
 
 Déroulé : calibration (touche C de l'application, ≈ 45 s en v1, ≈ 80 s en v2 avec le contrôle de dérive), puis 4 phases de mesure
 (≈ 110 s au total, 130 s au plus) séparées par des pauses au rythme de l'utilisateur. L'ordre et le
@@ -543,6 +543,8 @@ def passation(args):
         fixation=params_fixation(cfg), recalibration=params_recalibration(cfg), etapes=etapes)
     recal_direct = bool(getattr(args, "recal_direct", False))
     session["recal_direct"] = recal_direct
+    if getattr(args, "modele", None):
+        session["modele"] = args.modele      # le rejeu reconstruit le même tracker (rejeu.tracker_de_la_session)
     dossier = Path(args.sortie) / f"{date.strftime('%Y-%m-%d_%Hh%M')}_{nom}"
     enregistreur, avert_video = (None, None) if args.sans_video else video.demarrer(
         tracker, dossier, args.video, duree_s=protocole.duree_max(phases) + 180)   # + calibration et pauses
@@ -667,7 +669,8 @@ def main(argv=None):
     if args.rejouer:
         try:
             sortie = rejeu.rejouer(args.rejouer, "v2" if args.v2 else "v1" if args.v1 else None,
-                                   chemin_config=args.config, nom=args.nom, figures=not args.sans_figures)
+                                   chemin_config=args.config, nom=args.nom, figures=not args.sans_figures,
+                                   modele=args.modele)
         except (rejeu.ErreurRejeu, config.ErreurConfig) as e:
             print(e)
             sys.exit(1)

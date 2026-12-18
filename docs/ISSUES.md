@@ -46,8 +46,17 @@ plante, **moyenne** = résultat faux ou erreur qui n'apparaît qu'à l'usage, **
 | [18](#18) | [ ] ouvert | à discuter | tracker | Après rejet des aberrants, les cibles ne comptent plus toutes autant |
 | [19](#19) | [ ] ouvert | à discuter | banc | La fréquence des clignements est sous-estimée |
 | [20](#20) | [ ] ouvert | basse | banc | « Perte de données : nan % » quand il n'y a aucune mesure |
+| [21](#21) | [ ] ouvert | haute | interface | Des bandes latérales très étroites font planter l'affichage |
+| [22](#22) | [ ] ouvert | moyenne | tracker | Le thread du tracker meurt sans mettre `alive` à False |
+| [23](#23) | [ ] ouvert | moyenne | tracker | Une calibration sans aucune observation bloque l'écran de calibration |
+| [24](#24) | [ ] ouvert | moyenne | main | Verrou des yeux : un seul clin d'œil volontaire suffit à le lever |
+| [25](#25) | [ ] ouvert | basse | main | La tolérance de sortie retarde le clic suivant |
+| [26](#26) | [ ] ouvert | à discuter | main | Le rechargement à chaud modifie le tracker depuis la boucle principale |
+| [27](#27) | [ ] ouvert | basse | fixation | Deux pics opposés font repartir la fixation |
 
-Les issues 1 à 16 ont un test `xfail` ; les issues 17 à 20 sont des observations sans test.
+Les issues 1 à 16 et 21 à 27 ont un test `xfail` ; les issues 17 à 20 sont des observations sans test.
+Les issues 21 à 27 viennent de la vérification des invariants (`docs/INVARIANTS.md` sur master) ;
+elles touchent toutes les branches v2.
 
 ---
 
@@ -367,3 +376,174 @@ durée réelle. Pas de test.
 
 Sans aucune mesure, le critère est bien classé « non mesuré », mais sa valeur s'affiche « nan % ».
 Même correction que #9. Pas de test.
+
+---
+
+## <a id="21"></a>#21 — Des bandes latérales très étroites font planter l'affichage
+
+**État** : ouvert · **Priorité** : haute · **Étiquettes** : `plantage`, `validation`
+**Où** : [interface.py:73](../src/eyetracker/interface.py#L73) (`Disposition.__init__`),
+[interface.py:200](../src/eyetracker/interface.py#L200) (`Rendu._sprite_bande`),
+[config.py:98](../src/eyetracker/config.py#L98) (bornes)
+
+La validation accepte `ecran.largeur_bandes` de 0 à 30 %. Mais la bande dessinée fait
+`bande - marge - marge // 2` pixels : avec 1 %, cette largeur est négative dès que la marge
+(1,2 % du petit côté) dépasse la bande, par exemple en 1280×1024 ou en 800×600.
+`pygame.Surface` lève alors « Invalid resolution for Surface » et l'application plante à
+l'affichage. La branche loupe-regard force la largeur à 1 px : elle ne plante plus, mais la bande
+chevauche alors la carte voisine.
+
+**Reproduire** : `ecran: {largeur_bandes: 1}` dans la config, fenêtre de 1280×1024, lancer
+`eyetracker --souris`.
+
+**Attendu** : la configuration est refusée avec un message, ou la bande est simplement absente.
+**Obtenu** : `pygame.error` au premier affichage.
+
+**Piste** : refuser à la validation une bande plus étroite que deux marges, ou ne pas créer de bande
+(pas de défilement) quand elle n'a pas la place.
+
+**Test** : `tests/test_bugs_invariants.py::test_bandes_tres_etroites_ne_plantent_pas`
+
+---
+
+## <a id="22"></a>#22 — Le thread du tracker meurt sans mettre `alive` à False
+
+**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `plantage`
+**Où** : [utils_v2.py:849](../src/eyetracker/utils_v2.py#L849) (`GazeTracker._run`)
+
+`_run` ne passe `alive` à False que si `step()` renvoie False (caméra perdue). Une exception
+imprévue dans `step()` (MediaPipe, OpenCV, ajustement, voir #23) termine le thread, mais `alive`
+reste vrai. `main.py` boucle sur `while tracker.alive` : l'application continue, sans regard, sans
+message, et l'écran reste figé sur son dernier état.
+
+**Reproduire** : remplacer `step` par une fonction qui lève une exception, lancer `_run`.
+
+**Attendu** : `alive` passe à False et la boucle principale s'arrête avec un message.
+**Obtenu** : `alive` reste vrai.
+
+**Piste** : `try/finally` dans `_run` qui met `alive` à False et affiche l'exception.
+
+**Test** : `tests/test_bugs_invariants.py::test_thread_mort_met_alive_a_false`
+
+---
+
+## <a id="23"></a>#23 — Une calibration sans aucune observation bloque l'écran de calibration
+
+**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `plantage`
+**Où** : [utils_v2.py:637](../src/eyetracker/utils_v2.py#L637) (`Calibration3D.fit`),
+[utils_v2.py:1030](../src/eyetracker/utils_v2.py#L1030) (`GazeTracker._finish_calibration`)
+
+`_finish_calibration` n'attrape que `np.linalg.LinAlgError` et `ValueError`. Si `HeadModel.observe`
+renvoie None pour toutes les images de la calibration, les observations sont vides et `fit` lève
+`IndexError` dans `GeoGazeModel.predict_with`. Le thread du tracker meurt (voir #22) avec
+`tracker.cal` encore rempli : `calibrating` reste vrai et l'écran de calibration ne se ferme plus.
+Le cas est rare, mais le même chemin existe sur master.
+
+**Reproduire** : remplacer `HeadModel.build` par un modèle dont `observe` renvoie toujours None, puis
+appeler `fit` sur une calibration de 12 cibles.
+
+**Attendu** : « Calibration échouée », comme quand il manque des cibles. **Obtenu** : `IndexError`.
+
+**Piste** : dans `fit`, renvoyer None quand il reste moins de `CAL_MIN_POINTS` cibles fixes après
+`observe` et le rejet des aberrants.
+
+**Test** : `tests/test_bugs_invariants.py::test_fit_sans_observation_echoue_proprement`
+
+---
+
+## <a id="24"></a>#24 — Verrou des yeux : un seul clin d'œil volontaire suffit à le lever
+
+**État** : ouvert · **Priorité** : moyenne · **Étiquettes** : `résultat faux`
+**Où** : [main.py:243](../src/eyetracker/main.py#L243) (`VerrouYeux.update`)
+
+La docstring demande deux clins d'œil du même œil, l'autre restant ouvert tout du long ; si l'autre
+se ferme aussi, ce n'est pas un clin. Deux cas le contredisent :
+
+- en sortant du repos, les yeux se rouvrent rarement en même temps. Si le gauche se rouvre 0,1 s
+  avant le droit, le droit est vu comme « fermé, l'autre ouvert, puis rouvert » : c'est déjà un
+  clin. Un seul clin volontaire du droit lève ensuite le verrou ;
+- quand les deux yeux sont fermés, le début du clin est oublié ; mais si l'autre œil se rouvre avant
+  le premier, le clin repart de cet instant et compte, alors que l'autre œil s'est fermé pendant ce
+  temps.
+
+**Reproduire** : yeux fermés 4 s, rouvrir le gauche puis le droit, puis un clin de l'œil droit.
+
+**Attendu** : verrou toujours actif. **Obtenu** : verrou levé.
+
+**Piste** : après l'activation, ne compter un clin qu'une fois les deux yeux vus ouverts ensemble ;
+garder pour chaque clin un drapeau « l'autre œil s'est fermé » qui l'annule.
+
+**Tests** : `tests/test_bugs_invariants.py::test_verrou_reouverture_decalee_ne_compte_pas_comme_clin`,
+`::test_verrou_clin_ne_compte_pas_si_l_autre_oeil_se_ferme`
+
+---
+
+## <a id="25"></a>#25 — La tolérance de sortie retarde le clic suivant
+
+**État** : ouvert · **Priorité** : basse · **Étiquettes** : `à discuter`
+**Où** : [main.py:88](../src/eyetracker/main.py#L88) (`Selecteur`),
+[config.py:105](../src/eyetracker/config.py#L105) (bornes)
+
+La docstring du `Selecteur` promet que la période de grâce ne retarde pas le clic suivant. C'est vrai
+tant que `reglages.tolerance_sortie` est plus petite que `reglages.duree_clic`. Or les bornes
+permettent une tolérance de 2 s avec une durée de clic de 0,2 s : la nouvelle case n'est adoptée
+qu'à la fin de la grâce, et le clic arrive au bout de max(durée, grâce).
+
+**Reproduire** : `Selecteur(grace=1.0)`, fixer la case 0 pendant 2 s, puis la case 1 avec une durée
+de clic de 0,3 s.
+
+**Attendu** : clic sur la case 1 au bout de 0,3 s. **Obtenu** : au bout d'environ 1 s.
+
+**Piste** : refuser `tolerance_sortie >= duree_clic` à la validation, ou corriger la docstring.
+
+**Test** : `tests/test_bugs_invariants.py::test_grace_ne_retarde_pas_le_clic_suivant`
+
+---
+
+## <a id="26"></a>#26 — Le rechargement à chaud modifie le tracker depuis la boucle principale
+
+**État** : ouvert · **Priorité** : à discuter · **Étiquettes** : `à discuter`
+**Où** : [main.py:404](../src/eyetracker/main.py#L404) (`appliquer_au_tracker`)
+
+Quand `avance.recalibration_points_max` change, la boucle principale recopie `tracker.recal_points`
+dans une nouvelle `deque` et l'affecte au tracker. C'est contraire à la règle des threads (seul le
+thread du tracker modifie son état). Un point de recalibration ajouté par le thread du tracker entre
+la copie et l'affectation est perdu. La fenêtre est très courte et le cas rare (changer ce réglage
+pendant un clic), mais la règle est violée. Les autres réglages écrits au même endroit sont des
+valeurs simples, sans risque. La branche v2.g a déjà fait passer le réglage des filtres par
+`tracker._cmds`.
+
+**Reproduire** : appeler `appliquer_au_tracker` avec un `recalibration_points_max` différent, et
+comparer l'objet `recal_points` avant et après.
+
+**Attendu** : le changement passe par une commande de `tracker._cmds`. **Obtenu** : `recal_points`
+est remplacé tout de suite par la boucle principale.
+
+**Piste** : mettre ce remplacement dans une commande, comme v2.g pour les filtres.
+
+**Test** : `tests/test_bugs_invariants.py::test_rechargement_ne_remplace_pas_recal_points_hors_du_thread`
+
+---
+
+## <a id="27"></a>#27 — Deux pics opposés font repartir la fixation
+
+**État** : ouvert · **Priorité** : basse · **Étiquettes** : `résultat faux`
+**Où** : [fixation.py:87](../src/eyetracker/fixation.py#L87) (`Fixation._mouvement`),
+[fixation.py:96](../src/eyetracker/fixation.py#L96) (`Fixation.update`)
+
+Le module promet qu'un échantillon isolé en mouvement est ignoré : une saccade n'est confirmée
+qu'après deux échantillons consécutifs en mouvement. Mais le deuxième est comparé à la fixation, pas
+au premier. Deux pics en sens opposés (paupière qui descend puis remonte, regard brut qui saute vers
+le bas puis vers le haut) « confirment » une saccade : la fixation repart de zéro sur le second pic,
+une position fausse, et la case visée peut changer.
+
+**Reproduire** : fixation établie en (0,5 ; 0,5), puis deux échantillons en (0,5 ; 0,7) et
+(0,5 ; 0,3).
+
+**Attendu** : fixation gardée en (0,5 ; 0,5). **Obtenu** : nouvelle fixation sur (0,5 ; 0,3), pas
+encore établie.
+
+**Piste** : ne confirmer la saccade que si les échantillons en attente sont proches entre eux
+(dispersion de la fixation), sinon les jeter comme aberrants.
+
+**Test** : `tests/test_bugs_invariants.py::test_deux_pics_opposes_ne_cassent_pas_la_fixation`

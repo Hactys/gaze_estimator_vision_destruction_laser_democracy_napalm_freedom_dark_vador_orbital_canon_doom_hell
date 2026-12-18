@@ -61,6 +61,7 @@ vérifiés (`onnx.checker`, pas de données externes) avant d'être copiés.
 ```bash
 eyetracker --modele eth-xgaze-r18               # application
 eyetracker --modele eth-xgaze-r18:hybride       # θ (horizontal) de l'iris, φ (vertical) du modèle
+eyetracker --modele eth-xgaze-r18:fusion        # v2 et modèle combinés selon leur fiabilité (recommandé)
 eyetracker-banc --modele eth-xgaze-r18          # banc de mesure en direct (passation « regard-eth-xgaze-r18 »)
 eyetracker-banc --modele eth-xgaze-r18 --recal-direct
 ```
@@ -68,6 +69,13 @@ eyetracker-banc --modele eth-xgaze-r18 --recal-direct
 La calibration (touche C) dure environ 45 s : 9 cibles fixes, puis 3 cibles en bougeant doucement la
 tête, puis le contrôle de dérive de la v2. Elle est sauvegardée dans
 `calibration/calibration_regard_<nom>_<fusion>.npz`, à part de celle de la v2.
+
+**Fusion** (`:fusion`) : la v2 et le modèle sont calibrés chacun de leur côté, puis combinés image
+par image selon leur fiabilité, apprise à la calibration, par axe ; le modèle corrige aussi la dérive
+lente de la v2. Le réseau peut ne tourner qu'**une image sur N** (`avance.modele_une_image_sur` dans la
+configuration, 1 par défaut) : la v2 assure les images intermédiaires. C'est la configuration à
+essayer sur le Raspberry Pi 5 (N = 3). Fonctionnement : § 6.13 de FONCTIONNEMENT.md ; mesures :
+[fusion_v2_modele_2026-12-18.md](fusion_v2_modele_2026-12-18.md).
 
 Si les poids manquent ou si onnxruntime n'est pas installé, l'application et le banc affichent ce
 qu'il faut faire, par exemple :
@@ -95,6 +103,13 @@ colonnes `t,x,y[,groupe]` (instant en secondes depuis le début de la vidéo, ci
 Sans vérité 3D, seules les erreurs en px sont calculées. Le format exact dépendra de
 l'enregistrement vidéo du banc, en cours sur `master` : il suffira d'écrire la `Source` qui lit
 `mesures.csv` et la vidéo (voir `regard/donnees.py`).
+
+**Banc de la fusion** (après `arbitrer`, il réutilise `mesures_v2.npz` et `regard_NOM.npz`) :
+
+```bash
+OMP_NUM_THREADS=2 PYTHONPATH=src venv/bin/python -m eyetracker.regard fusion resultats_banc/arbitrage_regard \
+    --modele eth-xgaze-r18 --repetitions 2      # ≈ 10 min ; écrit fusion_NOM.md et fusion_NOM.json
+```
 
 ### Ce que mesure l'arbitrage
 

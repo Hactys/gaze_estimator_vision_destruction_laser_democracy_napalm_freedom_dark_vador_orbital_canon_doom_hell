@@ -3,6 +3,11 @@
 Branche partie de `v2.f-gaze-model` le 18/12/2026. Ce fichier dit **ce qu'on cherche à obtenir**,
 pas comment : la méthode est libre.
 
+> **État (18/12)** : fusion `--modele NOM:fusion`, réglage `avance.modele_une_image_sur` et banc de
+> la fusion faits ; résultats et recommandation dans
+> [fusion_v2_modele_2026-12-18.md](fusion_v2_modele_2026-12-18.md). Reste à confirmer par des
+> passations réelles (§ 6 de ce compte rendu).
+
 ## Le problème
 
 `v2.f` a comparé la v2 (iris + modèle géométrique 3D) à 8 modèles de regard préentraînés sur

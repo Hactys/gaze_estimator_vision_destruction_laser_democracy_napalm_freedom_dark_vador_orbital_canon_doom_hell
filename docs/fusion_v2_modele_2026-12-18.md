@@ -256,17 +256,32 @@ latence) et des images par seconde plus élevées.
 (`python -c "from eyetracker.regard.arbitrage import mesurer_temps; print(mesurer_temps('eth-xgaze-r18', (2, 4)))"`),
 puis faire le point 2 avec N = 3, et N = 5 si le Pi ne tient pas.
 
-**4. Rejouer sur vidéo**, dès que le banc de rejeu sait rejouer le tracker « modèle de regard »
-(aujourd'hui, `rejeu.rejouer` n'accepte que `v1` et `v2`, voir § 12.7 de FONCTIONNEMENT.md).
-Chaque passation v2 enregistrée deviendra un banc de la fusion sur de vraies vidéos :
+**4. Comparer v2, modèle et fusion sur exactement les mêmes images** (banc de rejeu, § 12.7 de
+FONCTIONNEMENT.md). Une passation enregistrée avec sa vidéo, avec n'importe quel tracker, est rejouée
+par les autres :
 
 ```bash
-eyetracker-banc --rejouer resultats_banc/<passation_v2>      # puis, quand ce sera possible : avec --modele …:fusion
+eyetracker-banc --v2 --recal-direct                                   # une passation avec vidéo (DOSSIER)
+eyetracker-banc --rejouer DOSSIER --modele eth-xgaze-r18
+eyetracker-banc --rejouer DOSSIER --modele eth-xgaze-r18:fusion
+eyetracker-banc --comparer DOSSIER DOSSIER/rejeu_regard-eth-xgaze-r18_<branche> \
+    DOSSIER/rejeu_regard-eth-xgaze-r18-fusion_<branche>
 ```
 
-`banc_fusion.evaluer_trace` est prête pour ces traces : il prend l'instant, la cible, et les points
-de la v2 et du modèle image par image (`tracker.sources_regard`), et compare v2, modèle et fusion avec
-le réseau une image sur N, sans rien simuler.
+Pour une passation faite avec `--modele …:fusion`, `eyetracker-banc --rejouer DOSSIER` rejoue le
+même tracker, et `--v2` rejoue la v2 sur les mêmes images. Pour comparer les valeurs de N, mettre
+`modele_une_image_sur` dans une copie de la configuration et la donner au rejeu
+(`eyetracker-banc --rejouer DOSSIER --modele eth-xgaze-r18:fusion --nom fusion_n3 config_n3.yaml`).
+Le rejeu croisé garde la calibration et le protocole de la vidéo : un tracker qui a d'habitude une
+autre grille de calibration est calibré sur les cibles réellement affichées.
+
+Vitesse du rejeu avec le vrai réseau (PC, 2 fils) : environ 35 ms par image avec le réseau à chaque
+image, environ 23 ms avec une image sur 3. Une passation de 5 minutes se rejoue donc en 4 à
+6 minutes.
+
+`banc_fusion.evaluer_trace` peut en plus comparer v2, modèle et fusion pour plusieurs N sans
+relancer MediaPipe, à partir d'une trace image par image (`tracker.sources_regard` : instant, point
+v2, point modèle).
 
 ## 7. Annexe : reproduire
 

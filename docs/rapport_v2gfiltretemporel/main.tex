@@ -1,0 +1,293 @@
+\documentclass[11pt,a4paper]{article}
+
+% --- Langue, polices ---------------------------------------------------------------------------
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{csquotes}
+\setlength{\emergencystretch}{3em}
+
+% --- Maths -------------------------------------------------------------------------------------
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{siunitx}
+\sisetup{locale=FR, group-minimum-digits=4}
+
+% --- Tableaux, listes --------------------------------------------------------------------------
+\usepackage{booktabs,tabularx,longtable,array}
+\usepackage{enumitem}
+\setlist{itemsep=2pt, topsep=4pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+% --- Figures -----------------------------------------------------------------------------------
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.misc,fit,calc,backgrounds,babel}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{float}
+\usepackage{caption}
+
+% --- Code et algorithmes -----------------------------------------------------------------------
+\usepackage{listings}
+\usepackage[ruled,vlined,linesnumbered,french]{algorithm2e}
+\usepackage[most]{tcolorbox}
+
+\definecolor{codebg}{RGB}{246,247,250}
+\definecolor{codekw}{RGB}{0,70,160}
+\definecolor{codecom}{RGB}{110,110,110}
+\definecolor{codestr}{RGB}{160,60,0}
+\definecolor{accent}{RGB}{79,142,247}
+\definecolor{doux}{RGB}{120,126,140}
+
+\lstset{
+  language=Python, basicstyle=\ttfamily\small, keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecom}\itshape, stringstyle=\color{codestr}, backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{black!15}, breaklines=true, columns=fullflexible, keepspaces=true,
+  showstringspaces=false, xleftmargin=4pt, xrightmargin=4pt, aboveskip=8pt, belowskip=8pt,
+  literate={é}{{\'e}}1 {è}{{\`e}}1 {ê}{{\^e}}1 {à}{{\`a}}1 {â}{{\^a}}1 {ç}{{\c{c}}}1
+           {ù}{{\`u}}1 {û}{{\^u}}1 {ô}{{\^o}}1 {î}{{\^i}}1 {ï}{{\"i}}1 {É}{{\'E}}1 {À}{{\`A}}1
+           {œ}{{\oe}}1 {«}{{\guillemotleft}}1 {»}{{\guillemotright}}1 {→}{{$\to$}}1
+           {θ}{{$\theta$}}1 {φ}{{$\varphi$}}1 {·}{{$\cdot$}}1 {×}{{$\times$}}1
+}
+
+% --- Encadrés ----------------------------------------------------------------------------------
+\newtcolorbox{origine}[1][]{colback=accent!6, colframe=accent!60, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Origine des valeurs}, #1}
+\newtcolorbox{attention}[1][]{colback=orange!7, colframe=orange!70!black, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Point d'attention}, #1}
+
+% --- Raccourcis --------------------------------------------------------------------------------
+% \code{...} : texte machine, coupable après _ . / (sans casser les identifiants ailleurs)
+\ExplSyntaxOn
+\cs_new_protected:Npn \projet_code:n #1
+  {
+    \str_set:Nn \l_tmpa_str {#1}
+    \str_map_inline:Nn \l_tmpa_str
+      { ##1 \str_if_in:nnT { _./ } {##1} { \allowbreak } }
+  }
+\DeclareRobustCommand{\code}[1]{\texttt{\projet_code:n{#1}}}
+\DeclareRobustCommand{\fichier}[1]{\texttt{\projet_code:n{#1}}}
+\ExplSyntaxOff
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\T}{^{\top}}
+\DeclareMathOperator{\atantwo}{atan2}
+\DeclareMathOperator{\med}{med}
+\DeclareMathOperator{\MAD}{MAD}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\sign}{sign}
+
+\title{\textbf{Branche \code{v2.g-filtre-temporel}}\\[4pt]
+  \large Filtres temporels du regard : fonctionnement, choix techniques, résultats}
+\author{Projet vision -- ISAE}
+\date{20 décembre 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+La branche \code{v2.g-filtre-temporel} (base : \code{v2.b}) cherchait un filtre du regard qui lisse fort en fixation et suit vite sur une saccade, là où le One Euro fait un seul compromis. Elle ajoute deux filtres (\code{saccade} et \code{kalman}) derrière le réglage \code{avance.filtre_regard}, et un outil de rejeu hors ligne sur les passations enregistrées. Le résultat mesuré hors ligne est négatif : aucun filtre n'atteint l'objectif de $-30\,\%$ de bruit en fixation, et le One Euro reste le défaut. Ce document décrit le code ajouté, les choix faits et ce qui reste à confirmer en réel.
+\end{abstract}
+
+\section{Objectif et problème de départ}
+
+Le regard brut (sortie du tracker v1 ou v2) passe dans \code{SortieRegard}, qui rejette les sauts impossibles puis applique un filtre One Euro par axe. Ce filtre règle sa coupure selon la vitesse : basse au repos (lissage fort), haute en mouvement (peu de retard). Mais il n'a qu'un seul couple (\code{filtre_stabilite}, \code{filtre_reactivite}).
+
+Le but de la branche (\fichier{docs/BUT_BRANCHE.md}) cite la passation v2 du 16/12 à 10h42 : écart-type en fixation de \SI{36}{px} (x) et \SI{88}{px} (y), retard total de \SI{95}{ms}, temps de montée de \SI{0,46}{s} sur un saut de cible. Les critères de réussite étaient :
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}L L@{}}
+\toprule Critère & Objectif \\ \midrule
+Écart-type en fixation & $-30\,\%$ au moins \\
+Temps de montée sur un saut & pas plus long que le brut $+\SI{50}{ms}$ \\
+Retard total / en poursuite & $\le$ One Euro \\
+Clics réussis / mauvaises cases & $\ge$ / $\le$ One Euro (rejeu de \code{Selecteur}) \\ \bottomrule
+\end{tabularx}
+\end{center}
+
+Contraintes : le One Euro reste le défaut tant que rien n'est mesuré \emph{en réel}, et les interfaces des trackers (v1, v2, souris, simulé) ne changent pas.
+
+\section{Vue d'ensemble des modifications}
+
+\subsection{Ce qui change}
+
+Les changements propres à la branche (commits \code{e37c2df}, \code{d2fb2fa}, \code{f379b38}) sont modestes ; le reste du \code{diff} contre \code{v2.b} vient de la fusion du banc de rejeu et d'ancêtres.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{6.3cm} L@{}}
+\toprule Fichier & Changement \\ \midrule
+\fichier{src/eyetracker/filtre_regard.py} (nouveau) & \code{OneEuroFilter} (déplacé), \code{OneEuro2D}, \code{FiltreSaccade}, \code{FiltreKalman}, \code{creer_filtre}, \code{FILTRES} \\
+\fichier{src/eyetracker/utils.py} & \code{SortieRegard} délègue à un objet filtre ; nouvelle méthode \code{regler_filtre} ; \code{OneEuroFilter} réexporté \\
+\fichier{src/eyetracker/main.py} & \code{appliquer_au_tracker} change le filtre via la file de commandes du tracker \\
+\fichier{src/eyetracker/config.py}, \fichier{editeur_modele.py} & réglage \code{avance.filtre_regard} (choix validé) \\
+\fichier{src/eyetracker/banc/filtres.py} (nouveau) & rejeu hors ligne et tableau comparatif \\
+\fichier{src/eyetracker/banc/app.py}, \fichier{rapport.py} & le filtre choisi est enregistré dans la session et affiché dans le rapport \\
+\fichier{tests/test_filtre_regard.py} (nouveau), \fichier{test_integration_v21.py} & 24 tests + tests d'intégration \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Flux de données}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[font=\small, node distance=9mm,
+  bloc/.style={draw, rounded corners=2pt, minimum height=8mm, align=center, fill=white},
+  neuf/.style={bloc, draw=orange!80!black, fill=orange!10, very thick},
+  fl/.style={-{Stealth[length=2.5mm]}, thick}]
+\node[bloc] (trk) {Tracker v1/v2\\regard brut};
+\node[bloc, right=of trk] (rej) {Rejet des\\sauts impossibles};
+\node[neuf, right=of rej] (fil) {Filtre du regard\\\code{creer_filtre(nom)}};
+\node[bloc, right=of fil] (vis) {\code{Visee}, \code{Selecteur}\\curseur};
+\draw[fl] (trk)--(rej); \draw[fl] (rej)--(fil); \draw[fl] (fil)--(vis);
+\node[neuf, below=14mm of fil] (cfg) {\code{avance.filtre_regard}\\\code{oneeuro | saccade | kalman}};
+\node[bloc, left=of cfg] (cmd) {\code{main.appliquer_au_tracker}\\file \code{tracker._cmds}};
+\draw[fl] (cfg)--(fil); \draw[fl] (cmd)--(cfg);
+\node[neuf, below=14mm of cmd] (csv) {\code{mesures.csv}\\\code{rx, ry} brut, \code{gx, gy} filtré};
+\node[neuf, right=of csv] (rjd) {\code{banc/filtres.py}\\rejeu hors ligne};
+\node[bloc, right=of rjd] (ana) {\code{banc/analyse.py}\\(inchangé)};
+\draw[fl] (csv)--(rjd); \draw[fl] (rjd)--(ana);
+\draw[fl, dashed] (rjd.north) -- ++(0,5mm) -| ([xshift=-6mm]fil.south);
+\end{tikzpicture}
+\caption{Flux du regard. En orange : ce que la branche ajoute. Le même objet filtre sert en direct et au rejeu (trait pointillé).}
+\end{figure}
+
+\subsection{Réglages}
+
+Un seul réglage est ajouté, déclaré dans \code{config.py} (\code{DEFAUTS}, \code{CHOIX}), \code{editeur_modele.REGLAGES}, \code{config/config.yaml}, les exemples \code{json}/\code{toml} et \code{FONCTIONNEMENT.md}. Les réglages One Euro existants sont réutilisés par \code{saccade}.
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule Nom & Défaut & Rôle \\ \midrule
+\code{avance.filtre_regard} & \code{oneeuro} & type de filtre : \code{oneeuro}, \code{saccade}, \code{kalman} \\
+\code{avance.filtre_stabilite} & 0,6 & coupure minimale One Euro (aussi base de \code{saccade}) \\
+\code{avance.filtre_stabilite_vertical} & 0 & coupure de l'axe y seul (0 = comme x) \\
+\code{avance.filtre_reactivite} & 3,0 & $\beta$ du One Euro \\ \bottomrule
+\end{tabularx}
+\end{center}
+
+Les paramètres internes de \code{saccade} et \code{kalman} sont des constantes du module (\code{SAUT_*}, \code{KALMAN_*}), pas des réglages utilisateur ; le rejeu hors ligne permet de les surcharger (§\ref{sec:usage}).
+
+\section{Fonctionnement}
+
+\subsection{Une interface commune}
+
+Chaque filtre expose \code{reset()}, l'appel \code{filtre((x, y), t) -> (x, y)} et l'attribut \code{filters} (liste des filtres One Euro par axe, vide pour Kalman) que la configuration à chaud règle. \code{OneEuro2D} enveloppe le One Euro historique dans cette forme, ce qui garde le comportement par défaut à l'identique.
+
+\subsection{\code{saccade} : One Euro avec saut}
+
+\emph{Intuition} : le One Euro lent rattrape lentement une nouvelle cible ; si on détecte que le regard a changé de cible, on y saute directement.
+
+Chaque image, les \code{images} dernières mesures brutes (2) sont comparées au regard filtré. Il y a saccade si toutes s'en écartent d'au moins \code{seuil} (0,08 de la fenêtre, norme 2D) \emph{et} dans le même sens (produit scalaire des directions $>0{,}5$). Alors le filtre est placé sur la moyenne de ces mesures (\code{OneEuroFilter.sauter}), puis relâché \SI{0,15}{s} avec une coupure minimale de \SI{4}{Hz} (\code{OneEuroFilter.__call__(..., min_cutoff=)}), le temps que le brut se pose.
+
+\begin{lstlisting}
+if self._vu and self._saccade(sortie):
+    cible = np.mean(self._recent, axis=0)
+    for f, v in zip(self.filters, cible): f.sauter(float(v), t)
+    sortie = cible
+    self._rapide_jusqu = t + self.rapide_s   # coupure relevee 0,15 s
+    self._recent = []
+\end{lstlisting}
+
+\subsection{\code{kalman} : position-vitesse à deux régimes}
+
+\emph{Intuition} : un modèle « position + vitesse » par axe. En fixation on suppose peu d'accélération et on lisse fort ; dès que la mesure s'écarte trop de la prédiction, on suppose une grande accélération et on suit presque la mesure.
+
+Par axe, état $(p, v)$, transition $F=\begin{psmallmatrix}1&\Delta t\\0&1\end{psmallmatrix}$, bruit de processus $Q=q^2\begin{psmallmatrix}\Delta t^4/4&\Delta t^3/2\\\Delta t^3/2&\Delta t^2\end{psmallmatrix}$ avec $q=q_\mathrm{fix}=0{,}05$ ou $q_\mathrm{mvt}=5$. Le bruit de mesure $R$ est estimé en continu par la médiane des écarts d'une image à l'autre (sur 25 images, avec plancher 0,004), robuste aux saccades rares :
+\[
+\sigma = \frac{1{,}4826\,\med|z_k-z_{k-1}|}{\sqrt 2},\qquad R=\sigma^2 .
+\]
+L'innovation normalisée $\zeta=\sqrt{\operatorname{moy}_{axes}\,\nu^2/S}$ ($\nu$ = mesure $-$ prédiction, $S=P_{00}+R$) est comparée au seuil $3$ ; deux images consécutives au-dessus font passer en régime « mouvement » pour \SI{0,15}{s} après la dernière innovation forte.
+
+\subsection{Intégration dans \code{SortieRegard}}
+
+\code{SortieRegard} garde ses étapes (calage temporel, rejet des sauts impossibles, remise à zéro après une coupure $>\SI{0,1}{s}$) et appelle simplement \code{self.filtre(brut, t)}. \code{regler_filtre(nom, \dots)} conserve le filtre si le nom est inchangé (les coupures se règlent via \code{filters}), sinon en crée un neuf.
+
+\subsection{Changement à chaud et thread}
+
+Le filtre appartient au thread du tracker. \code{appliquer_au_tracker} ne le touche donc pas depuis la boucle d'interface : il poste une fonction dans \code{tracker._cmds}, exécutée au prochain \code{step}. Les coupures sont appliquées \emph{au nouveau} filtre (correctif \code{f379b38}). Sans thread (souris, faux trackers), la commande s'exécute tout de suite.
+
+\subsection{Rejeu hors ligne}
+
+\code{mesures.csv} contient le brut (\code{rx, ry}) et le filtré (\code{gx, gy}). \code{rejouer_filtre} applique un filtre au brut, remplace \code{gx, gy}, remet le filtre à zéro après une image invalide ou un trou $>\SI{0,1}{s}$, puis \code{analyse.analyser} recalcule fixations, échelons, poursuite et sélection (rejeu de \code{main.Selecteur}). Les mêmes métriques servent donc à comparer les filtres sur le même signal.
+
+\section{Choix techniques, alternatives, limites}
+
+\begin{itemize}
+\item \textbf{Un module à part (\code{filtre_regard.py})} plutôt que dans \code{utils.py} : le rejeu hors ligne l'importe sans MediaPipe. \code{OneEuroFilter} reste importable depuis \code{utils} (test dédié).
+\item \textbf{Interface commune de filtre 2D} : \code{SortieRegard}, trackers et banc ne changent pas d'interface.
+\item \textbf{One Euro par défaut} : exigé par le but ; aucun filtre n'a été validé en réel.
+\item \textbf{Seuil de saut fixe (\code{saccade})}. La première version utilisait un seuil en écarts-types du bruit estimé sur les résidus ; elle ne se déclenchait jamais, car le bruit estimé enflait avec l'écart (boucle de rétroaction). Écartée.
+\item \textbf{Bruit de Kalman par médiane des écarts} plutôt que par variance : robuste aux saccades.
+\item \textbf{Pas de filtre médian ni de modèle plus riche} testés ; non évalués dans le compte rendu.
+\item \textbf{Constantes en dur} plutôt que nouveaux réglages : un réglage de plus par constante alourdirait l'éditeur de configuration pour des filtres non retenus.
+\end{itemize}
+
+\begin{attention}
+Limites connues. (1) Le rejeu hors ligne suppose que le filtre n'influence pas l'utilisateur ; en direct un curseur plus vif change son comportement. (2) Le tracker simulé (\code{--simulation}) garde son One Euro : il ne sert pas à comparer les filtres. (3) Les passations 16/12 20h11 et 20h23 (7 Hz, trous $>\SI{0,1}{s}$) donnent des résultats identiques pour tous les filtres : le filtre repart de zéro à chaque trou. (4) Le rejeu One Euro reproduit le regard enregistré à $10^{-6}$ près (09/12 13h07) mais pas exactement sur 10h42 (écart médian 0,2~\% de la largeur : réglage ou recentrage non enregistré). Aucun \code{xfail} ni entrée de \code{ISSUES.md} ne concerne cette branche.
+\end{attention}
+
+\section{Résultats}
+
+\subsection{Mesuré (hors ligne)}
+
+\begin{origine}
+Source : \fichier{docs/filtre_temporel_2026-12-18.md}. Conditions : rejeu du filtre sur le brut de 7 passations réelles (09/12 13h07, 13h11, 13h14, 13h18 ; 14/12 18h24, 18h42 ; 16/12 10h42), moyennes par passation. Pas de passation en direct avec ces filtres.
+\end{origine}
+
+\begin{center}\small
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule Filtre & sd x & sd y & s2s & montée (s) & ret. saut (s) & ret. poursuite (s) \\ \midrule
+One Euro (défaut) & 31,1 & 40,9 & 12,4 & 0,296 & 0,034 & 0,294 \\
+\code{saccade}, défaut & 31,1 & 40,9 & 12,4 & 0,296 & 0,034 & 0,294 \\
+\code{saccade} ajusté$^{*}$ & 30,3 & 40,3 & 11,7 & 0,293 & 0,038 & 0,302 \\
+\code{kalman} & 36,3 & 48,4 & 18,7 & 0,227 & 0,044 & 0,240 \\ \bottomrule
+\end{tabular}\\[2pt]
+{\footnotesize $^{*}$ \code{min_cutoff}=0,2, seuil 0,03, 3 images. sd en px.}
+\end{center}
+
+Clics (rejeu de \code{Selecteur}, moyenne réussis / erreurs / aucun) : One Euro 10,6 / 1,1 / 2,6 ; \code{saccade} identique ; \code{kalman} 10,4 / 1,3 / 2,3 (une mauvaise case de plus sur 09/12 13h07).
+
+\subsection{Pourquoi le but n'est pas atteint}
+
+Sur 10h42, la montée de \SI{0,46}{s} est celle du \emph{brut} (\SI{0,456}{s}) : le One Euro n'ajoute que 26 à \SI{42}{ms}. Et le bruit est surtout lent : en fixation, écart-type brut 51/96 px, filtré 46/92 px, brut lissé sur 1~s \emph{non causal} (borne basse) 25/41 px. Un filtre causal réactif ne peut pas retirer ce bruit lent, indiscernable d'un début de poursuite. Avec $\beta=3$, le One Euro suit déjà à moins de 0,03 pendant une rampe : au seuil 0,08 le saut de \code{saccade} ne se déclenche jamais ; à 0,02 il se déclenche sur le bruit ($+15$ à $+19\,\%$ de s2s). Le Kalman gagne en réactivité mais le bruit lent le fait passer en régime « mouvement » en fixation ($q_\mathrm{fix}$ entre 0,01 et 0,1 : même bruit).
+
+\subsection{Verdict par critère}
+
+\begin{center}\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule Critère & Résultat (hors ligne) \\ \midrule
+sd en fixation $-30\,\%$ & \textbf{non atteint} : $-3\,\%$ au mieux (\code{saccade}), $+17\,\%$ (\code{kalman}) \\
+Montée $\le$ brut $+\SI{50}{ms}$ & déjà vrai avec le One Euro ($+\SI{38}{ms}$) ; \code{kalman} montée $-23\,\%$ \\
+Retard & \code{kalman} : poursuite $-18\,\%$, retard de saut $+\SI{10}{ms}$ \\
+Clics / mauvaises cases & \code{kalman} : une mauvaise case de plus ; \code{saccade} identique \\ \bottomrule
+\end{tabularx}
+\end{center}
+
+\textbf{Décision} : le One Euro reste le défaut ; \code{kalman} est le seul candidat intéressant (réactivité) mais coûte du bruit. \textbf{Non mesuré} : toute passation \emph{en direct} avec \code{saccade} ou \code{kalman} ; ressenti du curseur ; effet sur les clics en conditions réelles.
+
+\section{Utilisation et vérification}\label{sec:usage}
+
+\begin{lstlisting}[language=bash]
+# tests (sans materiel)
+python -m pytest tests/test_filtre_regard.py tests/test_integration_v21.py
+
+# rejeu hors ligne : tableau comparatif par passation
+python -m eyetracker.banc.filtres resultats_banc/<passation> \
+    --filtres oneeuro saccade:seuil=0.03,min_cutoff=0.2,images=3 kalman:q_fixation=0.02
+
+# essai en reel avec Kalman (copie de la configuration)
+sed 's/filtre_regard: oneeuro/filtre_regard: kalman/' config/config.yaml > config/config_kalman.yaml
+eyetracker-banc --v2 config/config_kalman.yaml
+eyetracker-banc --comparer resultats_banc/<oneeuro> resultats_banc/<kalman>
+\end{lstlisting}
+
+Fichiers produits : tableau Markdown sur la sortie standard (rejeu) ; pour le banc, la passation habituelle de \code{resultats_banc/}, dont \code{session.json} contient \code{filtres.filtre_regard}, affiché dans le rapport HTML (\og Filtre du regard \fg). Le nom d'un filtre inconnu lève \code{ValueError}, et la configuration refuse une valeur hors de \code{oneeuro/saccade/kalman}.
+
+Pour valider un filtre : deux passations v2 de plus de 2~min par filtre, même éclairage et posture, sans recalibration manuelle. À surveiller : mauvaises cases (doivent rester 0), écart-type en fixation, temps de montée et retard de poursuite réels. Non encore réalisées.
+
+\end{document}

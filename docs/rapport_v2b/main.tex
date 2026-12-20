@@ -1,0 +1,471 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{csquotes}
+\setlength{\emergencystretch}{3em}
+
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{siunitx}
+\sisetup{locale=FR, group-minimum-digits=4}
+
+\usepackage{booktabs,tabularx,longtable,array}
+\usepackage{enumitem}
+\setlist{itemsep=2pt, topsep=4pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.misc,fit,calc,backgrounds,babel}
+\usepackage{float}
+\usepackage{caption}
+
+\usepackage{listings}
+\usepackage[ruled,vlined,linesnumbered,french]{algorithm2e}
+\usepackage[most]{tcolorbox}
+
+\definecolor{codebg}{RGB}{246,247,250}
+\definecolor{codekw}{RGB}{0,70,160}
+\definecolor{codecom}{RGB}{110,110,110}
+\definecolor{codestr}{RGB}{160,60,0}
+\definecolor{accent}{RGB}{79,142,247}
+\definecolor{doux}{RGB}{120,126,140}
+\definecolor{neuf}{RGB}{48,164,108}
+
+\lstset{
+  language=Python, basicstyle=\ttfamily\small, keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecom}\itshape, stringstyle=\color{codestr}, backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{black!15}, breaklines=true, columns=fullflexible, keepspaces=true,
+  showstringspaces=false, xleftmargin=4pt, xrightmargin=4pt, aboveskip=8pt, belowskip=8pt,
+  literate={é}{{\'e}}1 {è}{{\`e}}1 {ê}{{\^e}}1 {à}{{\`a}}1 {â}{{\^a}}1 {ç}{{\c{c}}}1
+           {ù}{{\`u}}1 {û}{{\^u}}1 {ô}{{\^o}}1 {î}{{\^i}}1 {ï}{{\"i}}1 {É}{{\'E}}1 {À}{{\`A}}1
+           {œ}{{\oe}}1 {«}{{\guillemotleft}}1 {»}{{\guillemotright}}1 {→}{{$\to$}}1
+           {θ}{{$\theta$}}1 {φ}{{$\varphi$}}1 {·}{{$\cdot$}}1 {×}{{$\times$}}1
+}
+
+\newtcolorbox{origine}[1][]{colback=accent!6, colframe=accent!60, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Origine des valeurs}, #1}
+\newtcolorbox{attention}[1][]{colback=orange!7, colframe=orange!70!black, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Point d'attention}, #1}
+
+\ExplSyntaxOn
+\cs_new_protected:Npn \projet_code:n #1
+  {
+    \str_set:Nn \l_tmpa_str {#1}
+    \str_map_inline:Nn \l_tmpa_str
+      { ##1 \str_if_in:nnT { _./ } {##1} { \allowbreak } }
+  }
+\DeclareRobustCommand{\code}[1]{\texttt{\projet_code:n{#1}}}
+\DeclareRobustCommand{\fichier}[1]{\texttt{\projet_code:n{#1}}}
+\ExplSyntaxOff
+\newcommand{\empi}{\textsc{empirique}}
+\newcommand{\T}{^{\top}}
+\DeclareMathOperator{\med}{med}
+\DeclareMathOperator{\MAD}{MAD}
+
+\usepackage[hidelinks]{hyperref}
+
+\title{\textbf{Branche v2.b : qualité du signal}\\[4pt]
+  \large Iris au sous-pixel, ouverture des yeux, médiane de fixation, réglages de la caméra}
+\author{Projet vision -- ISAE}
+\date{Rapport technique -- état du dépôt au 18 décembre 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent La branche \code{v2.b} part de \code{v2.a}, qui contient les corrections A1 à A7 de la dérive verticale de la v2 (enregistrement des diagnostics, vraie \code{bv}, contrôle de dérive, mise en place de la recalibration). Elle s'attaque à la \emph{qualité du signal} avant le modèle : (i) un centre d'iris au sous-pixel, mesuré sur les bords latéraux du limbe plutôt que sur les paupières ; (ii) l'ouverture des yeux \code{ap} comme variable explicative de l'angle vertical $\varphi$, apprise avec une consigne « plisse les yeux » ; (iii) une position médiane robuste pendant la fixation pour décider du survol ; (iv) une capture caméra plus fiable (1280\,$\times$\,720, MJPG, cadence fixe, gain). Ce document explique ce qui change, comment cela fonctionne, pourquoi ces choix ont été faits, et surtout ce qui est \emph{mesuré} et ce qui ne l'est \emph{pas encore}~: aucune de ces quatre fonctions n'a été validée avec une vraie caméra au banc, à l'exception de la cadence fixe.
+\end{abstract}
+
+\tableofcontents
+
+% =====================================================================================================
+\section{Objectif et point de départ}
+
+\subsection{Le problème}
+
+Le tracker v2 (modèle géométrique 3D de la tête et des globes oculaires, recalibration au clic) donne une calibration très bonne au moment où elle se termine, puis le regard \emph{dérive verticalement}. Les passations du 14 et du 16 décembre 2026 (\fichier{docs/ameliorations_v2_2026-12-16.md}, § 1 et 3) montrent :
+\begin{itemize}
+  \item sur la passation du 16/12 à 10h42 : erreur de calibration validée 1,0°$\times$1,4°, mais exactitude en usage de \qty{290}{px} (2,9°), dont \qty{254}{px} en vertical contre \qty{103}{px} en horizontal ; biais vertical au centre de $-32$ à $-570$\,px en 30\,s ; 8 omissions sur 20 clics, 0 mauvaise case ;
+  \item une erreur verticale 2 à 3 fois supérieure à l'horizontale dans toutes les passations v2 sauf la première ;
+  \item sur la passation du soir du 16/12, une webcam qui tombe à 7,6 images/s (latence 148\,ms) (\fichier{docs/FONCTIONNEMENT.md}, réglage \code{cadence_fixe}).
+\end{itemize}
+L'hypothèse principale de ce document de départ est que la mesure verticale dépend des \emph{paupières} : quand elles se relâchent après l'effort de la calibration, l'iris paraît « plus haut » dans l'œil et le curseur monte. Cette hypothèse n'est \textbf{pas démontrée} (le banc n'enregistrait pas l'ouverture des yeux ; c'est l'objet de l'enregistrement ajouté dans \code{v2.a}).
+
+\subsection{Ce que fait la branche}
+
+\code{v2.b} n'essaie pas de prouver l'hypothèse : elle réduit la dépendance aux paupières à trois endroits de la chaîne et améliore l'entrée caméra. Les quatre axes sont indépendants et chacun se désactive par un réglage :
+
+\begin{description}[style=nextline]
+  \item[Iris au sous-pixel] (\code{avance.iris_ellipse}, désactivé). Le centre d'iris de MediaPipe est arrondi et sa composante verticale suit les paupières. On le remplace par le centre d'un cercle ajusté sur les bords \emph{latéraux} du limbe.
+  \item[Ouverture des yeux comme covariable] (toujours active en v2). Si les paupières influencent quand même $\varphi$, le modèle doit pouvoir l'apprendre et l'annuler : on ajoute \code{ap} à la correction de $\varphi$, et la calibration demande à l'utilisateur de plisser les yeux sur quelques cibles pour que le coefficient soit identifiable.
+  \item[Médiane de fixation] (\code{avance.fixation_mediane}, désactivé). Pour décider quel bouton est survolé, on utilise la médiane du regard brut pendant la fixation, pas le regard filtré.
+  \item[Caméra] (\code{resolution_camera}, \code{cadence_fixe}, \code{gain_camera}). 1280$\times$720 par défaut, MJPG demandé d'abord, résolution réellement obtenue relue, cadence fixe en faible lumière, gain réglable.
+\end{description}
+
+\subsection{Base de comparaison}
+
+Le delta se lit entre \code{origin/v2.a} et \code{origin/v2.b}. Les deux branches ont reçu le banc de rejeu vidéo (\code{banc-rejeu-video}) et partagent un historique qui a été réécrit : \code{git diff v2.a...v2.b} signale plusieurs bases de fusion, et le diff brut contient donc des lignes déjà présentes dans \code{v2.a}. Ce rapport ne décrit que ce qu'une recherche dans \code{origin/v2.a} ne retrouve pas (\code{iris_ellipse}, \code{fixation_mediane}, \code{cadence_fixe}, \code{AP_ECHELLE} sont absents de \code{v2.a}). Les 12 commits propres à la branche (hors fusions) sont résumés dans le tableau~\ref{tab:commits}.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+Axe & Commits (message abrégé) \\
+\midrule
+Iris & \code{feat(iris)} centre d'iris par ellipse ; \code{fix(iris)} mode enregistré dans la calibration, plus d'application à chaud ; \code{perf(iris)} cercle par RANSAC vectorisé au lieu d'ellipses à 6 points \\
+Ouverture & \code{feat(v2)} \code{ap} comme covariable de $\varphi$, consigne « plisse les yeux » ; \code{fix(v2)} cibles à plisser choisies par position \\
+Fixation & \code{feat(fixation)} position médiane robuste (I-VT / I-DT) ; \code{fix(fixation)} détection sur le regard brut, une fois par image, seuils en largeurs d'écran \\
+Caméra & \code{feat(camera)} 1280$\times$720 par défaut, résolution relue, repli ; \code{fix(camera)} MJPG d'abord, cadence fixe, gain \\
+Divers & tests des bugs \#21 à \#27 (\code{xfail} strict) ; adaptation des tests du banc de rejeu ; documentation \\
+\bottomrule
+\end{tabularx}
+\caption{Commits propres à \code{v2.b} par rapport à \code{v2.a}.}\label{tab:commits}
+\end{table}
+
+% =====================================================================================================
+\section{Vue d'ensemble des modifications}
+
+\subsection{Flux de données}
+
+La figure~\ref{fig:flux} montre la chaîne de la caméra au clic. Les blocs verts sont nouveaux ou modifiés par la branche ; les blocs gris existaient dans \code{v2.a}.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small, >=Stealth,
+  bloc/.style={draw=doux, fill=gray!8, rounded corners=2pt, minimum height=8mm, align=center, inner sep=4pt},
+  neuf/.style={draw=neuf!80!black, fill=neuf!15, rounded corners=2pt, minimum height=8mm, align=center, inner sep=4pt, thick},
+  fl/.style={->, thick}]
+\node[neuf] (cam) {Caméra\\[-1pt]\scriptsize 1280$\times$720 MJPG\\[-2pt]\scriptsize cadence fixe, gain};
+\node[bloc, right=10mm of cam] (mp) {MediaPipe\\[-1pt]\scriptsize landmarks, blendshapes};
+\node[neuf, right=10mm of mp] (ell) {\code{iris_ellipse}\\[-1pt]\scriptsize centre d'iris\\[-2pt]\scriptsize sous-pixel (option)};
+\node[bloc, below=10mm of mp] (feat) {\code{extract_features}\\[-1pt]\scriptsize $f_x, f_y, f_l, b_v, a_p$};
+\node[bloc, left=10mm of feat] (obs) {\code{HeadModel.observe}\\[-1pt]\scriptsize angles $\theta,\varphi$};
+\node[neuf, below=10mm of obs] (mod) {\code{GeoGazeModel}\\[-1pt]\scriptsize correction de $\varphi$\\[-2pt]\scriptsize avec terme \code{ap}};
+\node[bloc, right=10mm of mod] (filt) {Filtre One Euro\\[-1pt]\scriptsize (x, y séparables)};
+\node[neuf, right=10mm of filt] (fix) {\code{fixation.Fixation}\\[-1pt]\scriptsize médiane robuste};
+\node[bloc, below=10mm of fix] (sel) {\code{Selecteur}\\[-1pt]\scriptsize case, chrono, clic};
+\node[bloc, left=10mm of sel] (rec) {Recalibration\\[-1pt]\scriptsize au clic};
+\node[neuf, below=10mm of mod] (cal) {\code{Calibration3D}\\[-1pt]\scriptsize consigne « plisse »};
+\draw[fl] (cam)--(mp); \draw[fl] (mp)--(ell); \draw[fl] (ell.south) |- (feat.east);
+\draw[fl] (mp)--(feat);
+\draw[fl] (feat)--(obs); \draw[fl] (obs)--(mod);
+\draw[fl] (mod)--(filt); \draw[fl] (filt)--(fix) node[midway,above,font=\scriptsize]{brut};
+\draw[fl] (fix)--(sel); \draw[fl] (sel)--(rec);
+\draw[fl, dashed] (cal)--(mod) node[midway,right,font=\scriptsize]{$a_p^{\rm ref}$};
+\end{tikzpicture}
+\caption{Chaîne de traitement. En vert : ce que \code{v2.b} ajoute ou modifie. Le détecteur de fixation reçoit le regard \emph{brut} (avant le filtre) ; l'ouverture $a_p$ vient de \code{extract_features}.}\label{fig:flux}
+\end{figure}
+
+\begin{attention}
+Sur le schéma, la flèche « brut » est tracée après le filtre One Euro pour simplifier la lecture, mais dans le code, \code{Visee.update} reçoit \code{tracker.regard_brut = (t_capture, (x, y))}, pris \emph{avant} le One Euro, et le regard filtré ne sert que d'échantillon de secours (sans caméra) et de position tant qu'aucune fixation n'est établie.
+\end{attention}
+
+\subsection{Fichiers touchés}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+Fichier & Changement \\
+\midrule
+\fichier{iris_ellipse.py} (nouveau, 416 lignes) & recadrage de l'œil, points du limbe, RANSAC de cercles, ellipse optionnelle, normale 3D de l'iris \\
+\fichier{fixation.py} (nouveau, 118 lignes) & détecteur de fixation à état (I-VT / I-DT), médiane robuste \\
+\fichier{utils.py} & \code{extract_features(image, details)} ; \code{eye_features(iris, lateral)} ; \code{ouvrir_camera} (MJPG, repli de résolution, cadence fixe par ioctl, gain) ; \code{resolution_obtenue} ; \code{luminosite} \\
+\fichier{utils_v2.py} & base du modèle à 8 termes (+ \code{ap}), \code{ap_ref}, \code{cases_a_plisser}, \code{defauts_ouverture}, consigne de calibration, mode \code{iris_ellipse} dans le fichier de calibration \\
+\fichier{main.py} & \code{Visee}, \code{creer_fixation}, passage des nouveaux réglages au tracker, avertissement « relancer » pour les réglages caméra \\
+\fichier{config.py}, \fichier{config/*} & 10 réglages ajoutés, bornes, validation (tableau~\ref{tab:reglages}) \\
+\fichier{banc/} & rejeu de la variante « médiane de fixation » (\code{SelectionDirecte}, \code{creer_fixation}), corrélations du biais vertical avec \code{ap}, \code{fl}, \code{lum}, \code{--disposition} \\
+\bottomrule
+\end{tabularx}
+\caption{Fichiers principaux modifiés par rapport à \code{v2.a}.}
+\end{table}
+
+\subsection{Réglages ajoutés}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l l l L@{}}
+\toprule
+Réglage (\code{avance.}) & Défaut & Bornes & Rôle \\
+\midrule
+\code{resolution_camera} & [1280, 720] & entiers & était [640, 480] ; résolution demandée, repli journalisé \\
+\code{cadence_fixe} & oui & oui/non & Linux : empêche l'exposition automatique de baisser les images/s \\
+\code{gain_camera} & 0 & 0--1000 & 0 = gain du pilote, sinon \code{CAP_PROP_GAIN} \\
+\code{iris_ellipse} & non & oui/non & centre d'iris au sous-pixel ; relancer + recalibrer \\
+\code{calibration_plisser} & 3 & 0--15 & v2 : nombre de cibles où l'on plisse les yeux \\
+\code{fixation_mediane} & non & oui/non & active la médiane de fixation \\
+\code{fixation_methode} & idt & \code{idt}, \code{ivt} & dispersion ou vitesse \\
+\code{fixation_vitesse} & 1,0 & 0,05--20 & largeurs d'écran/s (ivt) \\
+\code{fixation_dispersion} & 0,1 & 0,005--1 & largeur d'écran, diamètre max (idt) \\
+\code{fixation_duree_min} & 0,15 s & 0,05--2 & durée avant d'utiliser la médiane \\
+\bottomrule
+\end{tabularx}
+\caption{Réglages de configuration propres à la branche (\fichier{config.py}, \fichier{config/config.yaml}).}\label{tab:reglages}
+\end{table}
+
+Les autres réglages de la section \code{avance} cités dans le même diff (\code{filtre_stabilite_vertical}, \code{recalibration_mise_en_place}, \code{controle_calibration}) viennent de \code{v2.a}.
+
+% =====================================================================================================
+\section{Fonctionnement}
+
+\subsection{Centre d'iris au sous-pixel}
+
+\paragraph{Intuition.} MediaPipe donne le centre de l'iris en coordonnées arrondies, et ses points suivent les paupières : quand la paupière supérieure descend, elle masque le haut de l'iris et le « centre » s'abaisse. Or le bord de l'iris (le \emph{limbe}) est bien visible à gauche et à droite, et à peu près jamais caché par les paupières. On retrouve donc le centre en ajustant un cercle sur les seuls côtés, et on ignore le haut et le bas. Ce que mesure alors la composante verticale est la position de l'iris, pas l'ouverture de l'œil.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.9]
+  \draw[thick] (0,0) circle (1.3);
+  \fill[doux!25] (-2.3,0.75) to[out=15,in=165] (2.3,0.75) -- (2.3,1.8) -- (-2.3,1.8) -- cycle;
+  \fill[doux!25] (-2.3,-0.75) to[out=-15,in=-165] (2.3,-0.75) -- (2.3,-1.8) -- (-2.3,-1.8) -- cycle;
+  \node[font=\scriptsize,doux] at (0,1.35) {paupière};
+  \node[font=\scriptsize,doux] at (0,-1.35) {paupière};
+  \foreach \a in {-35,-20,...,35} { \draw[neuf,thick] ({1.05*cos(\a)},{1.05*sin(\a)}) -- ({1.55*cos(\a)},{1.55*sin(\a)}); }
+  \foreach \a in {145,160,...,215} { \draw[neuf,thick] ({1.05*cos(\a)},{1.05*sin(\a)}) -- ({1.55*cos(\a)},{1.55*sin(\a)}); }
+  \foreach \a in {55,70,...,125} { \draw[red!60,dotted] ({1.05*cos(\a)},{1.05*sin(\a)}) -- ({1.55*cos(\a)},{1.55*sin(\a)}); }
+  \foreach \a in {235,250,...,305} { \draw[red!60,dotted] ({1.05*cos(\a)},{1.05*sin(\a)}) -- ({1.55*cos(\a)},{1.55*sin(\a)}); }
+  \fill (0,0) circle (1.5pt);
+  \node[font=\scriptsize,neuf,anchor=west] at (1.9,0.0) {rayons gardés};
+  \node[font=\scriptsize,red!70!black,anchor=west] at (0.6,1.75) {masqués ($<55^\circ$ de la verticale)};
+\end{tikzpicture}
+\caption{Rayons lancés depuis le centre approximatif : seuls les secteurs latéraux sont utilisés (\code{SECTEUR_VERTICAL_DEG = 55}).}
+\end{figure}
+
+\paragraph{Algorithme.} Pour chaque œil, \code{affiner_oeil} part du landmark d'iris (centre) et du rayon estimé (distance moyenne du centre aux 4 points de contour), puis \code{affiner_iris} exécute deux passes :
+
+\begin{algorithm}[H]
+\caption{Une passe d'ajustement du limbe (\code{iris_ellipse._passe})}
+\KwIn{image, centre approximatif $c$, rayon estimé $r_0$}
+\KwOut{ellipse (centre, axes, confiance) ou \textsc{échec}}
+$patch \leftarrow$ recadrage bicubique $96\times96$ d'un carré de demi-côté $2{,}2\,r_0$ autour de $c$\;
+\For{chaque rayon latéral ($2\times36$, hors secteurs verticaux)}{
+  profil d'intensité de $0{,}6\,r_0$ à $1{,}5\,r_0$, lissé le long du rayon\;
+  garder le point de plus fort gradient sombre$\to$clair (raffiné par une parabole), s'il dépasse le contraste minimal\;
+}
+\lSi{moins de 8 points}{\Retour échec}
+cercle $\leftarrow$ RANSAC sur triplets (200 hypothèses vectorisées, score MSAC, deux réajustements de Kåsa)\;
+ellipse $\leftarrow$ moindres carrés conique sur les inliers ; la garder seulement si son écart RMS est nettement inférieur : $\mathrm{rms}_{\rm cercle} > 2{,}5\,\mathrm{rms}_{\rm ell} + 0{,}02\,r$\;
+confiance $\leftarrow$ fraction d'inliers $\times$ couverture angulaire $\times\, e^{-\mathrm{rms}/(0{,}1 r)} \times \min(1, n_{\rm inl}/20)$\;
+\end{algorithm}
+
+La seconde passe se recentre sur le résultat de la première (les rayons sont alors symétriques autour du vrai centre). Le résultat est refusé si la confiance finale est $<0{,}5$ ou si le centre s'éloigne de plus de $0{,}6\,r_0$ du départ ; l'œil retombe alors sur le landmark MediaPipe. Le RANSAC utilise une graine fixe (\code{GRAINE = 12345}) : à image identique, résultat identique.
+
+\paragraph{Conséquences sur les features.} Quand le mode est actif, \code{extract_features} reçoit l'image ; \code{eye_features(…, lateral=True)} remplace $f_l$ (iris par rapport au milieu des paupières) par $f_y$ (iris par rapport aux coins de l'œil). En v2, le centre affiné remplace aussi les landmarks d'iris dans le modèle 3D (\code{lmk[idx,:2] = c}). \code{ap} et \code{bv} sont inchangés, car ils dépendent des paupières (\code{ap} le fait exprès, cf. ci-dessous).
+
+\paragraph{Normale de l'iris.} \code{normale_iris} déduit de $b/a$ l'inclinaison $\tau=\arccos(b/a)$ du disque. Elle est stockée dans \code{tracker.iris_details} pour diagnostic mais \textbf{n'entre pas dans le modèle} : avec les seuls bords latéraux, l'ajustement garde presque toujours un cercle, et une vraie ellipse ne renseignerait que sur $|\theta|$ avec un signe ambigu (\fichier{FONCTIONNEMENT.md}, § 4.4).
+
+\subsection{Ouverture des yeux comme covariable de \texorpdfstring{$\varphi$}{phi}}
+
+\paragraph{Intuition.} Si la mesure verticale dépend un peu de la paupière, au lieu de l'ignorer on la donne au modèle comme une entrée supplémentaire : « à ouverture $a_p$ donnée, corrige $\varphi$ de $c\,(a_p-a_p^{\rm ref})$ ». Le coefficient $c$ est appris pendant la calibration. Pour qu'il soit identifiable, il faut que l'ouverture \emph{varie} pendant la calibration : d'où la consigne « plisse légèrement les yeux » sur quelques cibles.
+
+\paragraph{Modèle.} La base de correction des angles passe de 7 à 8 termes :
+\[
+  f = [\,1,\ \theta,\ \varphi,\ \theta^2,\ \varphi^2,\ \theta\varphi,\ b_v,\ a_c\,],\qquad
+  a_c = \frac{a_p - a_p^{\rm ref}}{0{,}1},
+\]
+où $a_p^{\rm ref}$ est la moyenne pondérée de $a_p$ sur la calibration (\code{GeoGazeModel.ap_ref}) et \code{AP_ECHELLE}\,=\,0,1. Le nombre de paramètres passe de 23 à 25 (blocs $\theta$ et $\varphi$ de 8 termes, \code{P_TH = 6}, \code{P_PH = 14}, \code{P_TILT = 22}, \code{P_KF = 24}). Le terme d'ouverture :
+\begin{itemize}
+  \item est \textbf{centré} sur $a_p^{\rm ref}$ : à l'ouverture moyenne de la calibration, il ne décale rien ;
+  \item agit surtout sur $\varphi$ : l'a priori gaussien du coefficient vaut $\sigma=0{,}15$ rad par 0,1 d'ouverture pour $\varphi$, et $10^{-3}$ pour $\theta$ (quasi désactivé) ;
+  \item reste proche de 0 si l'ouverture ne varie pas (l'a priori ridge le garde) : le modèle se comporte alors comme avant ;
+  \item est ignoré sans effet si une observation n'a pas de clé \code{ap} (\code{test_obs_sans_ap_reste_accepte}).
+\end{itemize}
+
+\paragraph{Cibles à plisser.} \code{cases_a_plisser(n)} choisit les cases par \emph{position}, pas par rang (la grille 4$\times$4 est mélangée). Sur la grille 4$\times$4 l'ordre est $(1,1),(2,3),(3,0),(0,2)$, trouvé par recherche exhaustive : lignes et colonnes toutes différentes, moyenne proche du centre, pas de diagonale (qui confondrait l'ouverture avec le terme croisé $\theta\varphi$). La première cible affichée n'est jamais à plisser (\code{Calibration3D}). En fin de calibration, \code{defauts_ouverture} avertit si l'écart-type relatif de $a_p$ sur les cibles fixes est $<0{,}04$ (\code{CAL_AP_MIN_CV}).
+
+\begin{origine}
+\textbf{Constantes.} \code{AP_ECHELLE = 0,1} (échelle du coefficient), \code{CAL_AP_MIN_CV = 0,04}, \code{CAL_PLISSER = 3}, $\sigma_{a_p}=0{,}15$ : choix \empi{} non justifiés par une mesure sur caméra réelle dans le dépôt ; ils reposent sur des jeux synthétiques (\fichier{tests/test_v2_ouverture.py}). L'ordre des 4 cases vient d'une recherche exhaustive (commentaire de \fichier{utils_v2.py}).
+\end{origine}
+
+\subsection{Médiane robuste de fixation}
+
+\paragraph{Intuition.} Pour déclencher un clic par fixation, ce qui compte est le \emph{point moyen} où l'œil est posé, pas le bruit d'une image à l'autre. Le détecteur reçoit les échantillons de regard brut, décide s'il y a fixation, et donne alors la médiane (par axe, sans les aberrants). Tant qu'aucune fixation n'est établie (début, saccade), on garde le regard filtré habituel ; le curseur affiché reste lissé.
+
+\begin{algorithm}[H]
+\caption{Mise à jour de \code{Fixation.update(t, x, y)} (mode \code{idt})}
+\lSi{trou de données $> 0{,}3$ s}{remise à zéro}
+\lSi{$x$ ou $y$ manquant}{\Retour \code{en_fixation}}
+$m \leftarrow$ médiane des échantillons de la fixation en cours\;
+\eSi{$\lVert (x,y)-m\rVert > \text{dispersion}/2$}{
+  ajouter à la liste « en attente » ; si elle contient $<2$ échantillons, l'ignorer (pic isolé) ;\\
+  sinon \emph{saccade confirmée} : nouvelle fixation, repartant de ce dernier point\;
+}{ajouter à la fixation ; vider la liste d'attente\;}
+\Retour \code{en_fixation} $=$ (durée $\ge$ \code{duree_min})\;
+\end{algorithm}
+
+La position est $\med$ par axe après rejet des points dont l'écart $d_i$ à la médiane dépasse $\med(d)+2{,}5\cdot1{,}4826\,\MAD(d)$. Le mode \code{ivt} remplace le test de dispersion par un seuil de vitesse $\lVert\Delta p\rVert/\Delta t>$ \code{fixation_vitesse} par rapport au dernier échantillon retenu. Les échantillons sont gardés sur $1{,}5$\,s au plus.
+
+Deux points techniques importants dans \code{Visee} : (1) les seuils sont en \emph{largeurs d'écran} sur les deux axes ($y$ est multiplié par $(h-1)/(w-1)$), donc indépendants de la résolution et du format ; (2) un échantillon n'est donné qu'une fois par image de caméra (même instant de capture $\Rightarrow$ ignoré), car la boucle d'affichage tourne plus vite que la caméra.
+
+\subsection{Capture caméra}
+
+\begin{enumerate}
+  \item \textbf{Format} : MJPG d'abord, puis le format d'origine si MJPG ne donne aucune image. En USB 2.0 le format non compressé est limité par le débit : sur la webcam du banc, 10 images/s en 1280$\times$720 en YUYV contre 30 en MJPG (\fichier{FONCTIONNEMENT.md}).
+  \item \textbf{Résolution} : demandée, relue, journalisée si elle diffère ; si aucune image n'arrive, essai des résolutions inférieures (1920$\times$1080, 1280$\times$720, 640$\times$480). La résolution réellement obtenue est mémorisée dans la calibration (une calibration faite à une autre résolution est refusée).
+  \item \textbf{Cadence fixe} : sur Linux, \code{desactiver_cadence_dynamique} écrit par \code{ioctl} le contrôle V4L2 \code{exposure_dynamic_framerate} (\code{V4L2_CID_EXPOSURE_AUTO_PRIORITY}) sur \code{/dev/videoN}. Sans cela, certaines webcams allongent l'exposition le soir et passent de 30 à 15 voire 7,5 images/s.
+  \item \textbf{Gain} : si \code{gain_camera} est non nul, \code{CAP_PROP_GAIN} est fixé (utile si l'image devient sombre sans la compensation automatique).
+\end{enumerate}
+
+% =====================================================================================================
+\section{Choix techniques et alternatives écartées}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.2cm} L L@{}}
+\toprule
+Choix & Alternative écartée & Raison \\
+\midrule
+Cercle par RANSAC vectorisé, ellipse seulement si elle améliore nettement l'écart & RANSAC d'ellipses à 6 points (reste disponible : \code{ajuster_ellipse}) & coût : $\approx$ 3,5\,ms par œil contre 47\,ms (mesure sur images synthétiques, \fichier{FONCTIONNEMENT.md}) ; les arcs latéraux fixent bien 3 paramètres mais mal 5 (le rapport des axes se couple au centre vertical) \\
+Rayons latéraux seulement & contour complet de l'iris & le bord des paupières est aussi sombre et ferait dépendre le centre vertical de l'ouverture, ce qu'on cherche à éviter \\
+Recadrage $96\times96$ bicubique + gradient radial & détecteur appris, Hough & aucune dépendance supplémentaire (numpy/OpenCV) ; coût borné pour le temps réel \\
+Graine fixe du RANSAC & graine aléatoire & reproductibilité des tests et du rejeu sur vidéo \\
+\code{iris_ellipse} désactivé par défaut, mode noté dans la calibration, pas d'application à chaud & activation à chaud & le mode change le sens des features ($f_l$ devient $f_y$) donc le modèle : une calibration faite dans l'autre mode est refusée \\
+Normale de l'iris calculée mais non utilisée & l'injecter dans le modèle de regard & signal quasi nul avec des arcs latéraux ($\approx$ 0,5\,px à 15° pour un iris de 13\,px de rayon, signe ambigu) \\
+Terme \code{ap} centré, a priori serré & terme libre, ou division par l'ouverture & un terme centré ne décale pas le modèle à l'ouverture moyenne ; l'a priori laisse le terme à 0 si l'ouverture ne varie pas \\
+Cases à plisser choisies par position & choix par rang & la grille est mélangée : le rang confondrait l'ouverture avec une ligne ou une colonne \\
+Fixation sur le regard \emph{brut}, une fois par image & sur le regard filtré & le One Euro étale les saccades ; le brut permet de détecter vite le début d'une fixation \\
+Seuils en largeurs d'écran & seuils en pixels ou en degrés & indépendants de la résolution et du format d'écran \\
+Fixation désactivée par défaut & activée & non validée en conditions réelles ; comportement d'origine conservé \\
+MJPG d'abord & résolution seule & débit USB 2.0 \\
+\bottomrule
+\end{tabularx}
+\caption{Choix et raisons.}
+\end{table}
+
+\subsection{Limites connues}
+
+\begin{itemize}
+  \item \textbf{Hypothèse non prouvée.} Les paupières comme cause de la dérive restent à confirmer. Si la cause est ailleurs (exposition, lissage interne de MediaPipe, voir \fichier{ameliorations\_v2\_2026-12-16.md} § 3.4), \code{ap} et \code{iris_ellipse} n'auront que peu d'effet.
+  \item \textbf{Plissement et clignements.} Un plissement trop appuyé peut être pris pour un clignement et écarter des images (\fichier{FONCTIONNEMENT.md}, points d'attention).
+  \item \textbf{Calibrations invalidées.} Les calibrations v2 d'avant le terme d'ouverture (23 paramètres, pas de \code{ap_ref}) sont refusées (« autre version ») ; changer \code{iris_ellipse} ou la résolution invalide aussi la calibration.
+  \item \textbf{Résolution plus haute.} \code{config.yaml} note que le gain de précision de 1280$\times$720 vient surtout avec \code{iris_ellipse} (pleine résolution) : sans lui, MediaPipe ramène le visage à 256\,px et 640$\times$480 suffit sans doute « à vérifier au banc ». Le coût CPU de 1280$\times$720 sur Raspberry Pi n'est pas mesuré dans le dépôt.
+  \item \textbf{Cadence fixe} : Linux/V4L2 uniquement ; sur une caméra qui ne compense pas, l'image peut être plus sombre (d'où \code{gain_camera}).
+\end{itemize}
+
+\subsection{Bugs et \code{xfail} connus}
+
+La branche contient \fichier{tests/test_bugs_invariants.py} : 8 tests \code{xfail(strict=True)} qui documentent les bugs \#21 à \#27 de \fichier{docs/ISSUES.md}, trouvés par la vérification des invariants. Ils touchent toutes les branches v2 et ne sont pas corrigés ici :
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+\# & Priorité & Problème \\
+\midrule
+21 & haute & bandes latérales très étroites (\code{largeur_bandes: 1}) : \code{pygame.error} à l'affichage \\
+22 & moyenne & le thread du tracker meurt sur exception sans mettre \code{alive} à faux \\
+23 & moyenne & calibration sans observation : \code{IndexError} et écran de calibration bloqué \\
+24 & moyenne & verrou des yeux : un seul clin d'œil volontaire peut le lever (2 tests) \\
+25 & basse & la tolérance de sortie retarde le clic suivant si elle dépasse la durée de clic \\
+26 & à discuter & le rechargement à chaud remplace \code{recal_points} depuis la boucle principale \\
+27 & basse & \textbf{fixation} : deux pics opposés consécutifs font repartir la fixation \\
+\bottomrule
+\end{tabularx}
+\caption{Bugs ouverts de \fichier{ISSUES.md} couverts par des \code{xfail}.}
+\end{table}
+
+Le seul qui concerne directement le code de la branche est \#27 : deux échantillons aberrants consécutifs dans des directions opposées confirment une saccade (\code{CONFIRMATION = 2}) et la fixation repart de zéro.
+
+% =====================================================================================================
+\section{Résultats attendus et obtenus}
+
+\subsection{Ce qui est mesuré}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}L l L@{}}
+\toprule
+Résultat & Statut & Source et conditions \\
+\midrule
+Coût de l'ajustement d'iris : $\approx$ 3,5\,ms par œil (contre 47\,ms avec l'ancien RANSAC d'ellipses) & images synthétiques & \fichier{FONCTIONNEMENT.md} § 4.4 ; le test impose $<8$\,ms par œil (\code{test_affiner_iris_assez_rapide…}) \\
+Centre d'iris à $<0{,}4$\,px en $x$ et $<0{,}6$\,px en $y$ avec des paupières qui cachent l'iris ; centre vertical stable à $<0{,}5$\,px quand l'œil se ferme à moitié & images synthétiques & \fichier{tests/test_iris_ellipse.py} \\
+Avec \code{ap} : erreur LOPO $<50\,\%$ de celle sans \code{ap} ; erreur $<30\,\%$ quand l'ouverture à l'usage diffère de celle de la calibration (0,24 contre 0,30) & données synthétiques & \fichier{tests/test_v2_ouverture.py} \\
+Cadence : 7,5 images/s avec la cadence dynamique, 17 à 21 sans, à luminosité identique, le soir & \textbf{vraie webcam du banc} & \fichier{FONCTIONNEMENT.md}, réglage \code{cadence_fixe} (dépôt) ; une seule webcam, un soir \\
+YUYV : 10 images/s en 1280$\times$720 ; MJPG : 30 & \textbf{vraie webcam} & \fichier{FONCTIONNEMENT.md}, réglage \code{resolution_camera} \\
+Suite de tests de la branche (iris, fixation, ouverture, caméra, invariants) & exécutée le 20/12 & 117 réussis, 8 \code{xfail}, dans ce worktree \\
+\bottomrule
+\end{tabularx}
+\caption{Résultats effectivement mesurés.}
+\end{table}
+
+\subsection{Ce qui reste à confirmer}
+
+\begin{attention}
+\textbf{Aucune mesure en conditions réelles de l'effet sur la dérive verticale.} Le récapitulatif du 17/12 note qu'il n'y a qu'une seule passation réelle exploitable après ces travaux (\code{2026-12-16\_20h11\_v2}), antérieure aux corrections. \fichier{FONCTIONNEMENT.md} indique explicitement que le terme \code{ap} est « testé sur données synthétiques, pas encore avec une vraie caméra » et que \code{iris_ellipse} est « non validé avec une vraie caméra ». La médiane de fixation n'a que des tests unitaires et un rejeu hors ligne de principe : aucun chiffre de clics réussis n'est disponible dans le dépôt.
+\end{attention}
+
+\subsection{Critères de succès}
+
+Les objectifs sont ceux de la v2 corrigée (\fichier{ameliorations\_v2\_2026-12-16.md} § 6), sur deux passations réelles :
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}L l l l@{}}
+\toprule
+Critère & Référence (16/12) & Objectif & Mesuré avec \code{v2.b} \\
+\midrule
+Dérive verticale (fixations) & $-1100$\,px/min & $<100$\,px/min & non mesuré \\
+Exactitude moyenne & 290\,px, 2,9° & $<150$\,px, 1,5° & non mesuré \\
+Exactitude $y/x$ & 254/103\,px & rapport $<1{,}5$ & non mesuré \\
+Omissions (sans recalibration) & 8/20 & $\le 2/20$ & non mesuré \\
+Mauvaises cases & 0/20 & 0/20 & non mesuré \\
+Images/s le soir & 7,6 & $\ge 17$ & 17--21 (cadence fixe, voir plus haut) \\
+\bottomrule
+\end{tabularx}
+\caption{Critères de succès ; la colonne « Référence » vient de la passation du 16/12 (v2 sans les correctifs de la branche).}
+\end{table}
+
+\subsection{Comment vérifier}
+
+La corrélation du biais vertical avec \code{ap}, \code{fl} et la luminosité (\code{fixation.correlations_biais_y} du banc) permet de dire si les paupières expliquent la dérive. Le banc de rejeu compare ensuite plusieurs configurations sur les \emph{mêmes} images (\code{--rejouer}). Protocole proposé par le document de départ : trois passations \code{--etapes fixation} d'affilée sans recalibrer, puis deux passations complètes avec \code{--distance-cm} mesuré.
+
+% =====================================================================================================
+\section{Utilisation et tests}
+
+\subsection{Activer les fonctions}
+
+Exemple de section \code{avance} (YAML) pour tester les trois options désactivées par défaut :
+
+\begin{lstlisting}[language={}]
+avance:
+  resolution_camera: [1280, 720]
+  cadence_fixe: oui
+  iris_ellipse: oui          # relancer le programme, puis recalibrer
+  calibration_plisser: 3     # v2 : 3 cibles ou l'on plisse les yeux
+  fixation_mediane: oui
+  fixation_methode: idt
+\end{lstlisting}
+
+Les réglages caméra et \code{iris_ellipse} ne sont pas rechargés à chaud : \code{main.py} affiche « relancer le programme » en cas de changement. Les réglages de fixation et de filtre sont, eux, appliqués au rechargement.
+
+\subsection{Commandes}
+
+\begin{lstlisting}[language={}]
+eyetracker --v2                                   # application avec le tracker v2
+eyetracker-banc --v2                              # passation de banc (calibration + mesures)
+eyetracker-banc --v2 --etapes fixation            # fixations seules (courbe de derive)
+eyetracker-banc --simulation --derive-y 600       # tracker simule, sans camera
+eyetracker-banc --analyser resultats_banc/<passation>
+eyetracker-banc --analyser resultats_banc/<passation> --disposition grille=2x2,zone_morte=30x20
+eyetracker-banc --rejouer resultats_banc/<passation> --nom essai   # rejeu sur la video enregistree
+eyetracker-banc --comparer resultats_banc/<p1> resultats_banc/<p2>
+PYTHONPATH=src python -m pytest tests/test_iris_ellipse.py tests/test_fixation.py \
+    tests/test_v2_ouverture.py tests/test_camera_reglages.py tests/test_camera_resolution.py \
+    tests/test_bugs_invariants.py
+\end{lstlisting}
+
+\subsection{Fichiers produits}
+
+Chaque passation écrit dans \code{resultats_banc/<date>\_<tracker>/} : \code{mesures.csv} (avec les colonnes \code{ap}, \code{fl}, \code{bv}, \code{lum}, \code{theta}, \code{phi}), \code{session.json} (qui consigne les paramètres de fixation et \code{recal_direct}), la calibration (\code{calibration.npz}, échantillons bruts), la vidéo de la caméra et le rapport HTML. Le fichier \code{calibration/calibration_v2.npz} de l'application contient désormais, en plus des paramètres du modèle, \code{ap_ref}, \code{bv_index}, la résolution obtenue et le mode \code{iris_ellipse}.
+
+\subsection{Ce que ce rapport n'a pas pu vérifier}
+
+Il s'appuie sur la lecture du code, la documentation du dépôt et l'exécution des tests unitaires (117 réussis, 8 \code{xfail}). Il n'a été effectué aucune passation avec caméra ; tous les chiffres d'exactitude de la branche restent donc à produire.
+
+\end{document}

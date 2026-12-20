@@ -1,0 +1,276 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{csquotes}
+\setlength{\emergencystretch}{3em}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{siunitx}
+\sisetup{locale=FR, group-minimum-digits=4}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\setlist{itemsep=2pt, topsep=4pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds,babel}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{listings}
+\usepackage[ruled,vlined,linesnumbered,french]{algorithm2e}
+\usepackage[most]{tcolorbox}
+\definecolor{codebg}{RGB}{246,247,250}
+\definecolor{codekw}{RGB}{0,70,160}
+\definecolor{codecom}{RGB}{110,110,110}
+\definecolor{codestr}{RGB}{160,60,0}
+\definecolor{accent}{RGB}{79,142,247}
+\definecolor{doux}{RGB}{120,126,140}
+\definecolor{nouveau}{RGB}{230,120,30}
+\lstset{
+  language=Python, basicstyle=\ttfamily\small, keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecom}\itshape, stringstyle=\color{codestr}, backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{black!15}, breaklines=true, columns=fullflexible, keepspaces=true,
+  showstringspaces=false, xleftmargin=4pt, xrightmargin=4pt, aboveskip=8pt, belowskip=8pt,
+  literate={é}{{\'e}}1 {è}{{\`e}}1 {ê}{{\^e}}1 {à}{{\`a}}1 {â}{{\^a}}1 {ç}{{\c{c}}}1
+           {ù}{{\`u}}1 {û}{{\^u}}1 {ô}{{\^o}}1 {î}{{\^i}}1 {ï}{{\"i}}1 {É}{{\'E}}1 {À}{{\`A}}1
+           {œ}{{\oe}}1 {«}{{\guillemotleft}}1 {»}{{\guillemotright}}1 {→}{{$\to$}}1
+           {θ}{{$\theta$}}1 {φ}{{$\varphi$}}1 {·}{{$\cdot$}}1 {×}{{$\times$}}1 {σ}{{$\sigma$}}1 {′}{{$'$}}1
+}
+\newtcolorbox{origine}[1][]{colback=accent!6, colframe=accent!60, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Origine des valeurs}, #1}
+\newtcolorbox{attention}[1][]{colback=orange!7, colframe=orange!70!black, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Point d'attention}, #1}
+\ExplSyntaxOn
+\cs_new_protected:Npn \projet_code:n #1
+  {
+    \str_set:Nn \l_tmpa_str {#1}
+    \str_map_inline:Nn \l_tmpa_str
+      { ##1 \str_if_in:nnT { _./ } {##1} { \allowbreak } }
+  }
+\DeclareRobustCommand{\code}[1]{\texttt{\projet_code:n{#1}}}
+\DeclareRobustCommand{\fichier}[1]{\texttt{\projet_code:n{#1}}}
+\ExplSyntaxOff
+\usepackage[hidelinks]{hyperref}
+
+\title{\textbf{Branche \code{v2.e-vertical-drift}}\\[4pt]
+  \large Contrer la dérive verticale de la v2 : ancrage de l'échelle et rejeu du modèle}
+\author{Rapport technique -- delta par rapport à \code{v2.b}}
+\date{\today}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+\noindent Après la calibration, le regard estimé par la v2 glisse verticalement ou saute d'une phase à l'autre. La branche \code{v2.e-vertical-drift} (issue de \code{v2.b}) en cherche les causes hors ligne, sur une passation réelle enregistrée par le banc, et apporte quatre changements : (1)~un \emph{ancrage de l'échelle} du modèle sur la taille physique de l'écran, (2)~un terme d'ouverture des yeux annulé quand la calibration n'a pas de cible à plisser, (3)~l'enregistrement de la pose de la tête et des landmarks par le banc, (4)~un outil de \emph{rejeu} qui réajuste le modèle sur la calibration enregistrée et refait l'analyse. Ce document décrit seulement ce delta, ses choix techniques, ce qui est mesuré (une seule passation, au rejeu) et ce qui reste à confirmer en réel.
+\end{abstract}
+
+\section{Objectif et problème de départ}
+\subsection{Le problème}
+Sur la base \code{v2.b}, le regard estimé dérive verticalement pendant les 30 à 60 premières secondes d'usage, puis se stabilise loin de la cible (\code{docs/BUT_BRANCHE.md}). Les passations des 14 et 16/12 dérivent de \num{140} à plus de \num{1000} px/min ; celles de \code{v2.b} du 16/12 au soir donnent \num{303} et \num{533} px d'exactitude. Les omissions se concentrent sur la rangée du bas.
+
+\subsection{Le but}
+Que la précision en usage reste celle de la fin de calibration pendant plusieurs minutes, sans effort supplémentaire de l'utilisateur, sans dégrader l'horizontale, la compensation de la tête ni la latence, et sans mauvaise case. Les critères chiffrés fixés au départ sont repris au tableau~\ref{tab:criteres} (§\ref{sec:resultats}).
+
+\subsection{Ce qui existe déjà (hérité, non décrit ici)}
+La base contient déjà la vraie composante verticale \code{bv}, l'ouverture \code{ap} comme covariable de $\varphi$, le contrôle de dérive en fin de calibration, la mise en place rapide de la recalibration au clic, le filtre vertical séparé, le centre d'iris par ellipse et les réglages de caméra. La branche ne les modifie pas.
+
+\section{Vue d'ensemble des modifications}
+\subsection{Commits propres à la branche}
+Le diff brut contre \code{origin/v2.b} est trompeur (plusieurs bases de fusion, \code{v2.b} ayant avancé). Le delta réel tient en quatre commits de contenu, plus la fusion du banc de rejeu et deux correctifs de test :
+\begin{center}\small
+\begin{tabularx}{\linewidth}{lL}
+\toprule Commit & Contenu\\\midrule
+\code{e8c5029} & \code{docs/BUT_BRANCHE.md}\\
+\code{f15f96f} & ancrage de l'échelle, terme d'ouverture conditionnel, \code{diag} enrichi (\code{utils_v2.py}, \code{main.py}, \code{config.py}, \code{editeur_modele.py})\\
+\code{2f83568} & colonnes \code{ox, oy, roll}, \code{landmarks_usage.npz}, \code{--rejouer-modele} (\code{banc/app.py}, \code{banc/rejeu_modele.py})\\
+\code{622db7a} & compte rendu \code{docs/derive_verticale_2026-12-17.md}\\
+\code{fbf3066}, \code{cffe9e7}, \code{b739946} & fusion du banc de rejeu vidéo et adaptation de ses tests\\\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Architecture : ce qui change}
+La figure~\ref{fig:archi} montre le flux. En orange, ce qui est nouveau ou modifié.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[font=\small, node distance=5mm and 9mm,
+  bloc/.style={draw=doux, rounded corners=2pt, fill=white, minimum height=8mm, align=center, inner sep=4pt},
+  neuf/.style={bloc, draw=nouveau, fill=nouveau!10, very thick},
+  fl/.style={-{Stealth[length=2mm]}, thick, doux}, flo/.style={-{Stealth[length=2mm]}, thick, nouveau}]
+  \node[bloc] (edid) {Écran : EDID\\(largeur en cm)};
+  \node[neuf, right=of edid] (ech) {\code{echelle_fenetre}\\+ \code{a_priori_echelle}};
+  \node[neuf, right=of ech] (fit) {\code{GeoGazeModel.fit}\\(\code{echelle=})};
+  \node[bloc, below=of ech] (cal) {\code{Calibration3D}\\échantillons, \code{aps}};
+  \node[neuf, left=of cal] (ouv) {terme d'ouverture\\seulement si \code{plisse}};
+  \node[bloc, below=of fit] (mod) {modèle $\to$ regard\\(usage)};
+  \node[neuf, below=of cal] (diag) {\code{diag} : \code{ox, oy, roll, lmk}};
+  \node[neuf, below=of mod] (banc) {banc : \code{mesures.csv}\\+ \code{landmarks_usage.npz}};
+  \node[neuf, below=of diag] (rej) {\code{rejeu_modele}\\\code{--rejouer-modele}};
+  \node[bloc, right=of rej] (ana) {\code{analyse.analyser}\\dérive, sélection};
+  \draw[flo] (edid)--(ech); \draw[flo] (ech)--(fit); \draw[fl] (cal)--(fit);
+  \draw[flo] (ouv)--(cal); \draw[fl] (fit)--(mod); \draw[fl] (mod)--(diag);
+  \draw[flo] (diag)--(banc); \draw[flo] (banc)--(rej);
+  \draw[flo] (rej)--(ana);
+  \draw[flo, dashed] (rej.south)--++(0,-6mm)-|(fit.east) node[pos=0.2,below,font=\scriptsize]{réajuste le modèle};
+\end{tikzpicture}
+\caption{Flux de données. Orange : nouveau ou modifié par la branche ; gris : hérité de \code{v2.b}.}\label{fig:archi}
+\end{figure}
+
+\subsection{Réglage ajouté}
+Un seul réglage utilisateur est ajouté (déclaré dans \code{config/config.yaml}, \code{config.py} avec bornes, \code{editeur_modele.py}, \code{FONCTIONNEMENT.md}, exemples). Les autres nouveautés sont des options du banc.
+\begin{center}\small
+\begin{tabularx}{\linewidth}{llL}
+\toprule Nom & Défaut & Rôle\\\midrule
+\code{avance.ancrage_echelle} & 0,2 (bornes 0 à 1) & écart relatif toléré entre l'échelle du modèle et la taille physique de l'écran ; 0 = échelle libre (comportement d'avant le 17/12) ; inactif si la taille de l'écran est inconnue\\
+\code{eyetracker-banc --rejouer-modele DOSSIER} & -- & rejeu hors ligne d'une passation avec un modèle réajusté\\
+\code{--ancrages S[,S...]} & \code{0,0.3,0.2,0.1} & valeurs de $\sigma$ essayées par le rejeu\\\bottomrule
+\end{tabularx}
+\end{center}
+Le tracker reçoit le réglage à la construction (\code{creer_tracker}) et à chaud (\code{appliquer_au_tracker}, pris en compte à la \emph{prochaine} calibration).
+
+\section{Fonctionnement}
+\subsection{Pourquoi la dérive : deux mécanismes mesurés}
+Les mesures viennent de la seule passation exploitable, \code{2026-12-16_20h11_v2} (voir §\ref{sec:resultats}).
+\begin{enumerate}
+\item \textbf{Les paupières bougent lentement.} L'ouverture des yeux, à cible égale, passe de $-0{,}043$ à $+0{,}02$ en 30~s ($r=0{,}88$ avec le temps). Toute entrée liée aux paupières fait donc glisser le curseur : \code{fl} (ancienne v2) et le terme d'ouverture \code{ap} quand son coefficient a été appris sans consigne de plissement ($-534$ px/min au rejeu, contre $+29$ sans lui).
+\item \textbf{L'échelle du modèle est trop grande.} L'affine plan $\to$ fenêtre ajustée est $\times 2{,}2$ en $x$ et $\times 3{,}9$ en $y$ de l'échelle physique. Une translation verticale de \SI{1}{cm} des yeux déplace alors le curseur d'environ \SI{501}{px}. Quand l'utilisateur s'affaisse entre les fixations et la sélection, le biais saute de $-180$ à $+233$ px, et le banc le compte comme une dérive.
+\end{enumerate}
+
+\subsection{Ancrage de l'échelle}
+\paragraph{Intuition.} Le modèle projette le rayon de regard sur le plan de l'écran, puis un affine convertit le plan (en cm) en fraction de fenêtre. Si la calibration n'a que peu de mouvements de tête, l'affine est mal contraint et peut grossir. On ajoute donc à l'ajustement une « force de rappel » : l'échelle doit rester proche de ce qu'elle serait pour un écran de largeur réelle connue.
+
+\paragraph{Formules.} Avec $L$ la largeur de la fenêtre en cm et $(w,h)$ sa taille en px, les échelles physiques (fraction de fenêtre par cm, pixels carrés) sont $s_x = 1/L$ et $s_y = w/(hL)$. Pour l'affine $x = p_0 a + p_1 b + p_2$, $y = p_3 a + p_4 b + p_5$ ($a,b$ coordonnées sur le plan), on ajoute quatre résidus aux moindres carrés de Levenberg--Marquardt, d'écart-type relatif $\sigma$ (\code{ancrage_echelle}) :
+\[
+r_{\text{éch}} = \Big(\tfrac{p_0 - s_x}{\sigma s_x},\ \tfrac{p_1}{\sigma s_x},\ \tfrac{p_3}{\sigma s_y},\ \tfrac{p_4 - s_y}{\sigma s_y}\Big).
+\]
+Les résidus en $p_1$ et $p_3$ tiennent les termes croisés près de zéro ; ceux en $p_0$ et $p_4$ tirent les échelles vers $s_x,s_y$. $\sigma$ grand = échelle libre ; $\sigma\to 0$ = échelle imposée.
+
+\begin{algorithm}[H]\small
+\caption{\code{GeoGazeModel.fit(obs, cibles, poids, echelle)}}
+\Entree{observations, cibles, poids, \code{echelle} $=(s_x,s_y,\sigma)$ ou rien}
+\eSi{\code{echelle} absent}{départ par moindres carrés linéaires sur l'affine (comportement historique)}
+{affine initiale $=(s_x,0,\cdot,0,s_y,\cdot)$ ; seuls les décalages $p_2,p_5$ sont estimés au départ}
+résidus $\gets$ [écart pondéré soft-L1 aux cibles ; a priori existants ; $r_{\text{éch}}(p)$]\;
+$p \gets$ Levenberg--Marquardt(résidus, $p_0$)\;
+\end{algorithm}
+
+L'ancrage est aussi appliqué à chaque modèle de la validation croisée (leave-one-out sur les cibles). Il n'est actif que si la taille de la fenêtre (px) et sa largeur physique (cm) sont connues : sinon \code{echelle_fenetre} renvoie \code{None} et le tracker affiche « échelle libre » dans la console.
+
+\paragraph{D'où vient la largeur en cm.} Dans l'application (\code{main.py}), \code{largeur_ecran_physique()} lit l'EDID du seul écran branché (Linux ; \code{None} s'il y en a plusieurs ou si l'EDID est illisible), puis la rapporte à la taille de la fenêtre : $L = L_{\text{écran}}\cdot w_{\text{fenêtre}}/w_{\text{bureau}}$. Le banc utilise \code{--ecran-cm} ou l'EDID.
+
+\subsection{Terme d'ouverture conditionnel}
+Le coefficient de \code{ap} n'est identifiable que si l'ouverture varie \emph{indépendamment} du regard, ce que seules les cibles « plisse les yeux » provoquent. Sans elles, \code{ap} baisse simplement quand on regarde en bas : le coefficient apprend le regard, pas la paupière, et dérive ensuite avec elle.
+\begin{lstlisting}
+avec_ap = bool(self.plisse) if self.terme_ouverture is None else bool(self.terme_ouverture)
+if not avec_ap:
+    aps = np.zeros_like(aps)      # terme d'ouverture nul
+\end{lstlisting}
+\code{Calibration3D.terme_ouverture} vaut \code{None} par défaut (décision automatique) ; \code{True}/\code{False} le force, ce qu'utilise le rejeu. Les statistiques d'ouverture de calibration (\code{ap_fix}) restent calculées sur les valeurs \emph{mesurées}, pas sur les zéros. Les échantillons exportés portent désormais le champ \code{plisse} (rangs des cibles à plisser), pour que le rejeu retrouve la même décision.
+
+\subsection{Enregistrement par le banc}
+\code{GazeTracker.diag} gagne \code{ox, oy} (position du milieu des globes, cm), \code{roll} et \code{lmk} (landmarks utiles). Le banc en tire les colonnes \code{ox, oy, roll} de \code{mesures.csv} et écrit \code{landmarks_usage.npz} (landmarks, \code{bv}, \code{ap}, datés par l'instant de l'image). Une erreur d'écriture n'interrompt jamais la passation.
+
+\subsection{Rejeu du modèle}
+\paragraph{Idée.} Avec la calibration enregistrée (\code{calibration.npz}, \code{echantillons_calibration.npz}) et les mesures d'usage, on peut réajuster le modèle avec une autre variante et lui faire prédire le regard de chaque image de la passation, sans caméra ni utilisateur.
+
+\begin{algorithm}[H]\small
+\caption{\code{rejeu_modele.rejouer(dossier, ancrages)}}
+charger la calibration, reconstruire les observations d'usage (mode \og landmarks\fg, \og pose\fg{} ou \og approchée\fg)\;
+\Pour{chaque terme d'ouverture $\in\{$avec, sans$\}$ et chaque $\sigma$ de \code{ancrages}}{
+  copie de la calibration $\to$ \code{fit(cam, echelle_fenetre(σ))}\;
+  $g' \gets g + (\text{brut}' - \text{brut})$ \tcp*{on garde le retard du filtre One Euro enregistré}
+  refaire \code{analyse.analyser} sur les lignes remplacées, résumer\;}
+\end{algorithm}
+
+Les modes de reconstruction, du plus exact au plus approché : \emph{landmarks} (mesure refaite comme en direct), \emph{pose} (angles d'Euler + position \code{ox, oy} enregistrée), \emph{approchée} (roulis moyen de calibration, et position latérale/verticale des yeux recalculée par Newton pour que le modèle enregistré redonne exactement le regard enregistré : tout ce qui n'est pas mesuré est alors attribué à la tête). Validation : le modèle réajusté sans changement redonne exactement la passation enregistrée (303 px, +254 px/min, 16/2/2).
+
+\section{Choix techniques et alternatives écartées}
+\begin{center}\small
+\begin{tabularx}{\linewidth}{lLL}
+\toprule Choix & Raison & Alternative écartée\\\midrule
+Ancrage \emph{souple} (a priori gaussien relatif) & garde la liberté si la calibration est bonne ; réversible par $\sigma=0$ ; un seul réglage & échelle imposée (trop rigide, $\sigma=0{,}1$ : exactitude 391 px, tête 647 px)\\
+$\sigma=0{,}2$ par défaut & meilleur compromis au rejeu (dérive $+76$, 0 mauvaise case) & 0,3 (dérive $+124$) ; 0,1 (exactitude dégradée)\\
+Largeur lue dans l'EDID & aucune action de l'utilisateur ; pas de dépendance & saisie manuelle (gardée en option banc \code{--ecran-cm}) ; désactivation silencieuse si inconnue\\
+Terme \code{ap} nul sans plissement & démontré néfaste au rejeu ($-534$ px/min) & le garder en espérant qu'il se stabilise\\
+Garder \code{bv} (ne pas la « découpler » de \code{ap}) & découpler dégrade tout (421 à 478 px) & coefficient pris à cible fixe\\
+Rejeu \emph{exact} par landmarks & une passation = autant de variantes qu'on veut, sans nouvelle passation & refaire des passations pour chaque variante\\
+Reconstruction approchée pour 20h11 & seule passation disponible, sans landmarks & rien (pas de conclusion possible)\\\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Compatibilité.} L'ancrage et le terme conditionnel ne touchent que le tracker v2 ; les fichiers de calibration d'avant le terme d'ouverture sont convertis (\code{params_actuels}). Le rejeu réutilise \code{analyse.analyser}, donc les mêmes indicateurs que le banc.
+
+\subsection{Limites connues}
+\begin{itemize}
+\item \textbf{Une seule passation} exploitable ; 20h23 n'a ni colonnes de diagnostic ni calibration.
+\item \textbf{Circularité} de la reconstruction approchée : le saut de position de la tête (\SI{1,2}{cm}) est déduit en partie du regard lui-même. Deux indices indépendants vont dans le même sens (distance enregistrée de 44,6 à 46,2~cm ; $\varphi$ tourne vers le haut au même moment) ; le niveau de preuve est qualifié de « moyen » dans le compte rendu.
+\item \textbf{L'ancrage ne corrige pas la calibration} : l'exactitude se dégrade (303 $\to$ 349 px) car le décalage moyen devient visible ; il est constant et rattrapé par la recalibration au clic.
+\item \textbf{Exposition automatique, lissage interne de MediaPipe} : non départagés (le premier écarté seulement pour 20h11, le second non testable hors ligne).
+\item \textbf{Variante avec \code{ap} et plissement} (celle de \code{v2.b}) : non testable, aucune passation enregistrée avec plissement.
+\item Aucun \texttt{xfail} ni entrée de \code{docs/ISSUES.md} n'est propre à cette branche (vérifié par recherche des mots « echelle », « ancrage », « rejou » ; les \code{xfail} présents concernent les actions et la configuration, hérités).
+\end{itemize}
+
+\section{Résultats attendus et obtenus}\label{sec:resultats}
+\subsection{Critères de succès}
+\begin{table}[H]\centering\small
+\caption{Critères de \code{BUT_BRANCHE.md} et résultat au rejeu de 20h11 (ancrage 0,2, sans \code{ap}). Source : compte rendu du 17/12.}\label{tab:criteres}
+\begin{tabularx}{\linewidth}{lllL}
+\toprule Critère & v2.b (16/12) & Objectif & Rejeu 20h11\\\midrule
+Dérive verticale & 140 à $>1000$ px/min & $<100$ & \textbf{76} (atteint)\\
+Exactitude moyenne & 290 à 533 px & $<150$ & 349 (non atteint)\\
+Rapport erreur $y/x$ & 1,7 à 2,5 & $<1{,}5$ & 2,0 (non atteint)\\
+Omissions & 2 à 8 sur 20 & $\le 2$ & 1 (atteint)\\
+Mauvaises cases & 0 à 2 sur 20 & 0 & 0 (atteint)\\\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Comparaison des variantes (rejeu, une passation)}
+Condition : \textbf{simulation par rejeu} sur les images enregistrées de \code{2026-12-16_20h11_v2}, reconstruction approchée, calibration réajustée à chaque fois ; sélection en réussis/erreurs/aucun, n = 17 à 20 (essais « indéterminés » exclus).
+\begin{table}[H]\centering\scriptsize
+\begin{tabularx}{\linewidth}{Lrrrr}
+\toprule Variante & Exactitude (px) & Dérive 2 min (px/min) & Fixations seules & Sélection\\\midrule
+Enregistré (v2.1) & 303 & $+254$ & $+29$ & 16/2/2 sur 20\\
+Libre + \code{ap} (sans plissement) & 299 & $+215$ & $-534$ & 15/0/3 sur 18\\
+\textbf{Ancrage 0,2, sans \code{ap}} & 349 & $+76$ & $+160$ & 17/0/1 sur 18\\
+Ancrage 0,3, sans \code{ap} & 336 & $+124$ & $+114$ & 17/0/1 sur 18\\
+Ancrage 0,1, sans \code{ap} & 391 & $-29$ & $+193$ & 16/1/0 sur 17\\
+Ancrage 0,2 + \code{ap} & 333 & $+82$ & $-499$ & 17/0/1 sur 18\\
+\code{fl} à la place de \code{bv} & 354 & $+64$ & $-273$ & 17/0/0 sur 17\\\bottomrule
+\end{tabularx}
+\end{table}
+Lecture : l'ancrage divise la dérive sur 2 min par 3 et supprime les mauvaises cases ; il ne rend pas la calibration meilleure (curseur $\approx$ \SI{300}{px} trop haut, décalage stable que la recalibration rattrape : 18 clics réussis sur 19). La « dérive des fixations seules » (30 s, 15 points) a un IC95 d'environ $\pm 800$ px/min : elle ne départage pas les variantes sans \code{ap}, mais condamne \code{fl} et \code{ap} sans plissement. La compensation de la tête n'est pas dégradée (543 à 575 px d'erreur contre 584), sauf à 0,1 (647 px).
+
+\begin{attention}
+Ces chiffres viennent d'un \emph{rejeu} sur une seule passation, avec une reconstruction en partie approchée. Aucune passation réelle avec les réglages par défaut de la branche n'a encore été faite. Rien n'est mesuré sur la latence, ni sur l'horizontale (hors « pas dégradée » par l'erreur de tête). Les passations témoins et le test de posture ne sont pas faits.
+\end{attention}
+
+\subsection{Tests}
+\code{tests/test_v2_echelle.py} (monde synthétique, graines fixes : ancrage tient l'échelle, sans ancrage inchangé, terme d'ouverture selon le plissement, transmission par le tracker et \code{main}, \code{diag}) et \code{tests/test_banc_rejeu_modele.py} (conversion d'ancienne disposition, rotation d'Euler, refus sans calibration, réajustement identique au regard enregistré dans chaque mode, ancrage rapprochant l'échelle, CLI). Exécution vérifiée dans le worktree : \textbf{26 tests passés} (\code{pytest tests/test_v2_echelle.py tests/test_banc_rejeu_modele.py}, \SI{26}{s}).
+
+\section{Utilisation et vérification}
+\subsection{Réglage}
+Dans \code{config/config.yaml}, section \code{avance} : \code{ancrage_echelle: 0.2}. Mettre \code{0} pour retrouver l'échelle libre. Il se règle aussi dans l'éditeur de modèle. Après changement, recalibrer (le réglage n'agit qu'à la calibration).
+
+\subsection{Passation et rejeu}
+\begin{lstlisting}[language=bash]
+eyetracker-banc --v2                                  # passation ; ecrit aussi landmarks_usage.npz
+eyetracker-banc --rejouer-modele resultats_banc/<dossier>
+eyetracker-banc --rejouer-modele DOSSIER --ancrages 0,0.3,0.2,0.1
+eyetracker-banc --comparer resultats_banc/<d1> resultats_banc/<d2>
+\end{lstlisting}
+Fichiers produits : \code{mesures.csv} (avec \code{ox, oy, roll}), \code{landmarks_usage.npz}, \code{rejeu_modele.json} (dans le dossier de la passation). À regarder : la ligne de fin de calibration \og echelle / physique x … y …\fg{} (proche de 1), le mode de reconstruction (\emph{landmarks} attendu), la dérive sur 2 min, mauvaises cases et omissions, ancrage contre libre, avec contre sans \code{ap}.
+
+\subsection{Ce qui reste à faire (compte rendu §6)}
+\begin{enumerate}
+\item Deux passations complètes, réglages par défaut, séparées de quelques minutes, puis rejeu de chacune.
+\item Une passation témoin avec \code{ancrage_echelle: 0} (copie de la config modifiée, passée en argument de \code{eyetracker-banc --v2}).
+\item Test de posture : \code{--etapes fixation,selection} deux fois, tête immobile puis affaissement volontaire de 1 à 2~cm ; attendu : saut de biais de 300 à 500 px/cm en échelle libre, à peine avec l'ancrage.
+\item Exposition fixe (\code{exposition_camera}) et variation d'éclairage, pour tester l'hypothèse de l'exposition.
+\item Corrélation biais vertical / \code{ap}, \code{fl} avec \code{--analyser}.
+\end{enumerate}
+\textbf{Décision attendue.} Si l'ancrage se confirme : le garder à 0,2 ; le plancher d'exactitude relève alors de la qualité de calibration (\code{v2.d}) et des mesures verticales (\code{v2.c}). S'il dégrade l'exactitude sans réduire les sauts : \code{ancrage_echelle: 0}, sans autre effet.
+
+\subsection{Interaction avec les autres branches}
+\code{v2.c}, \code{v2.d} et \code{v2.e} modifient toutes \code{utils_v2.py} (\code{Calibration3D.fit}, \code{GazeTracker}) : les conflits seront à résoudre à la main (\code{docs/RECAP_BRANCHES_2026-12-17.md}).
+\end{document}

@@ -1,0 +1,361 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{csquotes}
+\setlength{\emergencystretch}{3em}
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{siunitx}
+\sisetup{locale=FR, group-minimum-digits=4}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\setlist{itemsep=2pt, topsep=4pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{listings}
+\usepackage[ruled,vlined,linesnumbered,french]{algorithm2e}
+\usepackage[most]{tcolorbox}
+
+\definecolor{codebg}{RGB}{246,247,250}
+\definecolor{codekw}{RGB}{0,70,160}
+\definecolor{codecom}{RGB}{110,110,110}
+\definecolor{codestr}{RGB}{160,60,0}
+\definecolor{accent}{RGB}{79,142,247}
+\definecolor{doux}{RGB}{120,126,140}
+\definecolor{nouveau}{RGB}{214,96,20}
+
+\lstset{
+  language=Python, basicstyle=\ttfamily\small, keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecom}\itshape, stringstyle=\color{codestr}, backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{black!15}, breaklines=true, columns=fullflexible, keepspaces=true,
+  showstringspaces=false, xleftmargin=4pt, xrightmargin=4pt, aboveskip=8pt, belowskip=8pt,
+  literate={é}{{\'e}}1 {è}{{\`e}}1 {ê}{{\^e}}1 {à}{{\`a}}1 {â}{{\^a}}1 {ç}{{\c{c}}}1
+           {ù}{{\`u}}1 {û}{{\^u}}1 {ô}{{\^o}}1 {î}{{\^i}}1 {ï}{{\"i}}1 {É}{{\'E}}1 {À}{{\`A}}1
+           {œ}{{\oe}}1 {«}{{\guillemotleft}}1 {»}{{\guillemotright}}1 {→}{{$\to$}}1
+           {θ}{{$\theta$}}1 {φ}{{$\varphi$}}1 {·}{{$\cdot$}}1 {×}{{$\times$}}1
+}
+
+\newtcolorbox{origine}[1][]{colback=accent!6, colframe=accent!60, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Origine des valeurs}, #1}
+\newtcolorbox{attention}[1][]{colback=orange!7, colframe=orange!70!black, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Point d'attention}, #1}
+
+\ExplSyntaxOn
+\cs_new_protected:Npn \projet_code:n #1
+  {
+    \str_set:Nn \l_tmpa_str {#1}
+    \str_map_inline:Nn \l_tmpa_str
+      { ##1 \str_if_in:nnT { _./ } {##1} { \allowbreak } }
+  }
+\DeclareRobustCommand{\code}[1]{\texttt{\projet_code:n{#1}}}
+\DeclareRobustCommand{\fichier}[1]{\texttt{\projet_code:n{#1}}}
+\ExplSyntaxOff
+\newcommand{\T}{^{\top}}
+\DeclareMathOperator{\atantwo}{atan2}
+
+\usepackage[hidelinks]{hyperref}
+
+\title{\textbf{Branche \code{v2.f-gaze-model}}\\[4pt]
+  \large Modèles de regard préentraînés : rapport technique}
+\author{Projet vision -- ISAE}
+\date{20 décembre 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+La branche \code{v2.f-gaze-model} part de \code{v2.b}. Elle ajoute la possibilité de remplacer la mesure des yeux de la v2 (position de l'iris) par un réseau de neurones « appearance-based » préentraîné (ETH-XGaze, GazeTR, L2CS-Net\ldots), exécuté en ONNX sur CPU, et un banc qui compare ces modèles à la v2 sur un jeu public. Ce document décrit ce qui change, comment ça marche, les choix techniques, et ce qui est mesuré ou non. Les chiffres viennent de \fichier{docs/arbitrage_modeles_regard_2026-12-17.md} (images fixes de MPIIFaceGaze) : il n'y a \textbf{aucune passation réelle} avec la caméra à ce jour.
+\end{abstract}
+
+\section{Objectif et problème de départ}
+
+La v2 calcule le regard à partir de la position 2D du centre de l'iris (landmarks MediaPipe), projetée sur une sphère d'œil de rayon fixe dans le repère de la tête. Toute l'information verticale tient dans quelques pixels d'iris, que la paupière supérieure recouvre en partie. D'après \fichier{docs/BUT_BRANCHE.md} et \fichier{docs/ameliorations_v2_2026-12-16.md} (mesures au banc le 16/12) :
+\begin{itemize}
+  \item l'erreur verticale vaut 2 à 3 fois l'erreur horizontale (exactitude \qty{254}{px} en $y$ contre \qty{103}{px} en $x$) ;
+  \item le regard dérive verticalement de 140 à plus de \qty{1000}{px/min} après la calibration.
+\end{itemize}
+
+Un modèle « appearance-based » lit l'image du visage et apprend la direction du regard sur des centaines de milliers d'images annotées. Il voit paupières, ombres et forme du limbe, pas seulement un point. La branche cherche donc à :
+\begin{enumerate}
+  \item rendre ces modèles utilisables comme source de regard, derrière une interface commune, sans casser la v1, la v2 ni les tests quand les poids sont absents ;
+  \item arbitrer par des mesures : quel modèle, et est-il pertinent face à la v2 ?
+\end{enumerate}
+Une réponse « aucun modèle ne vaut la v2 » aurait été acceptable si elle était chiffrée. La base de comparaison est la v2 de \code{v2.b}, passée dans le même banc, avec le même ajustement.
+
+\section{Vue d'ensemble des modifications}
+
+\subsection{Ce qui est ajouté ou changé}
+
+Le delta par rapport à \code{origin/v2.b} (\code{git diff origin/v2.b HEAD}) tient en 23 fichiers. L'essentiel est le nouveau paquet \fichier{src/eyetracker/regard/} :
+
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+Fichier & Rôle \\
+\midrule
+\fichier{regard/estimateurs.py} & Interface \code{Estimateur}, registre \code{MODELES} (8 \code{Spec}), prétraitement, décodage, \code{EstimateurOnnx}, \code{ErreurModele} \\
+\fichier{regard/geometrie.py} & Convention d'angles, normalisation du visage (homographie), recadrage, passage regard caméra $\to$ angles de la v2 \\
+\fichier{regard/tracker.py} & \code{GazeTrackerModele} (sous-classe du tracker v2), \code{TeteRegard}, \code{CalibrationRegard} \\
+\fichier{regard/calibration.py} & \code{ajuster_court} : calibration à 10 paramètres \\
+\fichier{regard/preparer.py} & Téléchargement vérifié et conversion en ONNX (torch requis, hors application) \\
+\fichier{regard/donnees.py} & Lecture de MPIIFaceGaze par requêtes HTTP Range, \code{SourceVideo} \\
+\fichier{regard/arbitrage.py} & Banc d'arbitrage : mesures, calibration par session, erreurs, stabilité, temps, rapport \\
+\fichier{regard/__main__.py} & CLI \code{eyetracker-regard} (\code{liste}, \code{preparer}, \code{extraire-mpii}, \code{arbitrer}) \\
+\midrule
+\fichier{utils_v2.py} (+42/$-$) & Points d'extension : \code{classe_tete}, \code{min_points}, \code{ajuster}, \code{completer_landmarks}, \code{nouvelle_calibration}, \code{VERSION_CALIBRATION} \\
+\fichier{main.py} & Option \code{--modele NOM[:hybride]}, fichier de calibration par modèle, messages d'erreur clairs \\
+\fichier{banc/app.py} & \code{eyetracker-banc --modele} (passation nommée \code{regard-NOM}) \\
+\fichier{pyproject.toml} & Extras \code{regard}, \code{regard-banc}, \code{regard-conversion} ; script \code{eyetracker-regard} \\
+\bottomrule
+\end{tabularx}
+\caption{Fichiers du delta (hors docs et tests). Les tests sont \fichier{tests/test_regard_modeles.py} et \fichier{tests/test_regard_tracker.py} (31 fonctions) plus un ajustement de \fichier{tests/test_main_cli.py}.}
+\end{table}
+
+\subsection{Flux de données}
+
+Le tracker des modèles de regard \emph{est} la v2 : MediaPipe, modèle de tête, rayon de regard, intersection avec l'écran, filtre, clignements, recalibration au clic et sauvegarde sont inchangés. Seule la source des angles œil/tête $(\theta,\varphi)$ change.
+
+\begin{figure}[H]\centering
+\begin{tikzpicture}[font=\small, node distance=6mm and 7mm,
+  b/.style={draw, rounded corners=2pt, fill=white, minimum height=7mm, align=center},
+  n/.style={b, draw=nouveau, fill=nouveau!10, very thick},
+  a/.style={-{Stealth[length=2.2mm]}}]
+\node[b] (cam) {Image\\caméra};
+\node[b, right=of cam] (mp) {MediaPipe\\landmarks};
+\node[b, right=of mp] (tete) {Modèle de tête\\pose $R,\ s$};
+\node[b, right=of tete] (iris) {Angles de\\l'iris $(\theta,\varphi)$};
+\node[n, below=9mm of tete] (est) {Estimateur ONNX\\(visage normalisé)};
+\node[n, right=of est] (conv) {regard caméra\\$\to (\theta,\varphi)$};
+\node[b, below=9mm of iris, xshift=0mm, yshift=-12mm] (fus) {Angles retenus\\(fusion)};
+\node[b, left=of fus] (geo) {\code{GeoGazeModel}\\rayon $\cap$ écran};
+\node[b, left=of geo] (fil) {Filtre\\One Euro};
+\draw[a] (cam)--(mp); \draw[a] (mp)--(tete); \draw[a] (tete)--(iris);
+\draw[a] (mp) |- ([yshift=2mm]est.west);
+\draw[a, nouveau, very thick] (tete) -- (est);
+\draw[a, nouveau, very thick] (est)--(conv);
+\draw[a] (iris) -- (fus);
+\draw[a, nouveau, very thick] (conv) -| (fus);
+\draw[a] (fus)--(geo); \draw[a] (geo)--(fil);
+\end{tikzpicture}
+\caption{Flux d'une image. En orange : ce que la branche ajoute. Les angles de l'iris restent calculés ; la fusion \code{modele} les remplace, \code{hybride} ne remplace que $\varphi$.}
+\end{figure}
+
+\subsection{Réglages}
+
+La branche n'ajoute \textbf{aucune clé} de \fichier{config/config.yaml} : le choix se fait par option de ligne de commande. Les paramètres sont dans le code :
+
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+Nom & Défaut & Rôle \\
+\midrule
+\code{--modele NOM[:fusion]} & absent & Active le tracker modèle de regard (implique la v2). Fusion \code{modele} (défaut) ou \code{hybride} \\
+\code{FILS_PAR_DEFAUT} & 2 & Fils de calcul d'onnxruntime (le thread tracker partage la machine) \\
+\code{IMAGES_TETE_PROVISOIRE} & 30 & Images pour le modèle de tête provisoire avant la première calibration \\
+\code{GRILLE_REGARD} & 3 & Grille $3\times3$ de cibles fixes (ordre aléatoire) \\
+\code{TAILLE_MAX} (préparation) & \qty{400}{Mo} & Taille maximale d'un téléchargement de poids \\
+Fichier de calibration & --- & \fichier{calibration/calibration_regard_<nom>_<fusion>.npz} \\
+\bottomrule
+\end{tabularx}
+\caption{Paramètres propres à la branche.}
+\end{table}
+
+\section{Fonctionnement}
+
+\subsection{Interface d'estimateur}
+
+Un estimateur reçoit un \code{Visage} (image BGR, landmarks, caméra, pose de la tête) et renvoie un vecteur unitaire de regard dans le repère caméra, ou \code{None}. Chaque modèle est décrit par une \code{Spec} (taille d'entrée, ordre des canaux, normalisation, type de sortie, ordre et signes des angles, licences, GFLOP). Ajouter un modèle revient à ajouter une \code{Spec}, et à une architecture dans \code{preparer.py} s'il faut convertir des poids.
+
+Deux familles de prétraitement :
+\begin{itemize}
+  \item \textbf{\code{normalise}} (ETH-XGaze, GazeTR, MPIIFaceGaze) : visage normalisé \qtyproduct{224 x 224}{px} ;
+  \item \textbf{\code{recadre}} (L2CS-Net, MobileGaze, entraînés sur Gaze360) : boîte du visage, \qtyproduct{448 x 448}{px}.
+\end{itemize}
+
+\subsection{Normalisation du visage}
+
+Intuition : le réseau a appris sur des visages vus par une caméra virtuelle fixe (focale et distance fixes, sans roulis de la tête). Il faut donc re-photographier virtuellement le visage de cette façon. La caméra virtuelle regarde le centre du visage (moyenne des coins des yeux et des narines, ou de la bouche pour MPIIFaceGaze) ; son axe $x$ est celui de la tête. L'image est rééchantillonnée par l'homographie
+\[
+W = K_n \, S \, R \, K^{-1},\qquad S=\operatorname{diag}\!\left(1,1,\tfrac{d}{\lVert c\rVert}\right),
+\]
+où $K$ est la matrice de la caméra réelle, $R$ la rotation de normalisation, $c$ le centre du visage, $d$ la distance virtuelle (\qty{60}{cm} par défaut) et $K_n$ la caméra virtuelle (focale \qty{960}{px}). Le réseau prédit $(\text{pitch},\text{yaw})$ ; le vecteur $g_n=-(\cos p\sin y,\ \sin p,\ \cos p\cos y)$ est ramené dans le repère caméra par $g=R^{\top}g_n$. Pour les modèles « recadre », on découpe la boîte des landmarks (marge 10\,\%) et la rotation ne corrige que la direction du visage vue de la caméra.
+
+Le décodage des modèles L2CS est une espérance sur 90 classes (largeur $4^\circ$, décalage $180^\circ$) :
+$\text{angle}=\bigl(\sum_k k\,\mathrm{softmax}(z)_k\bigr)\cdot 4 - 180$.
+
+\subsection{Du regard caméra aux angles de la v2}
+
+La v2 raisonne en angles $(\theta,\varphi)$ œil/tête. Le regard $g$ du réseau est exprimé dans le repère de la tête, $v=R_{\text{tête}}^{\top}g$, puis
+\[
+\theta=\atantwo(v_x,-v_z),\qquad \varphi=\atantwo\bigl(v_y,\sqrt{v_x^2+v_z^2}\bigr).
+\]
+Ces angles remplacent ceux de l'iris dans \code{TeteRegard.observe} (fusion \code{modele}). En fusion \code{hybride}, on garde $\theta$ de l'iris et on prend seulement $\varphi$ du réseau, car c'est la verticale qui faisait défaut.
+
+\subsection{Le tracker}
+
+\code{GazeTrackerModele} hérite de \code{utils_v2.GazeTracker}. Les modifications de \code{utils_v2.py} sont de simples points d'extension, sans changement de comportement de la v2 : le tracker de la branche surcharge \code{completer_landmarks}, \code{nouvelle_calibration} et \code{classe_tete}.
+
+\begin{lstlisting}
+def completer_landmarks(self, lmk, image):
+    tete = self._tete_pour_pose(lmk)          # tête de la calibration, sinon provisoire
+    g = self.estimateur.estimer(Visage(image, lmk, self.cam, tete.pose(lmk)))
+    ligne = np.full((1, 3), np.nan) if g is None else g.reshape(1, 3)
+    return np.vstack([lmk, ligne])            # le regard voyage comme une ligne de plus
+\end{lstlisting}
+
+Le regard estimé est ajouté comme une dernière ligne du tableau de landmarks. Raison : la calibration de la v2 ne garde que les landmarks des images, et construit le modèle de tête définitif à la fin ; la ligne supplémentaire permet de retrouver le regard à ce moment-là sans changer les structures de données. Avant toute calibration, la normalisation a besoin d'une pose : un modèle de tête provisoire est construit sur les 30 premières images.
+
+\subsection{Calibration courte}
+
+Un modèle appris sur de gros jeux donne déjà des angles à peu près justes (gain $\approx 1$, biais de quelques degrés). Il reste à apprendre, par utilisateur, où est l'écran et le biais de l'œil. \code{ajuster_court} n'ajuste que 10 paramètres du \code{GeoGazeModel} de la v2 : la transformation affine plan de l'écran $\to$ fenêtre (6) et offset et gain de $\theta$ et $\varphi$ (4, ramenés vers 0 par l'a priori de la recalibration). Les termes quadratiques, \code{bv}, l'ouverture des yeux, l'inclinaison de l'écran et la focale sont figés à zéro. Initialisation par moindres carrés linéaires, puis Levenberg--Marquardt avec perte soft-L1.
+
+La séquence de calibration (\code{CalibrationRegard}) est : 9 cibles fixes (grille $3\times3$ mélangée), puis les cibles « tête en mouvement » de la v2, puis le contrôle de dérive. Durée annoncée : environ \qty{45}{s} (\fichier{docs/modeles_regard.md}) ; l'interface du banc affiche « $\approx 60$ s » (\code{banc/app.py}). Le minimum est de 7 cibles fixes validées (\code{min_points}). La recalibration au clic ajuste les mêmes 4 paramètres et reste celle de la v2 ; le fichier de calibration porte la version \code{regard-<nom>-<fusion>}, donc une calibration d'un autre tracker est refusée.
+
+\subsection{Conversion sûre des poids}
+
+\code{preparer.py} traite les poids téléchargés comme des données non fiables :
+\begin{itemize}
+  \item taille vérifiée avant téléchargement (\qty{400}{Mo} au plus), un dossier par source, hors git ;
+  \item safetensors de préférence ; sinon \code{torch.load(weights_only=True)} ;
+  \item architectures réécrites dans le projet, poids chargés en mode strict ; aucun script des dépôts d'origine n'est exécuté ;
+  \item les ONNX fournis par MobileGaze sont vérifiés (\code{onnx.checker}, pas de données externes) puis copiés ;
+  \item sortie : \fichier{models/regard/NOM.onnx} et \code{NOM.json} (SHA-256, taille, GFLOP).
+\end{itemize}
+
+\subsection{Banc d'arbitrage}
+
+Tous les candidats, v2 comprise, passent par le même modèle géométrique ; seuls les angles d'entrée changent (iris, réseau, ou hybride). Procédure (\code{regard/arbitrage.py}) :
+\begin{enumerate}
+  \item une \emph{session} est une personne un jour (60 sessions d'environ 30 images) ;
+  \item calibration sur $K$ images réparties sur l'écran (choix par point le plus éloigné, départ au centre), test sur les autres ;
+  \item erreurs angulaires $H$/$V$ : le point prédit est replacé en 3D sur l'écran du jeu et comparé à la cible vue depuis le centre du visage ; erreurs en px ;
+  \item stabilité : une image sur 6 est rejouée 4 fois (bruit $\sigma=3$, décalage d'un demi-pixel, $\pm5$\,\% de luminosité) ;
+  \item temps d'inférence (1, 2, 4 fils) ; estimation Pi~5 à partir des GFLOP et d'un débit effectif de 20 à \qty{45}{GFLOP/s}.
+\end{enumerate}
+Les données viennent d'un sous-ensemble de MPIIFaceGaze (15 personnes $\times$ 4 jours $\times$ 30 images, \qty{127}{Mo} lus sur \qty{942}{Mo} par requêtes HTTP Range). \code{SourceVideo} permet de rejouer une vidéo enregistrée avec un CSV \code{t,x,y[,groupe]} (erreurs en px seulement).
+
+\section{Choix techniques et alternatives écartées}
+
+\begin{description}[style=nextline]
+  \item[ONNX + onnxruntime plutôt que PyTorch.] L'application n'a besoin que d'onnxruntime ; torch est lourd, surtout sur Raspberry Pi. La conversion est faite une fois, dans un environnement séparé (extra \code{regard-conversion}).
+  \item[Sous-classe de la v2 plutôt qu'un tracker nouveau.] On réutilise filtre, clignements, recalibration, sauvegarde et banc. Coût : quelques points d'extension dans \code{utils_v2.py}.
+  \item[Calibration courte (10 paramètres).] Avec 9 images isolées, la calibration complète à 25 paramètres surapprend (v2 : \qty{13,6}{\degree} avec 9 points contre \qty{7,7}{\degree} avec 16). Pour les modèles, la courte suffit.
+  \item[Fusion \code{hybride} conservée comme contrôle.] Mesurée moins bonne que le modèle seul (voir §\ref{sec:res}) ; elle reste disponible pour la vérifier en conditions réelles.
+  \item[Poids hors git, onnxruntime optionnel.] Un modèle absent donne \code{ErreurModele} avec la commande à lancer (\code{eyetracker-regard preparer NOM}) ; les tests tournent sans poids ni réseau (estimateurs factices, \code{importorskip}).
+  \item[Modèles écartés sans essai] (\fichier{docs/modeles_regard.md}) : UniGaze (poids \qty{350}{Mo} à \qty{2,5}{Go}, licence non commerciale, ViT trop lourd pour le Pi~5) ; ETH-XGaze officiel ResNet-50 (2 fois plus coûteux, mêmes données) ; \code{gaze-estimation-adas-0002} d'OpenVINO (Apache~2.0, mais deux yeux recadrés et angles de tête en entrée, format IR : piste pour un usage commercial).
+  \item[Licences.] Tous les poids dérivent de données non commerciales (ETH-XGaze et MPIIFaceGaze CC BY-NC-SA 4.0 ; Gaze360 recherche seulement). Acceptable pour un projet académique, pas pour un produit. GazeTR n'a aucune licence publiée : ne pas redistribuer ses poids.
+\end{description}
+
+\subsection{Limites et défauts connus}
+
+\begin{itemize}
+  \item Résultats sur \textbf{images fixes uniques}, webcams de portables ; la \textbf{dérive verticale} ne peut pas y être mesurée.
+  \item Prétraitement approché : pose de tête du modèle de tête de la v2 (échelle par la distance inter-pupillaire moyenne), boîtes de visage issues de MediaPipe et non de RetinaFace. Les biais sans calibration (\qty{-6}{\degree} en vertical pour ETH-XGaze) en viennent probablement.
+  \item \code{mpiifacegaze-r14} est entraîné sur MPIIFaceGaze : hors concours (p00 seul).
+  \item Bug corrigé pendant l'arbitrage : GazeTR renvoie \texttt{(yaw, pitch)} et non l'inverse (commit \code{c258cee}), d'où \code{ordre_angles} dans la \code{Spec}.
+  \item Le test temporel \code{test_affiner_iris_assez_rapide_pour_le_temps_reel} échoue sur machine chargée ; il échoue aussi sur le commit de départ (pas une régression). Aucun \code{xfail} propre à la branche ; \fichier{docs/ISSUES.md} y est même plus court que celui de \code{v2.b} (les issues 21 à 27 et leurs tests d'invariants n'y figurent pas).
+  \item Latence : le réseau ajoute 20 à \qty{50}{ms} par image sur PC (budget d'image : \qty{33}{ms}).
+\end{itemize}
+
+\section{Résultats}\label{sec:res}
+
+\subsection{Mesuré (images fixes, MPIIFaceGaze)}
+
+Source : \fichier{docs/arbitrage_modeles_regard_2026-12-17.md}. Conditions : 1\,796 images, 60 sessions, calibration courte de 9 points, tests sur 1\,256 images, même ajustement pour tous. Statut : \textbf{images fixes}, pas de passation réelle.
+
+\begin{table}[H]\centering\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+Méthode & H (\si{\degree}) & V (\si{\degree}) & V/H & total (\si{\degree}) & stab. $x/y$ (px) \\
+\midrule
+v2 (iris) & 4,26 & 5,56 & 1,31 & 7,83 & 88 / 35 \\
+\textbf{eth-xgaze-r18} & 3,20 & 3,27 & 1,02 & 5,12 & 17 / 19 \\
+eth-xgaze-r18 + v2 (hybride) & 3,64 & 3,74 & 1,03 & 5,81 & 27 / 19 \\
+gazetr & 3,11 & 4,06 & 1,31 & 5,68 & 21 / 23 \\
+l2cs-r50 & 4,65 & 4,03 & 0,87 & 6,87 & 31 / 27 \\
+mobilegaze-r50 & 4,13 & 4,22 & 1,02 & 6,58 & 47 / 43 \\
+mobilegaze-mobileone & 5,71 & 5,33 & 0,93 & 8,67 & 86 / 70 \\
+\bottomrule
+\end{tabular}
+\caption{Extrait du tableau de l'arbitrage (9 points). Les modèles \code{mobilegaze-r18} et \code{-mnv2} font aussi moins bien que la v2 ($\approx 8{,}5^\circ$ au total) ; le tableau complet est dans le compte rendu.}
+\end{table}
+
+Points saillants (même source) : ETH-XGaze fait mieux que la v2 en vertical pour 15 personnes sur 15 ; avec 16 points, V passe à \qty{2,99}{\degree} contre \qty{4,67}{\degree} pour la v2. Coût d'ETH-XGaze : \qty{45}{Mo}, \qty{3,6}{GFLOP}, \qty{20}{ms} par image sur PC à 2 fils (inférence seule, machine partagée) ; dans le tracker, 47 ms pour le réseau et 92 ms pour le pas complet, machine chargée. Estimation Pi~5 : 80 à \qty{180}{ms} (\textbf{estimation, non mesurée}).
+
+\subsection{Critères de la branche}
+
+Les critères de \fichier{docs/BUT_BRANCHE.md} pour retenir un modèle, contre \code{eth-xgaze-r18} :
+\begin{table}[H]\centering\small
+\begin{tabularx}{\textwidth}{@{}L L L@{}}
+\toprule
+Critère & Résultat & Statut \\
+\midrule
+V $\le 0{,}8\times$ v2 & $0{,}59\times$ & rempli (images fixes) \\
+V/H $<1{,}5$ & 1,02 & rempli (images fixes) \\
+Erreur en px $\le$ v2 & 133/139 contre 228/243 & rempli (images fixes) \\
+Stabilité $\le$ v2 & 17/19 contre 88/35 px & rempli (bruit simulé) \\
+Temps $\le$ \qty{33}{ms} sur PC ; Pi~5 $\ge 10$ images/s & \qty{20}{ms} inférence seule ; 92 ms le pas complet chargé ; Pi~5 estimé $\ge$ 80 ms & PC : à mesurer au repos ; Pi : non mesuré, probablement non rempli \\
+Poids $\lesssim \qty{100}{Mo}$ & \qty{45}{Mo} & rempli \\
+Licence & NC (données) & noté \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Non mesuré}
+
+\begin{itemize}
+  \item \textbf{dérive verticale} en usage réel (le défaut principal de la v2) : aucune mesure ;
+  \item exactitude avec la vraie caméra de l'utilisateur et la vraie calibration (les chiffres absolus de la v2 sur ce jeu, \qty{7,8}{\degree}, sont bien plus mauvais que ceux du banc réel du 16/12) : l'avantage relatif pourrait se réduire ;
+  \item débit sur Raspberry Pi~5 ; coût dans le tracker sur machine au repos ;
+  \item stabilité temporelle réelle (le bruit ajouté est une approximation) ;
+  \item les tests de la branche n'ont pas été relancés pour ce rapport (pas d'environnement virtuel disponible dans le worktree).
+\end{itemize}
+
+Conclusion du compte rendu du 17/12 : \code{eth-xgaze-r18} est un \emph{candidat}, confiance moyenne pour « plus précis et plus stable en vertical », faible pour « la dérive disparaît » et pour l'usage sur Pi~5 sans optimisation (réseau une image sur deux, quantification int8, ou fil séparé).
+
+\section{Utilisation et vérification}
+
+\subsection{Préparer les poids (une fois)}
+\begin{lstlisting}[language=bash]
+python -m venv ../venv-gaze
+../venv-gaze/bin/pip install -e ".[regard-conversion,regard-banc]" mediapipe
+PYTHONPATH=src ../venv-gaze/bin/python -m eyetracker.regard preparer eth-xgaze-r18   # ou « tous »
+eyetracker-regard liste        # modèles, état des poids, licences
+\end{lstlisting}
+Dans l'environnement de l'application, seul \code{pip install -e ".[regard]"} (onnxruntime) est nécessaire. Sur le Pi, copier les \code{.onnx}.
+
+\subsection{Lancer}
+\begin{lstlisting}[language=bash]
+eyetracker --modele eth-xgaze-r18            # application ; touche C : calibration
+eyetracker --modele eth-xgaze-r18:hybride    # θ de l'iris, φ du modèle (contrôle)
+eyetracker-banc --modele eth-xgaze-r18 --recal-direct
+\end{lstlisting}
+
+\subsection{Confirmer par des passations réelles}
+Alterner v2 et modèle, au moins deux passations chacun, dans la même séance (procédure du § 6 du compte rendu) :
+\begin{lstlisting}[language=bash]
+eyetracker-banc --v2 --recal-direct
+eyetracker-banc --modele eth-xgaze-r18 --recal-direct
+eyetracker-banc --comparer resultats_banc/<v2_a> resultats_banc/<regard_a> ...
+python -c "from eyetracker.regard.arbitrage import mesurer_temps; print(mesurer_temps('eth-xgaze-r18', (1, 2, 4)))"   # sur le Pi
+\end{lstlisting}
+À lire dans les rapports : exactitude $y$ et rapport $y/x$, \textbf{dérive verticale en px/min}, omissions et mauvaises cases, stabilité en fixation, latence et images par seconde.
+
+\subsection{Refaire l'arbitrage}
+\begin{lstlisting}[language=bash]
+eyetracker-regard extraire-mpii ../venv-gaze/donnees/mpiifacegaze
+OMP_NUM_THREADS=2 eyetracker-regard arbitrer ../venv-gaze/donnees/mpiifacegaze \
+    --sortie resultats_banc/arbitrage_regard
+eyetracker-regard arbitrer --video FICHIER --cibles CSV     # sur une vidéo enregistrée
+\end{lstlisting}
+Fichiers produits : \code{mesures_v2.npz}, un \code{regard_NOM.npz} par modèle, \code{resultats.json}, \code{synthese.md} (environ 55 min sur 2 fils). Tests : \code{pytest tests/test_regard_modeles.py tests/test_regard_tracker.py}.
+
+\end{document}

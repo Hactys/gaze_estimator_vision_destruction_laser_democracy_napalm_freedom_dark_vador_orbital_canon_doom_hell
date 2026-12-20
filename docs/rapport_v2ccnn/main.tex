@@ -1,0 +1,250 @@
+\input{pre}
+\title{\textbf{Branche \code{v2.c-cnn} : d'autres sources de regard vertical}\\[4pt]
+  \large Rapport technique -- delta par rapport à \code{v2.b}}
+\author{Projet vision -- ISAE}
+\date{\today}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Sur toutes les passations v2, l'erreur verticale est deux à trois fois plus grande que l'erreur horizontale. La branche \code{v2.c-cnn} (partie de \code{v2.b}) cherche si une \emph{autre source d'information} que le centre de l'iris donne un regard vertical plus juste : image de l'œil, blendshapes, paupières, petit CNN. Elle ne change \textbf{rien} au tracker en usage normal : elle ajoute des outils d'enregistrement et d'évaluation hors ligne. Ce rapport décrit ces outils, leurs choix techniques et ce qui est mesuré. Point central : la question « une image d'œil réelle aide-t-elle ? » \textbf{n'est pas encore tranchée}, aucune vraie vignette n'ayant été enregistrée.
+\end{abstract}
+
+\section{Objectif et point de départ}
+
+La v2 déduit l'angle vertical $\varphi$ de la position du centre de l'iris dans un modèle 3D (tête et globes). Or l'iris se déplace peu verticalement et les paupières en cachent le haut et le bas. Sur les passations du 16/12 : erreur $y$ de 242 à 458~px contre 104 à 208~px pour $x$ (\code{docs/BUT\_BRANCHE.md}). Toutes les mesures actuelles (centre d'iris, \code{fl}, \code{bv}, \code{ap}) partagent ce défaut.
+
+La branche pose la question « \emph{est-ce pertinent ?} » : une réponse négative bien mesurée vaut une intégration. Critères de réussite fixés d'avance, face à \code{v2.b}, sur au moins deux passations :
+\begin{itemize}
+  \item exactitude verticale réduite d'au moins \SI{30}{\percent} (référence 242 à 458~px) ;
+  \item rapport d'erreur $y/x < 1{,}5$ (aujourd'hui 1,7 à 2,5) ; écart-type vertical en fixation réduit ;
+  \item coût par image mesuré, compatible avec 30 images/s (Raspberry Pi 5 à terme).
+\end{itemize}
+
+\begin{attention}
+Le périmètre propre à la branche est celui de ses 7 commits (de \code{a82d7ed} à \code{25dbf9c}). Le dépôt contient aussi, par fusion, le banc de rejeu vidéo et d'autres commits venus de \code{v2.b} ; ils ne sont pas décrits ici.
+\end{attention}
+
+\section{Vue d'ensemble des modifications}
+
+\subsection{Fichiers ajoutés ou modifiés}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+Fichier & Rôle \\
+\midrule
+\fichier{vignettes.py} (nouveau) & Extrait deux vignettes $36\times60$ (un œil chacune), coins alignés, œil B en miroir. \\
+\fichier{apparence.py} (nouveau) & Régresseurs en numpy seul : \code{Ridge}, \code{RidgeACP}, caractéristiques (\code{pixels}, \code{profils}), \code{PetitCNN}. \\
+\fichier{banc/vertical.py} (nouveau) & Valeur des signaux déjà enregistrés ; validation croisée et transfert ; \code{logo_source}. \\
+\fichier{banc/yeux.py} (nouveau) & Évaluation hors ligne des sources d'apparence, avec coût par image. \\
+\fichier{banc/oeil_synthetique.py} (nouveau) & Yeux synthétiques pour valider la chaîne sans caméra. \\
+\fichier{utils\_v2.py} (modifié) & \code{GeoGazeModel} découpé en \code{corriger}/\code{projeter}, ajout de \code{viser} ; \code{GazeTracker.enregistrer\_yeux} ; la calibration garde les vignettes. \\
+\fichier{banc/app.py} (modifié) & Option \code{--enregistrer-yeux}, écriture de \code{yeux.npz}. \\
+\bottomrule
+\end{tabularx}
+\caption{Delta de la branche (hors tests et documentation).}
+\end{table}
+
+Tests ajoutés : \fichier{test\_apparence.py}, \fichier{test\_vignettes.py}, \fichier{test\_banc\_yeux.py}, \fichier{test\_banc\_vertical.py}, \fichier{test\_v2\_viser.py}. Aucun réglage n'est ajouté à \fichier{config.yaml} : la seule entrée est l'option de ligne de commande \code{--enregistrer-yeux} (tableau~\ref{tab:reglages}). Le réglage \code{source\_verticale}, prévu pour l'intégration, \textbf{n'existe pas} dans le code (vérifié par \code{grep}).
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}l l L@{}}
+\toprule
+Réglage & Défaut & Rôle \\
+\midrule
+\code{eyetracker-banc --enregistrer-yeux} & désactivé & Enregistre vignettes et landmarks utiles de chaque mesure (\code{yeux.npz}) et de la calibration. v2 ou simulation seulement. \\
+\code{GazeTracker.enregistrer\_yeux} & \code{False} & Attribut qui commande l'extraction à chaque image ; \code{tracker.yeux} est remplacé d'un bloc. \\
+\code{vignettes.TAILLE} & $(36,60)$ & Hauteur, largeur d'une vignette (comme MPIIGaze/UnityEyes). \\
+\code{vignettes.COINS\_X} & $(0{,}2;\,0{,}8)$ & Abscisses des coins externe et interne, en fraction de la largeur. \\
+\code{vignettes.CENTRE\_Y} & 0,5 & Ordonnée du milieu des coins. \\
+\code{banc.vertical.LAMBDA} & $10^{-3}$ & Ridge, par échantillon, sur colonnes centrées réduites. \\
+\code{RidgeACP(n\_composantes)} & 20 & Nombre de composantes principales gardées. \\
+\code{PetitCNN(epoques)} & 60 & Époques (Adam, pas $3\cdot10^{-3}$, lot 32, décroissance $10^{-4}$). \\
+\bottomrule
+\end{tabularx}
+\caption{Réglages introduits par la branche (constantes du code, pas de config utilisateur).}\label{tab:reglages}
+\end{table}
+
+\subsection{Flux de données}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=5mm and 7mm, font=\small,
+  boite/.style={draw, rounded corners=3pt, align=center, minimum height=9mm, minimum width=26mm, inner sep=3pt, fill=white},
+  neuf/.style={boite, draw=accent, fill=accent!10, very thick},
+  modif/.style={boite, draw=orange!80!black, fill=orange!10, thick},
+  fl/.style={-{Stealth[length=2.2mm]}, thick},
+  lab/.style={font=\scriptsize, align=center, fill=white, inner sep=1pt}]
+  \node[boite] (mp) {MediaPipe\\landmarks};
+  \node[boite, right=of mp] (geo) {Modèle 3D v2\\$\theta,\varphi$ mesurés};
+  \node[modif, right=of geo] (cor) {\code{corriger}\\$\theta',\varphi'$};
+  \node[modif, right=of cor] (proj) {\code{projeter}\\point d'écran};
+  \draw[fl] (mp)--(geo); \draw[fl] (geo)--(cor); \draw[fl] (cor)--(proj);
+  \node[neuf, below=14mm of mp] (vig) {\code{vignettes\_yeux}\\2 × 36×60};
+  \node[neuf, right=of vig] (npz) {\code{yeux.npz}\\+ \code{vignettes} calib.};
+  \node[neuf, right=of npz] (off) {\code{banc.yeux}\\hors ligne};
+  \node[neuf, right=of off] (reg) {Régresseur\\$\to\hat\varphi'$};
+  \draw[fl] (mp)--(vig); \draw[fl] (vig)--(npz); \draw[fl] (npz)--(off); \draw[fl] (off)--(reg);
+  \node[neuf, above=8mm of proj] (viser) {\code{viser}\\$\varphi'$ cible};
+  \draw[fl, dashed] (viser.south)--++(0,-0.3)-|(off.north) node[lab, pos=0.25]{apprentissage};
+  \draw[fl, dashed] (reg.north) -- ++(0,0.6) -| (proj.south) node[lab, pos=0.2]{remplace $\varphi'$};
+\end{tikzpicture}
+\caption{Flux de données. Bleu : nouveau (dont \code{viser}, ajouté dans \code{GeoGazeModel}) ; orange : modifié ; blanc : inchangés. Les flèches en pointillés ne servent qu'hors ligne.}
+\end{figure}
+
+\section{Fonctionnement}
+
+\subsection{Les vignettes}
+
+\code{vignettes\_yeux(image, lmk)} ramène chaque œil, par une similitude (rotation, échelle, translation), dans un cadre fixe : coins de l'œil sur une même ligne horizontale, aux abscisses 20\,\% et 80\,\% de la largeur, paupière en haut. Le vecteur coin externe $\to$ coin interne $\vect u$ et sa normale $\vect v$ (orientée vers le bas de l'image) donnent la matrice $2\times3$ passée à \code{cv2.warpAffine}, avec bord répliqué :
+\[
+s=\frac{0{,}6\,w}{\lVert \vect b-\vect a\rVert},\qquad
+M=\begin{pmatrix} s\,\vect u\T & x_0-s\,\vect c\T\vect u\\ s\,\vect v\T & y_0-s\,\vect c\T\vect v\end{pmatrix},
+\]
+où $\vect a,\vect b$ sont les coins, $\vect c$ leur milieu. Le roulis de la tête et la distance sont ainsi compensés ; le lacet et le tangage restent visibles. L'œil B est retourné en miroir pour ressembler à l'œil A : un seul modèle sert pour les deux. L'image est convertie en niveaux de gris. L'extraction se fait \emph{avant} l'annotation de l'image par le tracker.
+
+\subsection{Découpage du modèle 3D : \code{corriger}, \code{projeter}, \code{viser}}
+
+\code{GeoGazeModel.predict\_with} est coupé en deux : \code{corriger} (angles mesurés $\to$ angles corrigés $\theta',\varphi'$ par la base de correction apprise) et \code{projeter} ($\theta',\varphi'\to$ point de l'écran, avec la pose de la tête). Le comportement de la v2 est inchangé (\code{predict\_with} les compose). Le nouveau \code{viser} est l'\emph{inverse} de \code{projeter} : étant donné une cible d'écran, il rend les angles du repère tête qui y envoient le regard.
+
+\paragraph{Idée.} Plutôt que d'apprendre « image $\to$ pixel d'écran » (ce qui obligerait le réseau à comprendre la tête), on apprend « image $\to\varphi'$ », l'angle vertical de l'œil dans la tête. Tout le reste (position de la tête, écran, horizontale) vient de la v2 et ne change pas. Les cibles d'apprentissage $\varphi'^\star$ sont obtenues avec \code{viser} sur les cibles de calibration, \emph{cibles « tête » comprises}, ce qui apprend aussi au régresseur à rester constant quand seule la tête bouge.
+
+\begin{algorithm}[H]
+\caption{Source de $\varphi'$ en validation croisée (\code{vertical.logo\_source})}
+\KwIn{échantillons de calibration $(obs_i, \text{cible}_i, g_i)$, caractéristiques $x_i$, fabrique de régresseur}
+\For{chaque cible fixe $g$ laissée de côté}{
+  $m \leftarrow$ modèle v2 appris sans $g$ \tcp*{écran, pose, $\theta'$}
+  $\varphi'^\star_i \leftarrow$ \code{viser}$(m,obs_i,\text{cible}_i)$ pour $i\notin g$ \tcp*{têtes comprises}
+  $reg \leftarrow$ \code{fabrique().fit}$(x_{\notin g},\varphi'^\star)$ avec les poids de groupe de la v2\;
+  $\theta' \leftarrow$ \code{corriger}$(m,obs_g)$\;
+  prédiction$_g \leftarrow$ \code{projeter}$(m,obs_g,\theta',reg(x_g))$\;
+}
+\Return{erreur de biais par cible, écart-type intra-cible}
+\end{algorithm}
+
+\subsection{Régresseurs d'apparence}
+
+Tous sont en numpy seul, avec l'interface \code{fit(x, y, poids)} / \code{predict(x)}.
+
+\begin{itemize}
+  \item \textbf{Normalisation} : chaque vignette est centrée-réduite (œil par œil), donc insensible à l'exposition.
+  \item \textbf{Pixels} : normalisés, moyennés par blocs $3\times3$, mis à plat. \textbf{Profils} : moyenne des colonnes de la bande centrale (40\,\% de la largeur) et moyenne des lignes.
+  \item \textbf{Ridge} sur colonnes centrées réduites, ordonnée non pénalisée, poids par échantillon ; \textbf{RidgeACP} : SVD des caractéristiques, 20 premières composantes, puis ridge.
+  \item \textbf{PetitCNN} : entrée $2\times18\times30$ (vignettes réduites de moitié, deux yeux en canaux), \code{conv3×3(8)}$\to$ReLU$\to$max$2{\times}2\to$\code{conv3×3(16)}$\to$ReLU$\to$max$2{\times}2\to$ dense 32 $\to$ ReLU $\to$ dense 1 (288 valeurs à plat). Perte quadratique pondérée, Adam, décroissance des poids, \emph{augmentation par contraste ($\times$0,85 à 1,15) et bruit seulement}.
+\end{itemize}
+
+\begin{lstlisting}[caption={Convolution « valide » sans copie (apparence.py).}]
+def _conv(x, w, b):
+    return np.einsum("nchwij,fcij->nfhw", _fenetres(x, w.shape[-1]), w,
+                     optimize=True) + b[None, :, None, None]
+\end{lstlisting}
+
+La rétropropagation est écrite à la main (\code{\_conv\_retour}, \code{\_pool\_retour}, gradient partagé en cas d'ex aequo du max).
+
+\subsection{Enregistrement et évaluation}
+
+Avec \code{--enregistrer-yeux}, le banc range pour chaque mesure son rang dans \code{mesures.csv}, l'instant, les vignettes et les landmarks utiles dans \code{yeux.npz}. La calibration conserve les vignettes de ses échantillons (clés \code{vignettes} et \code{vignettes\_ok} de \code{echantillons\_calibration.npz}). \code{banc.yeux} évalue chaque source de deux façons :
+\begin{enumerate}
+  \item \textbf{LOGO calibration} (« leave one group out ») : une cible fixe laissée de côté à la fois ;
+  \item \textbf{transfert} : appris sur toute la calibration, appliqué aux fixations de la passation, avec la dérive réelle entre les deux ; la v2 recalculée sur les mêmes images sert de référence.
+\end{enumerate}
+Mesures : exactitude $y$ = moyenne des $|$biais$|$ par cible (px), écart-type intra-cible médian, et coût par image (extraction des vignettes dans une image $1280\times720$, caractéristiques, prédiction). \code{banc.vertical} fait le même travail pour les signaux \emph{déjà enregistrés} ($\varphi$, \code{bv}, \code{ap}, paupières, iris/coins), seuls ou combinés par ridge.
+
+\section{Choix techniques et alternatives écartées}
+
+\begin{description}
+  \item[Numpy seul, pas de PyTorch/ONNX.] Le cahier des charges autorisait un extra optionnel. Le CNN est tout petit (environ 10\,000 paramètres, dont 288$\times$32 pour la couche dense), s'entraîne en secondes sur CPU, et n'ajoute aucune dépendance : l'application reste utilisable sans rien d'optionnel. Contrepartie : rétropropagation écrite à la main, donc à tester (\code{test\_apparence.py}) et lente pour un modèle plus gros. Les modèles préentraînés (ETH-XGaze, L2CS-Net) relèvent de la branche \code{v2.f}.
+  \item[Remplacer $\varphi'$, pas le point d'écran.] Un modèle linéaire « signaux $\to$ pixel » échoue au transfert dès que le tangage entre dans les régresseurs (742 à 799~px), car le tangage suit la cible en calibration. Garder le modèle 3D conserve la compensation de la tête et l'horizontale (contrainte de la branche).
+  \item[Vignettes alignées sur les coins, œil B en miroir.] Un seul modèle pour deux yeux et moins de données nécessaires ; roulis et distance compensés.
+  \item[Pas de translation en augmentation.] Elle déplacerait l'iris par rapport aux coins, c'est-à-dire le signal lui-même.
+  \item[Évaluation hors ligne d'abord.] Rien dans le tracker temps réel ne change ; l'extraction n'est activée qu'à la demande. Elle coûte quelques dizaines de $\mu$s.
+  \item[Données synthétiques pour valider.] \code{oeil\_synthetique.py} (globe, iris, paupières paraboliques, reflet, bruit) vérifie que la chaîne apprend ce qu'on lui montre ; ce n'est \emph{pas} un modèle réaliste.
+\end{description}
+
+\subsection{Limites et bugs connus}
+
+\begin{itemize}
+  \item Aucun \code{xfail} ni issue de \code{docs/ISSUES.md} ne concerne ces modules (vérifié par recherche). Les 36 tests de la branche passent (\code{pytest} sur les cinq fichiers listés, 29~s).
+  \item Un seul dossier de passation est exploitable par \code{banc.vertical} (20h11 du 16/12) : 15 ou 16 cibles ; un écart de 20 à 30~px n'est pas significatif. La passation de 20h23 n'a pas les colonnes de diagnostic.
+  \item Robustesse à l'éclairage et au lacet de la tête (non compensé dans la vignette) : non mesurée.
+  \item Avec ~340 images, un CNN entraîné de zéro n'est pas assuré de suffire ; sur données synthétiques, le ridge sur ACP fait déjà mieux (hypothèse du compte rendu, non testée sur de vraies images).
+  \item Coût sur Raspberry Pi 5 : non mesuré (attendu 3 à 5 fois celui du PC).
+\end{itemize}
+
+\section{Résultats}
+
+\begin{origine}
+Toutes les valeurs viennent de \code{docs/compte\_rendu\_v2c\_vertical.md} (17/12/2026). §\,\ref{sec:signaux} : \textbf{passation réelle} 2026-12-16\_20h11\_v2 (écran $3840\times2160$, $\approx$104~px/°). §\,\ref{sec:synth} : \textbf{simulation} synthétique. Rien n'est mesuré sur de vraies vignettes.
+\end{origine}
+
+\subsection{Signaux déjà enregistrés (passation réelle)}\label{sec:signaux}
+
+Erreur LOGO sur cibles fixes, exactitude $y$ en pixels :
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}L r r r@{}}
+\toprule
+Situation / signal & Calibration & Passation & Calibration $\to$ passation \\
+\midrule
+$\varphi$ seul (v2, iris dans le modèle 3D) & 411 & \textbf{183} & 368 \\
+\code{bv} seul (blendshapes) & 443 & 244 & 250 \\
+$\varphi$ + tangage + \code{bv} + \code{ap} & 294 & 216 & 742 \\
+v2 réelle (colonne \code{ry}) & --- & 186 (recalibrée) & \textbf{242} (référence) \\
+\bottomrule
+\end{tabularx}
+\caption{Extrait du § 3.2 du compte rendu.}
+\end{table}
+
+Conclusions mesurées : aucun signal ni combinaison ne dépasse la v2 (objectif $-30\,\%$ atteint par aucun) ; même recalibré sur la passation, le vertical plafonne à 183~px avec $\varphi$ seul ; ajouter \code{bv}, \code{ap} ou les paupières n'abaisse pas ce plancher. Dans le modèle 3D, en LOGO calibration, la v2 reste la meilleure source de $\varphi'$ (332~px) ; les sources sans iris sont les plus stables (46 à 50~px d'écart-type) mais pas les plus justes (411~px). Indice pour \code{v2.e} : entre calibration et passation, $\varphi$ s'est décalé de $-547$~px équivalents, \code{bv} de $-266$~px seulement (une seule passation).
+
+\subsection{Chaîne d'apparence sur yeux synthétiques}\label{sec:synth}
+
+Iris faussé verticalement de 0,4~px caméra ($\approx2^\circ$) à chaque cible ; écran de 1000~px de haut.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}L r r r@{}}
+\toprule
+Source de $\varphi'$ & LOGO (px) & Transfert (px) & Coût (ms/image) \\
+\midrule
+v2 & 83 & 69 & --- \\
+pixels (ridge sur ACP) & 38 & 18 & 0,22 \\
+profils d'intensité & 15 & 19 & 0,20 \\
+$\varphi$ + pixels & 40 & 21 & 0,29 \\
+CNN numpy (60 époques) & 51 & 30 & 0,69 \\
+\bottomrule
+\end{tabularx}
+\caption{Simulation (§ 3.4 du compte rendu). Valide l'outil, pas la précision réelle.}
+\end{table}
+
+Entraînement complet (16 plis du CNN + transfert) : $\approx$2\,min\,20 sur 2 fils. Coût mesuré sur un PC portable chargé, 2 fils : 0,2 à 0,3~ms (ridge) et $\approx$0,7~ms (CNN) par image, compatible avec 30 images/s.
+
+\subsection{Ce qui reste à confirmer}
+
+\begin{itemize}
+  \item Les vraies vignettes portent-elles plus d'information verticale que l'iris de MediaPipe ? \textbf{Non mesuré.}
+  \item Gain $\geq 30\,\%$ en transfert, \emph{sur deux passations}, face à la ligne \code{v2} du même tableau. \textbf{Non mesuré.}
+  \item Rapport $y/x<1{,}5$, coût sur Raspberry Pi 5, robustesse lumière/lacet : \textbf{non mesurés}.
+\end{itemize}
+
+Règle de décision : gain $\geq30\,\%$ sur les deux passations $\Rightarrow$ intégration derrière un réglage (\code{source\_verticale}, $\varphi'$ prédit par le régresseur appris à la fin de \code{Calibration3D.fit}) ; sinon conclusion négative documentée, et relais par les modèles préentraînés de \code{v2.f}.
+
+\section{Utilisation et vérification}
+
+\begin{lstlisting}[language=bash,caption={Passation avec vignettes, puis analyses.}]
+eyetracker-banc --v2 --enregistrer-yeux          # ~80 s de calibration puis les 4 phases
+PYTHONPATH=src python -m eyetracker.banc.vertical resultats_banc/<dossier>
+PYTHONPATH=src python -m eyetracker.banc.yeux resultats_banc/<dossier> \
+    [--sans-cnn] [--json resultats_banc/<dossier>/yeux.json]
+PYTHONPATH=src python -m pytest tests/test_apparence.py tests/test_vignettes.py \
+    tests/test_banc_yeux.py tests/test_banc_vertical.py tests/test_v2_viser.py
+\end{lstlisting}
+
+Le dossier \code{resultats\_banc/<date>\_v2/} doit contenir \code{calibration.npz}, \code{echantillons\_calibration.npz} (clé \code{vignettes}) et \code{yeux.npz}, soit une dizaine de Mo. Protocole : passation complète habituelle, rester installé comme en usage normal, sans chercher à ouvrir les yeux plus que d'habitude ; au moins deux passations à des moments différents. Sans vignettes, \code{banc.yeux} échoue avec un message explicite ; seul un tracker v2 (ou la simulation) fournit \code{tracker.yeux}.
+
+\end{document}

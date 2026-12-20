@@ -1,0 +1,425 @@
+\documentclass[11pt,a4paper]{article}
+
+% --- Langue, polices ---------------------------------------------------------------------------
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{csquotes}
+\setlength{\emergencystretch}{3em}
+
+% --- Maths -------------------------------------------------------------------------------------
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{siunitx}
+\sisetup{locale=FR, group-minimum-digits=4}
+
+% --- Tableaux, listes --------------------------------------------------------------------------
+\usepackage{booktabs,tabularx,longtable,array}
+\usepackage{enumitem}
+\setlist{itemsep=2pt, topsep=4pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+% --- Figures -----------------------------------------------------------------------------------
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.misc,fit,calc,backgrounds,babel}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{float}
+\usepackage{caption}
+
+% --- Code et algorithmes -----------------------------------------------------------------------
+\usepackage{listings}
+\usepackage[ruled,vlined,linesnumbered,french]{algorithm2e}
+\usepackage[most]{tcolorbox}
+
+\definecolor{codebg}{RGB}{246,247,250}
+\definecolor{codekw}{RGB}{0,70,160}
+\definecolor{codecom}{RGB}{110,110,110}
+\definecolor{codestr}{RGB}{160,60,0}
+\definecolor{accent}{RGB}{79,142,247}
+\definecolor{doux}{RGB}{120,126,140}
+
+\lstset{
+  language=Python, basicstyle=\ttfamily\small, keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecom}\itshape, stringstyle=\color{codestr}, backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{black!15}, breaklines=true, columns=fullflexible, keepspaces=true,
+  showstringspaces=false, xleftmargin=4pt, xrightmargin=4pt, aboveskip=8pt, belowskip=8pt,
+  literate={é}{{\'e}}1 {è}{{\`e}}1 {ê}{{\^e}}1 {à}{{\`a}}1 {â}{{\^a}}1 {ç}{{\c{c}}}1
+           {ù}{{\`u}}1 {û}{{\^u}}1 {ô}{{\^o}}1 {î}{{\^i}}1 {ï}{{\"i}}1 {É}{{\'E}}1 {À}{{\`A}}1
+           {œ}{{\oe}}1 {«}{{\guillemotleft}}1 {»}{{\guillemotright}}1 {→}{{$\to$}}1
+           {θ}{{$\theta$}}1 {φ}{{$\varphi$}}1 {·}{{$\cdot$}}1 {×}{{$\times$}}1
+}
+
+% --- Encadrés ----------------------------------------------------------------------------------
+\newtcolorbox{origine}[1][]{colback=accent!6, colframe=accent!60, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Origine des valeurs}, #1}
+\newtcolorbox{attention}[1][]{colback=orange!7, colframe=orange!70!black, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Point d'attention}, #1}
+
+% --- Raccourcis --------------------------------------------------------------------------------
+% \code{...} : texte machine, coupable après _ . / (sans casser les identifiants ailleurs)
+\ExplSyntaxOn
+\cs_new_protected:Npn \projet_code:n #1
+  {
+    \str_set:Nn \l_tmpa_str {#1}
+    \str_map_inline:Nn \l_tmpa_str
+      { ##1 \str_if_in:nnT { _./ } {##1} { \allowbreak } }
+  }
+\DeclareRobustCommand{\code}[1]{\texttt{\projet_code:n{#1}}}
+\DeclareRobustCommand{\fichier}[1]{\texttt{\projet_code:n{#1}}}
+\ExplSyntaxOff
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\T}{^{\top}}
+\DeclareMathOperator{\atantwo}{atan2}
+\DeclareMathOperator{\med}{med}
+\DeclareMathOperator{\MAD}{MAD}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\sign}{sign}
+\DeclareMathOperator*{\argmin}{arg\,min}
+
+% Étiquettes d'origine des constantes
+\newcommand{\litt}{\textsc{littérature}}
+\newcommand{\deriv}{\textsc{dérivée}}
+\newcommand{\empi}{\textsc{empirique}}
+
+\title{\textbf{Branche \code{v2.f.2-fusion-v2-modele}}\\[4pt]
+  \large Rapport technique : fusion de la v2 (iris) et d'un modèle de regard}
+\author{Projet vision -- ISAE}
+\date{20 décembre 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\bigskip
+
+\section{Objectif et problème de départ}
+
+\paragraph{Base de comparaison.} La branche \code{v2.f-gaze-model} a comparé la v2 (angles de l'iris + modèle géométrique 3D) à huit modèles de regard préentraînés, sur MPIIFaceGaze (images fixes, 15 personnes, calibration courte de 9 points). Le meilleur, ETH-XGaze ResNet-18 (\code{eth-xgaze-r18}), fait 3,2\,° en horizontal et 3,3\,° en vertical, contre 4,3\,° et 5,6\,° pour la v2, et il est plus stable.
+
+\paragraph{Problème.} Il faut aujourd'hui \emph{choisir} entre deux sources aux atouts opposés :
+\begin{itemize}
+  \item la v2 coûte quelques millisecondes par image et suit bien la tête, mais elle est moins juste et dérive en vertical ;
+  \item le réseau est plus juste et plus stable, mais coûte environ \qty{21}{ms} par image sur PC (estimé à 80--180\,ms sur Raspberry Pi 5), donc il ne tient pas 30 images/s sur la cible.
+\end{itemize}
+La seule combinaison existante dans la base, l'« hybride » (horizontale de la v2, verticale du réseau), fait \emph{moins bien} que le réseau seul (5,81\,° contre 5,12\,° au total) : prendre un axe à chaque source sans tenir compte de leur fiabilité ne suffit pas.
+
+\paragraph{But de la branche} (\code{docs/BUT_BRANCHE.md}) :
+(1) combiner les deux estimations selon leur fiabilité, par axe et dans le temps ;
+(2) ne lancer le réseau qu'une image sur $N$, la v2 assurant les autres ;
+(3) trancher par des mesures. Contraintes : même interface que les autres trackers, pas de réglage manuel, calibration pas plus longue, recalibration au clic et sauvegarde conservées, CPU uniquement, tests sans matériel ni torch.
+
+\paragraph{Périmètre.} Ce rapport ne décrit que le delta propre à la branche. Le diff brut contre \code{v2.f-gaze-model} contient aussi des apports fusionnés d'autres branches (banc de rejeu vidéo, améliorations de la v2 : \code{iris_ellipse.py}, \code{utils_v2.py}\ldots) qui ne sont pas traités ici, sauf le rejeu du tracker de fusion.
+
+\section{Vue d'ensemble des modifications}
+
+\subsection{Fichiers et modules}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{l L}
+\toprule
+Fichier & Rôle dans la branche \\
+\midrule
+\fichier{regard/fusion.py} (nouveau) & \code{FiltreFusion} (filtre temporel à deux sources), \code{fusion_statique} (sans mémoire), apprentissage des écarts-types (\code{ecarts_types}, \code{ecart_type_robuste}, \code{a_priori_commun}). Ne connaît pas les unités. \\
+\fichier{regard/tracker.py} & Mode \code{fusion} de \code{GazeTrackerModele} : \code{ModeleFusion}, \code{CalibrationFusion}, \code{ajuster_fusion}, réseau une image sur $N$, recalibration au clic et sauvegarde adaptées. \\
+\fichier{regard/banc_fusion.py} (nouveau) & Banc d'évaluation : images fixes, séquences construites (avec dérive), coûts, \code{evaluer_trace}. \\
+\fichier{regard/__main__.py} & Sous-commande \code{eyetracker-regard fusion}. \\
+\fichier{main.py}, \fichier{config.py}, \fichier{editeur_modele.py} & \code{--modele NOM:fusion} ; réglage \code{avance.modele_une_image_sur}. \\
+\fichier{banc/rejeu.py}, \fichier{banc/app.py}, \fichier{banc/chronologie.py} & Rejeu du tracker « modèle de regard » et rejeu croisé ; \code{cal_type} dans la chronologie. \\
+\fichier{utils_v2.py} & Points d'extension \code{predire}, \code{_ajuster_recal}, \code{_tableaux_calibration}, \code{_modele_sauvegarde}, et filtre des aberrants sur les angles de l'iris. \\
+\bottomrule
+\end{tabularx}
+\caption{Principaux fichiers touchés. Tests : \fichier{test_regard_fusion.py}, \fichier{test_regard_tracker.py}, \fichier{test_banc_rejeu_modele.py}, \fichier{test_bugs_invariants.py}.}
+\end{table}
+
+\subsection{Flux de données}
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{\begin{tikzpicture}[font=\small, node distance=7mm and 9mm,
+  bloc/.style={draw, rounded corners=2pt, minimum height=8mm, align=center, fill=white},
+  nouv/.style={bloc, draw=orange!80!black, fill=orange!10, thick},
+  fl/.style={-{Stealth[length=2mm]}}]
+  \node[bloc] (img) {Image};
+  \node[bloc, right=of img] (mp) {MediaPipe\\landmarks, pose};
+  \node[bloc, above right=of mp] (iris) {Angles iris\\(v2)};
+  \node[bloc, below right=of mp] (res) {Réseau ETH-XGaze\\\emph{1 image sur $N$}};
+  \node[bloc, right=of iris] (m1) {Modèle v2\\(ajust. court)};
+  \node[bloc, right=of res] (m2) {Modèle réseau\\(ajust. court)};
+  \node[nouv, right=18mm of $(m1)!0.5!(m2)$] (f) {\code{FiltreFusion}\\poids par axe};
+  \node[bloc, right=of f] (out) {Filtre de sortie\\clic, écran};
+  \draw[fl] (img)--(mp);
+  \draw[fl] (mp)|-(iris);
+  \draw[fl] (mp)|-(res);
+  \draw[fl] (iris)--(m1);
+  \draw[fl] (res)--(m2);
+  \draw[fl] (m1)-|(f);
+  \draw[fl] (m2)-|(f);
+  \draw[fl] (f)--(out);
+  \node[nouv, below=10mm of out, text width=3.4cm, align=center] (cal) {\code{ajuster_fusion}\\$\sigma_{\mathrm{sys}},\sigma_{\mathrm{bruit}}$ appris};
+  \draw[fl, dashed] (cal.north west)--(f.south east);
+  \begin{scope}[on background layer]
+    \node[draw=orange!80!black, dashed, rounded corners, fit=(f)(cal), inner sep=3pt] {};
+  \end{scope}
+\end{tikzpicture}}
+\caption{Architecture du mode \code{fusion}. En orange : ce que la branche ajoute. Les images sans réseau n'alimentent que la branche haute.}
+\end{figure}
+
+\subsection{Réglages}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{l l L}
+\toprule
+Réglage & Défaut & Rôle \\
+\midrule
+\code{avance.modele_une_image_sur} & 1 (plage 1--10) & Le réseau ne tourne qu'une image sur $N$. Appliqué à chaud. Ignoré sans \code{--modele}. Avec \code{NOM:fusion}, la v2 donne les images intermédiaires ; sans fusion, la dernière estimation du réseau est gardée. \\
+\code{--modele NOM:fusion} & -- & Option CLI de l'application et du banc (à côté de \code{NOM} et \code{NOM:hybride}, inchangés). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Les constantes du filtre ne sont \emph{pas} des réglages de configuration (volontairement : « pas de paramètre à régler à la main »). Elles sont en tête de \fichier{fusion.py} :
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{l l L}
+\toprule
+Constante & Valeur & Rôle \\
+\midrule
+\code{TAU_FIXATION} & \qty{0.5}{s} & Oubli exponentiel de la moyenne d'une fixation. \\
+\code{TAU_BIAIS} & \qty{20}{s} & Moyenne lente de l'écart v2 $-$ réseau. \\
+\code{SEUIL_SACCADE} & 4 $\sigma$ & Détection de saccade (norme sur les 2 axes). \\
+\code{SEUIL_DESACCORD} & 2,5 $\sigma$ & Désaccord v2/réseau au-delà duquel la variance de la v2 est gonflée. \\
+\code{BORNE_BRUIT} & 2,5 $\sigma$ & Bornage d'une mesure par rapport à la moyenne de sa fixation. \\
+\code{POIDS_A_PRIORI} & 5 cibles & Force du rétrécissement des variances. \\
+\code{SYS_MIN} & $10^{-4}$ & Plancher des écarts-types. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Fonctionnement}
+
+\subsection{Idée générale}
+
+Chaque source a sa propre calibration courte (écran + offset et gain des angles, 10 paramètres) et donne donc \emph{un point de l'écran}. L'erreur de chaque point a deux parts, apprises à la calibration, par axe :
+\begin{itemize}
+  \item une part \textbf{systématique} $\sigma_{\mathrm{sys}}$, constante pendant une fixation (la calibration ne corrige pas tout) ;
+  \item un \textbf{bruit d'image} $\sigma_{\mathrm{bruit}}$, indépendant d'une image à l'autre.
+\end{itemize}
+Le bruit se moyenne sur une fixation, pas l'erreur systématique. C'est ce qui permet de ne lancer le réseau qu'une image sur $N$ sans perdre son poids : quelques images du réseau suffisent à fixer sa part systématique.
+
+\subsection{Calibration : apprendre les écarts-types}
+
+\code{ajuster_fusion} (dans \fichier{tracker.py}) fait, pour chaque source : un ajustement court sur toutes les cibles, puis une \textbf{validation croisée par cible} (on retire une cible, on réajuste, on mesure l'erreur moyenne sur la cible retirée) $\Rightarrow$ $\sigma_{\mathrm{sys}}$ ; et la dispersion robuste (1,4826 $\times$ MAD) des images autour de la moyenne de leur cible $\Rightarrow$ $\sigma_{\mathrm{bruit}}$.
+
+Avec 9 cibles, une variance n'est connue qu'à $\pm 50\,\%$ près. Les variances sont donc \textbf{rétrécies} vers la moyenne quadratique des deux sources (\code{a_priori_commun}), avec un poids de 5 cibles :
+\[
+\sigma^2_{\mathrm{sys},s} = \frac{G\,\hat\sigma^2_s + 5\,\bar\sigma^2}{G+5},\qquad
+\bar\sigma^2 = \tfrac12\big(\hat\sigma^2_{v2}+\hat\sigma^2_{\mathrm{mod}}\big).
+\]
+Ce choix tire les poids vers 1/2 sans supposer quelle source est la meilleure.
+
+\subsection{Filtre à chaque image}
+
+Pour chaque source, \code{Source} tient une moyenne à oubli exponentiel (\code{TAU_FIXATION}) et le nombre effectif $n$ d'images qu'elle résume depuis la dernière saccade. Le regard est la moyenne pondérée par l'inverse de la variance, par axe :
+\[
+\hat g=\frac{\sum_s \bar z_s/V_s}{\sum_s 1/V_s},\qquad V_s=\sigma_{\mathrm{sys},s}^2+\sigma_{\mathrm{bruit},s}^2/n_s .
+\]
+
+\begin{algorithm}[H]
+\caption{\code{FiltreFusion.update(t, v2, modele)} (simplifié)}
+\small
+\SetKwInOut{Entree}{Entrée}
+\Entree{mesures de l'image (chacune peut être absente)}
+Si les deux sources sont là : mettre à jour le biais lent $b$ (moyenne lente de v2 $-$ réseau)\;
+Retirer de la v2 le biais appliqué (biais diminué d'une zone morte)\;
+\uIf{le réseau est là et saute de plus de $4\sigma$}{nouvelle fixation}
+\uElseIf{le réseau est là et seule la v2 saute}{ignorer la v2 (iris aberrant)}
+\ElseIf{seule la v2 est là et elle saute}{garder le saut en candidat ; saccade seulement si l'image suivante le confirme}
+Ajouter chaque mesure à sa moyenne, bornée à $\pm 2{,}5\sigma$ de la fixation\;
+Si $|\bar z_{v2}-\bar z_{\mathrm{mod}}|$ dépasse $2{,}5\sigma$ : gonfler la variance de la v2 pour la fixation\;
+Renvoyer la moyenne pondérée\;
+\end{algorithm}
+
+Points notables vérifiés dans le code :
+\begin{itemize}
+  \item \textbf{Saccade} : le réseau, plus fiable, décide quand il est présent ; sans lui, un saut de la v2 doit être confirmé par l'image suivante (une image de retard). Une mesure aberrante isolée de l'iris ne déplace donc pas le regard.
+  \item \textbf{Désaccord} : le gonflement est une « queue lourde » plutôt qu'un rejet : la v2 compte moins sans être ignorée.
+  \item \textbf{Biais lent} : la v2 dérive en vertical (paupières, posture). Le réseau est supposé ne pas dériver ; l'écart moyen sur \qty{20}{s} est retiré de la v2 au-delà de son propre bruit (zone morte d'un écart-type), sinon les erreurs systématiques différentes à chaque fixation feraient fluctuer la correction.
+  \item \textbf{Source absente} : toute source peut manquer à toute image ; le filtre rend la meilleure estimation disponible.
+\end{itemize}
+
+\subsection{Intégration au tracker}
+
+\begin{lstlisting}
+# regard/tracker.py (extraits)
+def completer_landmarks(self, lmk, image):
+    lancer = self._images_visage % self.une_image_sur == 0
+    ...
+    elif not lancer and self.fusion != "fusion":
+        g = self._dernier_regard      # sans fusion : on garde le reseau
+    ...
+def predire(self, obs, bv, now):      # mode fusion
+    p_v2, p_m = self.model.sources(stack_obs([obs], [bv]))
+    r = self._filtre.update(now, p_v2, p_m)
+    self.sources_regard = (now, p_v2, p_m, self._filtre.poids())
+\end{lstlisting}
+
+Les observations du mode \code{fusion} portent 4 angles : colonnes 0--1 pour l'iris, 2--3 pour le réseau (NaN sans réseau). \code{_obs_source} sépare les deux et retire à la source « réseau » les signaux propres à la v2 (\code{bv}, \code{ap}), comme dans le mode \code{modele}.
+
+\paragraph{Recalibration au clic.} \code{_ajuster_recal} réajuste chaque source avec son propre décalage (\code{_recal_deltas}), en gardant $\sigma_{\mathrm{sys}}$ et $\sigma_{\mathrm{bruit}}$ de la calibration. \code{_reset_filters} remet le filtre à zéro en gardant le biais (\code{reset(garder_biais=True)}).
+
+\paragraph{Sauvegarde.} \code{_tableaux_calibration} ajoute \code{params_modele}, \code{sys_v2}, \code{sys_modele}, \code{bruit_v2}, \code{bruit_modele} ; une sauvegarde incomplète ou de mauvaise forme lève \code{ErreurCalibration} (« calibration d'une autre version : ignorée »). La version de calibration vaut \code{regard-NOM-fusion} : une calibration faite dans un autre mode est refusée.
+
+\paragraph{Calibration plus rapide.} \code{CalibrationFusion} ne refait la validation croisée qu'à l'ajustement complet ; les réajustements rapides internes à \code{Calibration3D.fit} réutilisent les écarts-types déjà appris.
+
+\section{Choix techniques et alternatives écartées}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{L L}
+\toprule
+Choix retenu & Alternative écartée, raison (source : compte rendu du 18/12) \\
+\midrule
+Variances apprises par session, rétrécies vers la moyenne \emph{commune} des deux sources & Poids fixes 85/15 : $-2{,}5\,\%$ seulement, et à régler par caméra ; variances brutes : un peu moins bon en vertical ; a priori MPII : meilleur vertical (3,26\,°) mais suppose la v2 aussi mauvaise qu'ici, faux en usage. \\
+Correction du biais lent gardée & Sans correction : un peu mieux sans dérive (4,82\,° contre 4,85\,°) mais nettement moins bon avec dérive (5,17\,° contre 4,89\,°). La dérive est le défaut connu de la v2. \\
+Confirmation des saccades de la v2 par l'image suivante + borne du bruit & Première version sans ces règles : avec le réseau une image sur 3, les points aberrants de l'iris passaient pour des saccades (5,28\,°, dispersion 167\,$\times$\,49\,px). \\
+Calibration courte (10 paramètres) pour la v2 de la fusion & Les 25 paramètres de la v2 seule : on reste fidèle à ce qui a été mesuré au banc ; peut coûter un peu en horizontal à la v2 réelle. \\
+Filtre sans torch ni dépendance neuve (numpy) ; unités libres & Réseau de fusion appris : impossible avec 9 cibles. \\
+Réseau en ligne, dans le fil de traitement & Réseau dans un fil séparé (fusion tolérante au retard) : prévu, non fait. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Compatibilité avec le banc de rejeu.} Le découpage « une image sur $N$ » suit un compteur d'images avec visage remis à zéro à la création du tracker, et le filtre lit l'instant de l'image (horloge du rejeu) : le rejeu retrouve donc exactement les mêmes images pour le réseau. Le journal de chronologie note le type de la cible (\code{cal_type}) pour qu'un tracker rejoué avec un autre protocole (9 cibles fixes contre cibles « tête » de la v2) soit calibré sur les cibles réellement affichées.
+
+\subsection{Limites et bugs connus}
+
+\begin{itemize}
+  \item \textbf{Bug \#29 (moyenne), xfail strict} : chaque recalibration au clic installe un nouveau \code{ModeleFusion}, \code{predire} détecte \code{_filtre_de is not self.model} et recrée le filtre : le biais lent et la fixation en cours sont perdus. Comme la recalibration au clic est activée par défaut, la correction de dérive ne dure pas plus que l'intervalle entre deux clics. Test : \code{test_recalibration_au_clic_garde_le_biais_lent}.
+  \item \textbf{Bug \#30 (basse), xfail strict} : \code{np.maximum} propage NaN ; \code{ecarts_types} peut rendre NaN malgré \code{SYS_MIN}, et le tracker retombe sans message sur la v2. Test : \code{test_ecarts_types_respectent_le_plancher}.
+  \item Pas de test sans réseau ni caméra sur le comportement réel de la fusion en usage : mesures sur images fixes et séquences construites uniquement (§\,\ref{sec:res}).
+  \item Un seul modèle mesuré (\code{eth-xgaze-r18}) ; le mode accepte tout modèle du registre.
+  \item Le réseau est supposé ne pas dériver.
+  \item Sur Raspberry Pi 5, l'image du réseau reste longue : une saccade de cadence toutes les $N$ images tant que le réseau n'est pas dans un fil séparé.
+\end{itemize}
+
+\section{Résultats attendus et obtenus}\label{sec:res}
+
+Source de tout ce qui suit : \code{docs/fusion_v2_modele_2026-12-18.md}. \textbf{Conditions} : MPIIFaceGaze, 1\,256 images de test, 60 sessions, calibration de 9 images ; séquences construites à 30 images/s pendant 2 minutes (images fixes réordonnées, bruit d'image simulé à partir de variantes perturbées) ; coûts mesurés sur PC, 2 fils, machine chargée. Aucune de ces mesures n'est une passation réelle.
+
+\subsection{Critères de succès (\code{BUT_BRANCHE.md}) et état}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{L L L}
+\toprule
+Critère & Mesuré (simulation / images fixes) & Verdict \\
+\midrule
+Erreur totale, réseau à chaque image : $\le$ modèle seul (5,12\,°) & 4,75\,° ($\times 0{,}93$) & rempli (cible idéale 0,95 $\times$ aussi) \\
+Aucun axe pire de plus de 5\,\% & H 2,65\,° ($-17\,\%$), V 3,34\,° vs 3,27\,° ($+2\,\%$) & rempli \\
+Réseau 1 image sur 3 : $\le 1{,}1\times$ le modèle seul à chaque image & 4,85\,° (séquences construites) & rempli \\
+Stabilité $\le 1{,}5\times$ le modèle seul & médiane 6\,$\times$\,7\,px contre 7\,$\times$\,8 ; \textbf{moyenne} 22\,$\times$\,11\,px ($N{=}3$), 32\,$\times$\,15\,px ($N{=}5$) & rempli en médiane, \textbf{non rempli en moyenne} (queue lourde de l'iris) \\
+Coût divisé par $\approx N$ & réseau : 21,4 puis 7,1\,ms/image ($N{=}3$) ; total 34 puis $\approx 20$\,ms & rempli pour le réseau ; non mesuré sur Pi 5 \\
+Source absente sans saut du regard & couvert par les tests unitaires du filtre & rempli (tests) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Images fixes, réseau à chaque image}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrrr}
+\toprule
+Méthode & H\,° & V\,° & total\,° \\
+\midrule
+v2 & 4,26 & 5,56 & 7,83 \\
+modèle seul & 3,20 & 3,27 & 5,12 \\
+hybride de v2.f & 3,64 & 3,74 & 5,81 \\
+moyenne 50/50 & 3,08 & 3,77 & 5,44 \\
+\textbf{fusion retenue} & \textbf{2,65} & 3,34 & \textbf{4,75} \\
+\bottomrule
+\end{tabular}
+\caption{Compte rendu § 4.1. Le gain vient de l'horizontale (erreurs presque indépendantes, corrélation 0,02).}
+\end{table}
+
+\subsection{Séquences construites : réseau une image sur $N$}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lrrrrr}
+\toprule
+Méthode & $N$ & total\,° & transition\,° & dérive 6\,°/min : total\,° & réseau ms/img \\
+\midrule
+modèle filtré & 1 & 5,16 & 5,19 & -- & 21,4 \\
+modèle filtré & 3 & 5,17 & 6,75 & 5,17 & 7,1 \\
+fusion & 1 & 4,85 & 4,89 & 4,89 & 21,4 \\
+fusion & 3 & 4,85 & 6,13 & 4,89 & 7,1 \\
+fusion & 5 & 4,90 & 6,86 & 4,95 & 4,3 \\
+fusion sans correction du biais & 3 & -- & -- & 5,17 & 7,1 \\
+v2 filtrée & -- & 7,90 & 9,27 & 9,88 & 0 \\
+\bottomrule
+\end{tabular}
+\caption{Compte rendu §§ 4.2--4.3. « Transition » : 200\,ms après une saccade. Avec dérive, l'erreur verticale de la fusion reste à 3,4\,° contre 7,9\,° pour la v2 seule (3,8\,° sans correction du biais).}
+\end{table}
+
+Le prix du sous-échantillonnage est payé juste après les saccades : 4,9\,° $\to$ 6,1\,° sur 200\,ms ($N{=}3$), mais mieux que le modèle seul au même $N$ (6,8\,°). Les chiffres d'hybride avec dérive ne sont pas à retenir (dérive appliquée à tout son point).
+
+\subsection{Coût par image (PC, 2 fils, 1280$\times$720)}
+
+MediaPipe 12,9\,ms ; v2 0,3\,ms ; réseau 21,2\,ms ; filtre 0,05\,ms. Total $\approx$ 34\,ms (réseau à chaque image), $\approx$ 20\,ms ($N{=}3$), $\approx$ 17,5\,ms ($N{=}5$). Rejeu avec le vrai réseau (MediaPipe factice) : 22\,ms/image en fusion, 10\,ms avec $N{=}3$, 2\,ms pour la v2 (\code{FONCTIONNEMENT.md} § 12.7). Fidélité du rejeu mesurée sur vidéo synthétique sans perte : écart médian 0,0004\,px, max 0,0007\,px, y compris fusion avec $N{=}2$.
+
+\subsection{Ce qui n'est pas mesuré}
+
+\begin{itemize}
+  \item \textbf{Aucune passation réelle} avec caméra : le gain réel, notamment en horizontal où la v2 réelle (1,0\,$\times$\,1,4\,° en validation au banc) est bien meilleure que sur MPIIFaceGaze, n'est pas démontré.
+  \item \textbf{Raspberry Pi 5} : le coût du réseau (80--180\,ms) est une estimation ; $N{=}3$ ou 5 y est à mesurer.
+  \item \textbf{Dérive réelle} : seule une dérive linéaire verticale de 6\,°/min a été simulée. De plus, le bug \#29 empêche la correction de survivre à un clic.
+  \item \textbf{Stabilité en vidéo} (MediaPipe lissé, \code{SortieRegard}) : non mesurée.
+\end{itemize}
+Niveaux de confiance donnés par le compte rendu : moyenne pour « au moins aussi juste que le modèle seul » ; faible à moyenne pour « $N{=}3$ ne coûte presque rien en fixation » ; faible pour la correction de dérive en usage réel. \textbf{Recommandation du compte rendu} : retenir \code{eth-xgaze-r18:fusion} à la place du modèle seul, $N=1$ sur PC, $N=3$ sur Pi 5, sous réserve des passations.
+
+\section{Utilisation et vérification}
+
+\subsection{Application et réglage}
+
+\begin{lstlisting}[language=bash]
+eyetracker --modele eth-xgaze-r18:fusion          # le reseau doit etre prepare (docs/modeles_regard.md)
+# config/config.yaml :  avance.modele_une_image_sur: 3   (a chaud)
+\end{lstlisting}
+
+\subsection{Banc de la fusion (images fixes et séquences construites)}
+
+\begin{lstlisting}[language=bash]
+# apres `eyetracker-regard arbitrer` (mesures_v2.npz, regard_NOM.npz)
+OMP_NUM_THREADS=2 python -m eyetracker.regard fusion resultats_banc/arbitrage_regard \
+    --modele eth-xgaze-r18 --repetitions 2
+\end{lstlisting}
+Produit \fichier{fusion_NOM.md} et \fichier{fusion_NOM.json} dans le dossier (environ 10\,min sur 2 fils, moins de 1\,Go).
+
+\subsection{Passations réelles et rejeu}
+
+\begin{lstlisting}[language=bash]
+eyetracker-banc --modele eth-xgaze-r18:fusion --recal-direct   # idem sans :fusion, et --v2
+eyetracker-banc --comparer DOSSIER_A DOSSIER_B DOSSIER_C
+eyetracker-banc --rejouer DOSSIER --modele eth-xgaze-r18:fusion
+eyetracker-banc --rejouer DOSSIER --modele eth-xgaze-r18:fusion --nom fusion_n3 config_n3.yaml
+\end{lstlisting}
+À lire dans les rapports : exactitude x/y, \textbf{dérive verticale en px/min} (la fusion doit être au niveau du modèle et nettement sous la v2), stabilité en fixation, omissions et mauvaises cases, images par seconde. Un rejeu produit \fichier{rejeu_regard-NOM-fusion_<branche>/} (\fichier{mesures.csv}, \fichier{session.json}, \fichier{rapport.html}, \fichier{resultats.json}).
+
+\subsection{Tests}
+
+\begin{lstlisting}[language=bash]
+PYTHONPATH=src python -m pytest -q tests/test_regard_fusion.py tests/test_regard_tracker.py \
+    tests/test_banc_rejeu_modele.py tests/test_bugs_invariants.py
+\end{lstlisting}
+Relevé du 20/12/2026 sur les fichiers \fichier{test_regard_fusion.py}, \fichier{test_regard_tracker.py} et \fichier{test_bugs_invariants.py} : 28 réussis, 2 xfail (bugs \#29 et \#30), sans matériel ni réseau (estimateurs factices). \fichier{test_banc_rejeu_modele.py} n'a pas été relancé pour ce rapport.
+
+\end{document}

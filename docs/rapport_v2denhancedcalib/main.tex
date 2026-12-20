@@ -1,0 +1,307 @@
+\documentclass[11pt,a4paper]{article}
+
+% --- Langue, polices ---------------------------------------------------------------------------
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{csquotes}
+\setlength{\emergencystretch}{3em}
+
+% --- Maths -------------------------------------------------------------------------------------
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{siunitx}
+\sisetup{locale=FR, group-minimum-digits=4}
+
+% --- Tableaux, listes --------------------------------------------------------------------------
+\usepackage{booktabs,tabularx,longtable,array}
+\usepackage{enumitem}
+\setlist{itemsep=2pt, topsep=4pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+% --- Figures -----------------------------------------------------------------------------------
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.misc,fit,calc,backgrounds,babel}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{float}
+\usepackage{caption}
+
+% --- Code et algorithmes -----------------------------------------------------------------------
+\usepackage{listings}
+\usepackage[ruled,vlined,linesnumbered,french]{algorithm2e}
+\usepackage[most]{tcolorbox}
+
+\definecolor{codebg}{RGB}{246,247,250}
+\definecolor{codekw}{RGB}{0,70,160}
+\definecolor{codecom}{RGB}{110,110,110}
+\definecolor{codestr}{RGB}{160,60,0}
+\definecolor{accent}{RGB}{79,142,247}
+\definecolor{doux}{RGB}{120,126,140}
+
+\lstset{
+  language=Python, basicstyle=\ttfamily\small, keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecom}\itshape, stringstyle=\color{codestr}, backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{black!15}, breaklines=true, columns=fullflexible, keepspaces=true,
+  showstringspaces=false, xleftmargin=4pt, xrightmargin=4pt, aboveskip=8pt, belowskip=8pt,
+  literate={é}{{\'e}}1 {è}{{\`e}}1 {ê}{{\^e}}1 {à}{{\`a}}1 {â}{{\^a}}1 {ç}{{\c{c}}}1
+           {ù}{{\`u}}1 {û}{{\^u}}1 {ô}{{\^o}}1 {î}{{\^i}}1 {ï}{{\"i}}1 {É}{{\'E}}1 {À}{{\`A}}1
+           {œ}{{\oe}}1 {«}{{\guillemotleft}}1 {»}{{\guillemotright}}1 {→}{{$\to$}}1
+           {θ}{{$\theta$}}1 {φ}{{$\varphi$}}1 {·}{{$\cdot$}}1 {×}{{$\times$}}1
+}
+
+% --- Encadrés ----------------------------------------------------------------------------------
+\newtcolorbox{origine}[1][]{colback=accent!6, colframe=accent!60, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Origine des valeurs}, #1}
+\newtcolorbox{attention}[1][]{colback=orange!7, colframe=orange!70!black, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Point d'attention}, #1}
+
+% --- Raccourcis --------------------------------------------------------------------------------
+% \code{...} : texte machine, coupable après _ . / (sans casser les identifiants ailleurs)
+\ExplSyntaxOn
+\cs_new_protected:Npn \projet_code:n #1
+  {
+    \str_set:Nn \l_tmpa_str {#1}
+    \str_map_inline:Nn \l_tmpa_str
+      { ##1 \str_if_in:nnT { _./ } {##1} { \allowbreak } }
+  }
+\DeclareRobustCommand{\code}[1]{\texttt{\projet_code:n{#1}}}
+\DeclareRobustCommand{\fichier}[1]{\texttt{\projet_code:n{#1}}}
+\ExplSyntaxOff
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\T}{^{\top}}
+\DeclareMathOperator{\atantwo}{atan2}
+\DeclareMathOperator{\med}{med}
+\DeclareMathOperator{\MAD}{MAD}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\sign}{sign}
+\DeclareMathOperator*{\argmin}{arg\,min}
+
+% Étiquettes d'origine des constantes
+\newcommand{\litt}{\textsc{littérature}}
+
+\title{\textbf{Branche \texttt{v2.d-enhanced-calib}}\\[4pt]
+  \large Calibration riche du tracker v2 : fonctionnement, choix techniques, résultats}
+\author{Rapport technique -- base de comparaison : \texttt{v2.b}}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+La branche remplace, par défaut, la calibration du tracker v2 (16 points fixes, trois points « tête en mouvement », contrôle de dérive) par un protocole plus court et plus varié : 5 cibles fixes, une poursuite d'une cible mobile dont le retard est estimé, une tête guidée par un cercle « nez », et 4 cibles de contrôle qui donnent l'erreur annoncée. L'ancien protocole reste disponible (\code{grille}). En simulation, la durée passe de 80 s à 48 s et l'écart entre erreur annoncée et erreur en usage de 0,36° à 0,20° ; l'exactitude en usage n'est pas améliorée. \textbf{Rien n'est mesuré avec une vraie caméra.}
+\end{abstract}
+
+\section{Objectif et problème de départ}
+
+\paragraph{Base de comparaison.} \code{v2.b} : la calibration v2 vise des points fixes en deux phases (tête fixe, puis tête en mouvement), avec des cibles « plisse les yeux » et un contrôle de dérive final (pause de 10 s, 3 cibles). Trois défauts sont relevés dans \code{docs/BUT_BRANCHE.md} :
+\begin{itemize}
+  \item elle \textbf{ne prédit pas l'usage} : le 16/12 à 10h42, 1,0°\,$\times$\,1,4° annoncés en fin de calibration, 2,9° mesurés ensuite (la validation croisée ne voit que des points vus dans les mêmes conditions) ;
+  \item elle donne \textbf{peu d'échantillons}, pris dans un état particulier (yeux plus ouverts, attention soutenue) ;
+  \item la phase « tête en mouvement » est \textbf{souvent mal faite} : 3 passations sur 4 avertissent que la tête n'a pas assez bougé d'avant en arrière.
+\end{itemize}
+
+\paragraph{But.} Combiner quelques cibles fixes et des cibles en mouvement pour mieux couvrir l'écran, les poses de tête et l'état naturel des yeux, mieux prédire la précision réelle, et durer \textbf{moins de 60 s} (consignes et contrôle compris), sans geste difficile (public visé : personnes qui ne peuvent pas utiliser leurs mains).
+
+\paragraph{Critères de succès} (\code{BUT_BRANCHE.md}) : durée $<60$ s ; exactitude en usage $<150$ px ($1{,}5^\circ$) ; écart annoncé/usage $<0{,}5^\circ$ ; erreur pendant la phase tête réduite et régulière ; avertissement « tête » rare.
+
+\section{Vue d'ensemble des modifications}
+
+\subsection{Ce qui change}
+Le delta propre à la branche tient en une classe et quelques branchements.
+\begin{itemize}
+  \item \code{src/eyetracker/utils_v2.py} : nouvelle classe \code{CalibrationRiche} (sous-classe de \code{Calibration3D}), fonctions \code{position_poursuite} et \code{estimer_retard}, constantes \code{RICHE_*} ; \code{GazeTracker} reçoit un paramètre \code{protocole}, \code{calibration_hint} et \code{calibration_state} délèguent à l'objet de calibration ;
+  \item \code{config.py}, \code{config/config.yaml}, \code{editeur_modele.py} : réglage \code{avance.calibration_protocole} (\code{riche} par défaut, \code{grille} pour l'ancien) ; \code{main.py} le transmet au tracker et le prend en compte au rechargement à chaud ;
+  \item \code{interface.py} : dessin du cercle « nez » (étiquette « nez », couleur d'accent) ;
+  \item \code{banc/app.py}, \code{rapport.py}, \code{protocole.py} : durée de la calibration (\code{duree_calibration} dans \code{session.json}, ligne dans le rapport) ;
+  \item \code{banc/simulation_v2.py} (nouveau) : utilisateur virtuel synthétique pour comparer les deux protocoles sans caméra ;
+  \item tests : \code{tests/test_v2_calibration_riche.py} (22 tests), tests du banc, \code{tests/test_bugs_invariants.py} (xfail \#28) ;
+  \item docs : \code{FONCTIONNEMENT.md} § 6.9 bis, \code{docs/calibration_riche_2026-12-17.md}.
+\end{itemize}
+\begin{attention}
+Le diff brut contre \code{origin/v2.b} est bien plus large (iris par ellipse, détecteur de fixation, réglages caméra\ldots) : ces éléments viennent de branches fusionnées (par exemple \code{banc-rejeu-video}) et ne sont pas décrits ici. Seule la calibration riche est le delta de cette branche.
+\end{attention}
+
+\subsection{Flux de données}
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[scale=0.9, transform shape, font=\small, node distance=6mm and 6mm,
+  bloc/.style={draw, rounded corners=2pt, fill=white, minimum height=8mm, align=center, inner sep=4pt},
+  neuf/.style={bloc, draw=orange!80!black, fill=orange!12, thick},
+  fl/.style={-{Stealth[length=2.5mm]}, thick, draw=doux}]
+  \node[bloc] (cam) {Webcam\\MediaPipe};
+  \node[bloc, right=of cam] (obs) {\code{HeadModel}\\\code{observe}};
+  \node[neuf, right=of obs] (cal) {\code{CalibrationRiche}\\fixes $\to$ poursuite\\$\to$ tête $\to$ contrôle};
+  \node[neuf, below=of cal] (ret) {\code{estimer_retard}\\retard $\tau$, saccades};
+  \node[bloc, right=of cal] (fit) {\code{GeoGazeModel.fit}\\(Levenberg--Marquardt)};
+  \node[neuf, below=of fit] (val) {erreur annoncée\\(cibles de contrôle)};
+  \node[bloc, right=of fit] (use) {Usage : regard,\\filtres, recalibration};
+  \node[bloc, above=of cal] (ui) {Interface : cible, cercle « nez »,\\consigne, jauges};
+  \draw[fl] (cam) -- (obs); \draw[fl] (obs) -- (cal); \draw[fl] (cal) -- (fit); \draw[fl] (fit) -- (use);
+  \draw[fl] (cal) -- (ret); \draw[fl] (ret.east) -| (fit.south west);
+  \draw[fl] (fit) -- (val); \draw[fl] (cal) -- (ui);
+\end{tikzpicture}
+\caption{Flux de la calibration. En orange : ce qui est nouveau ou modifié par la branche ; le reste (modèle de tête, modèle géométrique, usage) est hérité de \code{v2.b}.}
+\end{figure}
+
+\subsection{Réglages}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{l l L}
+\toprule
+Réglage (\code{avance.}) & Défaut & Rôle \\
+\midrule
+\code{calibration_protocole} & \code{riche} & \code{riche} : protocole de cette branche ; \code{grille} : ancien protocole (16 points + 3 « tête » + contrôle de dérive), gardé pour comparer. Valeurs validées dans \code{config.py}, éditable dans l'éditeur de modèle. \\
+\code{calibration_plisser} & 3 & Nombre de cibles où l'on plisse les yeux (le protocole riche en utilise au plus 2 : rangs 2 et 4 des cibles fixes). \\
+\code{controle_calibration} & \code{oui} & Contrôle de dérive en fin de calibration : ne concerne que \code{grille} (le protocole riche a ses propres cibles de contrôle). \\
+\bottomrule
+\end{tabularx}
+\caption{Réglages touchés par la branche. Les paramètres du protocole (cibles, durées, poids) sont des constantes \code{RICHE_*} dans \code{utils_v2.py}, pas des réglages utilisateur.}
+\end{table}
+
+\section{Fonctionnement}
+
+\subsection{Déroulé en quatre étapes}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{l L r}
+\toprule
+Étape & Contenu & Durée \\
+\midrule
+Consigne & première cible affichée, 2 s de lecture en plus & 2,0 s \\
+Cibles fixes & centre puis 4 coins (0,08 / 0,92) ; plisser les yeux sur 2 coins (terme d'ouverture $a_p$) ; 0,8 s de stabilisation + 1,2 s de collecte & $5\times 2{,}0$ s \\
+Poursuite & « 8 couché » sur tout l'écran, départ progressif, vitesse $\le 0{,}45$ fenêtre/s ($\approx 10^\circ$/s), retour au centre & $1{,}0+14{,}5$ s \\
+Tête & yeux sur une cible (deux cibles), le nez suit un cercle qui en fait le tour & $2\times 6{,}2$ s \\
+Contrôle & 4 cibles jamais vues, au milieu des quadrants & $4\times 1{,}8$ s \\
+Ajustement & Levenberg--Marquardt, sans validation croisée & 0,2 à 0,6 s \\
+\bottomrule
+\end{tabularx}
+\caption{Protocole riche (\code{docs/calibration_riche_2026-12-17.md}, constantes de \code{utils_v2.py}).}
+\end{table}
+Durée nominale : 47,1 s (46,7 s dans \code{FONCTIONNEMENT.md}, 48 s mesurées ajustement compris en simulation). Chaque étape est un dictionnaire (\code{type}, \code{cible}, \code{settle}, \code{collect}, \code{min}) ; \code{update} accumule les échantillons entre \code{settle} et \code{settle+collect}, puis \code{_finish_point} passe à l'étape suivante. Une cible ratée (moins de \code{min} échantillons) est reprise \emph{une seule fois}, la poursuite jamais, pour borner la durée.
+
+\subsection{La poursuite et le retard du regard}
+\paragraph{Intuition.} Quand l'œil suit une cible mobile, la mesure est en retard (lissage interne de MediaPipe, affichage, gain de poursuite $<1$). Au banc, le regard brut suit une cible mobile avec 0,26 à 0,32 s de retard à 28 images/s et environ 0,6 s à 7,5 images/s (compte rendu de la branche). Si l'on associait chaque image à la position \emph{actuelle} de la cible, on apprendrait un décalage. On estime donc le retard $\tau$ puis on associe l'image prise à $t$ à la cible en $t-\tau$.
+
+\paragraph{Trajectoire.} Une lissajous $x=0{,}5+0{,}42\sin(2\pi u/14)$, $y=0{,}5+0{,}40\sin(2\pi u/7)$, avec $u=t^2/(2r)$ pendant la rampe ($r=1$ s) puis $u=t-r/2$ : la cible accélère progressivement pour que l'œil l'accroche sans saccade. Les coins ne sont pas parcourus : ils sont ancrés par les cibles fixes.
+
+\paragraph{Estimation de $\tau$} (\code{estimer_retard}). Pour chaque retard candidat $\tau\in[0;0{,}6]$ s (pas de 10 ms, puis sommet de parabole), on régresse la cible décalée $c(t-\tau)$ sur un polynôme de degré 2 des angles œil/tête $(\theta,\varphi)$ lissés par une moyenne glissante centrée ($\pm0{,}1$ s, qui ne crée pas de retard). On retient le $\tau$ qui minimise l'erreur quadratique moyenne des 90\,\% d'échantillons les plus proches. Ensuite, les échantillons à plus de médiane $+\,3{,}5$ MAD de la régression (saccades de rattrapage, clignements partiels) et les 0,6 s d'amorce sont écartés.
+\begin{lstlisting}
+for tau in arange(0, 0.6, 0.01):
+    cible = [position_poursuite(t - tau) for t in t_mouv]
+    coef  = moindres_carres(base_poly(angles_lisses), cible)   # 2 passes, aberrants ecartes
+    cout[tau] = moyenne(sorted(residu**2)[:90%])
+tau = argmin(cout)  # raffine par parabole sur 3 points
+\end{lstlisting}
+
+\subsection{La tête guidée}
+Les yeux restent sur une cible fixe ; un cercle « nez » (rayon $0{,}22\times0{,}30$ de fenêtre, un tour en 5 s, rampe de 0,6 s) tourne autour et l'utilisateur le suit avec le nez. La cible étant fixe, l'étiquette du regard est exacte. Le geste est celui de la phase tête du banc, que les utilisateurs suivent bien (amplitude obtenue $\approx$ amplitude visée, d'après le compte rendu). On ne demande plus d'avant-arrière : seuls gauche-droite et haut-bas sont exigés (\code{defauts_mouvement(..., distance=False)}) et affichés en jauges.
+
+\subsection{Ajustement, erreur annoncée, réajustement}
+\begin{enumerate}
+  \item Modèle de tête construit sur toutes les images, observations par image.
+  \item Pondération par groupe : cible fixe ou de contrôle 1 ; segment d'une seconde de poursuite 0,5 (\code{RICHE_POURSUITE_POIDS}) ; cible de tête \code{HEAD_GROUP_WEIGHT} (3). Rejet des aberrants par cible (3,5 MAD) pour fixes et contrôles.
+  \item Le \code{GeoGazeModel} est ajusté \textbf{sans} les 4 cibles de contrôle, qui sont alors prédites. Le biais de chaque cible est la prédiction moyenne moins la cible ; l'\textbf{erreur annoncée} est la moyenne par axe des $|\text{biais}|$ (même définition que l'exactitude du banc).
+  \item Le biais moyen passe par \code{_juger_biais} (seuil 1,5° ou 7\,\% de la hauteur) : au-delà, la calibration est gardée mais à refaire (« les points de contrôle sont décalés\ldots »). Cela remplace la pause et les 3 cibles du contrôle de dérive.
+  \item Le modèle est \textbf{réajusté avec les cibles de contrôle} (\code{RICHE_VALIDATION_DANS_MODELE}), départ sur les paramètres précédents, 20 itérations : ce sont les données les plus récentes.
+\end{enumerate}
+Les échantillons exportés (\code{echantillons_calibration.npz}) portent en plus \code{t}, \code{retard} et \code{type} $\in\{$fix, pour, head, val$\}$ ; le fichier de calibration garde le même format.
+
+\section{Choix techniques et alternatives}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{L L}
+\toprule
+Choix & Raison / alternative écartée \\
+\midrule
+Peu de cibles fixes, aux coins & La poursuite couvre l'intérieur mais pas les coins, qui ancrent la partie affine. Centre en premier (cible la plus facile à trouver). \\
+Retard estimé et non supposé & Il varie avec la cadence (0,3 s à 28 i/s, 0,6 s à 7,5 i/s). Poursuite lente pour que le lissage se réduise à peu près à un retard pur. \\
+Cercle « nez » plutôt qu'avant-arrière & L'avertissement revenait 3 fois sur 4 ; la rotation autour du cou déplace déjà les yeux de plusieurs cm. \\
+Validation sur cibles non vues & La LOPO de \code{grille} valide sur des points vus dans le même état : optimiste au banc réel. \\
+Cibles de contrôle réintégrées & Simulation : 0,91° $\to$ 0,77° d'usage (le plus grand gain parmi les variantes testées). \\
+Une seule reprise par cible, jamais pour la poursuite & Borne la durée (voir limite \#28). \\
+Pas de protocole riche pour la v1 & Sans modèle de tête, la phase tête la dégraderait ; la poursuite demanderait une autre régression sur features retardées. La v1 garde sa grille. \\
+Retour possible à \code{grille} & Permet la comparaison au banc ; interface des trackers et format du fichier inchangés. \\
+Utilisateur virtuel en NumPy & Évalue sans caméra, avec les vraies classes (\code{Calibration3D}, \code{CalibrationRiche}, \code{HeadModel}, \code{GeoGazeModel}). Aucune dépendance ajoutée. \\
+\bottomrule
+\end{tabularx}
+\caption{Choix et alternatives.}
+\end{table}
+
+\subsection{Limites connues, bug \#28}
+\begin{itemize}
+  \item \textbf{Bug \#28} (ouvert, xfail strict dans \code{tests/test_bugs_invariants.py}) : la durée annoncée n'est pas garantie. Si chaque cible non poursuite échoue puis réussit à la reprise, on ajoute $5\times2{,}0+2\times6{,}2+4\times1{,}8\approx30$ s, soit environ 77 s au pire (calcul à partir des constantes ; l'issue donne la même valeur). Pistes : budget global de reprises, ou annoncer « 47 à 77 s ».
+  \item Le facteur de distance \code{P_KF} peut s'éloigner de 0 (jusqu'à $-1{,}07$) sans avant-arrière ; sans effet en simulation (distance constante), à surveiller au banc. Piste : rayon variable du cercle.
+  \item L'erreur annoncée repose sur 4 cibles : bruitée (de l'ordre de $\pm0{,}2^\circ$ en simulation).
+  \item La dérive après calibration (paupières, posture) n'est pas corrigée, seulement mieux annoncée ; c'est l'objet de \code{v2.e}.
+  \item La passation réelle \code{2026-12-16_20h11_v2} (7,5 i/s) n'a pas pu servir : sa poursuite suit la trajectoire du banc, pas celle de la calibration, donc \code{estimer_retard} ne s'y applique pas tel quel.
+\end{itemize}
+
+\section{Résultats}
+
+\subsection{Mesurés : simulation uniquement}
+Source : \code{docs/calibration_riche_2026-12-17.md}, 8 utilisateurs virtuels (graines 0 à 7), commande \code{simulation_v2 --n 8}. L'utilisateur virtuel est une tête 3D synthétique avec kappa, lissage de type MediaPipe, bruit, saccades, clignements, dérive cachée de 1 à 4°.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{l l r r r r r}
+\toprule
+Cas & Protocole & Durée & Annoncé & Usage & Écart & Avert. tête \\
+\midrule
+30 i/s, dérive & grille & 80,1 s & 1,06° & 0,69° & 0,36° & 3/8 \\
+ & \textbf{riche} & \textbf{48,0 s} & 0,57° & 0,77° & \textbf{0,20°} & \textbf{0/8} \\
+7,5 i/s, dérive & grille & 118,0 s & 1,02° & 0,61° & 0,41° & 3/8 \\
+ & \textbf{riche} & \textbf{49,8 s} & 0,68° & 0,83° & \textbf{0,15°} & \textbf{0/8} \\
+30 i/s, sans dérive & grille & 79,7 s & 0,87° & 0,20° & 0,67° & 2/8 \\
+ & \textbf{riche} & \textbf{48,0 s} & 0,22° & 0,27° & \textbf{0,07°} & \textbf{0/8} \\
+\bottomrule
+\end{tabular}
+\caption{Simulation (non mesuré sur caméra). Erreur pendant la phase tête : 1,10° (grille) contre 1,14° (riche) au premier cas, donc équivalente.}
+\end{table}
+
+Variantes du protocole riche (30 i/s, avec dérive ; référence usage 0,77°, écart 0,20°) :
+\begin{itemize}
+  \item sans poursuite : usage 0,72°, écart 0,39° --- la poursuite n'améliore \emph{pas} l'exactitude en simulation, mais rend l'erreur annoncée plus juste ;
+  \item retard forcé à 0 : usage 0,81°, écart 0,23° ;
+  \item contrôle hors du modèle final : usage 0,91°, écart 0,34°.
+\end{itemize}
+
+\subsection{Lecture honnête}
+\begin{itemize}
+  \item \textbf{Durée} : l'objectif $<60$ s est atteint en simulation avec marge, même à 7,5 i/s (où \code{grille} monte à 118 s).
+  \item \textbf{Erreur annoncée} : plus proche de l'usage en simulation. Mais dans le simulateur la LOPO de \code{grille} est \emph{pessimiste}, alors qu'au banc réel elle était optimiste (1,4° annoncé, 2,9° mesuré) : le simulateur ne reproduit pas l'écart réel de l'ancien protocole.
+  \item \textbf{Exactitude} : équivalente ou un peu moins bonne (0,77° contre 0,69°, différence non significative sur 8 utilisateurs). L'argument principal de la poursuite (yeux moins écarquillés) suppose un état des yeux que le simulateur ne modélise pas : il ne peut être démontré qu'avec une caméra.
+  \item \textbf{Tête} : l'amplitude suffisante en simulation est une hypothèse (gain de suivi de 0,6 à 1).
+  \item \textbf{Non mesuré} : toutes les passations réelles (durée réelle, écart annoncé/usage, usage $<1{,}5^\circ$, avertissement « tête »).
+\end{itemize}
+
+\subsection{Vérifier}
+\begin{lstlisting}[language=bash]
+# tests de la branche
+pytest tests/test_v2_calibration_riche.py tests/test_bugs_invariants.py
+# simulation sans camera (options : --fps 7.5, --sans-derive, --detail)
+PYTHONPATH=src venv/bin/python -m eyetracker.banc.simulation_v2 --n 8
+\end{lstlisting}
+Je n'ai pas relancé ces commandes pour ce rapport : les chiffres sont ceux des comptes rendus du dépôt.
+
+\section{Utilisation et passations réelles}
+\paragraph{Choisir le protocole.} \code{avance.calibration_protocole: riche|grille} dans \code{config/config.yaml} (ou éditeur de modèle). Touche C pour recalibrer, touche R pour effacer la calibration gardée.
+
+\paragraph{Protocole de comparaison} (même personne, poste, éclairage, distance 45 cm au mètre ruban ; ordre riche, grille, riche, grille ; continuer même si le message conseille de recommencer) :
+\begin{lstlisting}[language=bash]
+cp config/config.yaml config/config_grille.yaml
+sed -i 's/^  calibration_protocole: riche/  calibration_protocole: grille/' config/config_grille.yaml
+eyetracker-banc --v2 --distance-cm 45                            # riche
+eyetracker-banc config/config_grille.yaml --v2 --distance-cm 45  # grille
+eyetracker-banc --comparer resultats_banc/<riche_1> resultats_banc/<grille_1> \
+                           resultats_banc/<riche_2> resultats_banc/<grille_2>
+\end{lstlisting}
+À relever : \code{duree_calibration}, « erreur controle » (riche) ou « erreur validee » (grille) dans \code{session.json}, exactitude des fixations, écart, erreur de la phase tête, avertissement « tête », \code{controle_calibration}, retard de poursuite estimé. Hors ligne, \code{echantillons_calibration.npz} permet de réajuster avec d'autres poids sans nouvelle passation.
+
+\end{document}

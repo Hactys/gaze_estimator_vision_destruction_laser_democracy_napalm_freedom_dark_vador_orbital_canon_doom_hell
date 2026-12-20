@@ -1,0 +1,359 @@
+\documentclass[11pt,a4paper]{article}
+
+% --- Langue, polices ---------------------------------------------------------------------------
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[french]{babel}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{microtype}
+\usepackage{csquotes}
+\setlength{\emergencystretch}{3em}
+
+% --- Maths -------------------------------------------------------------------------------------
+\usepackage{amsmath,amssymb,mathtools,bm}
+\usepackage{siunitx}
+\sisetup{locale=FR, group-minimum-digits=4}
+
+% --- Tableaux, listes --------------------------------------------------------------------------
+\usepackage{booktabs,tabularx,longtable,array}
+\usepackage{enumitem}
+\setlist{itemsep=2pt, topsep=4pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+% --- Figures -----------------------------------------------------------------------------------
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,shapes.misc,fit,calc,backgrounds,babel}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{float}
+\usepackage{caption}
+
+% --- Code et algorithmes -----------------------------------------------------------------------
+\usepackage{listings}
+\usepackage[ruled,vlined,linesnumbered,french]{algorithm2e}
+\usepackage[most]{tcolorbox}
+
+\definecolor{codebg}{RGB}{246,247,250}
+\definecolor{codekw}{RGB}{0,70,160}
+\definecolor{codecom}{RGB}{110,110,110}
+\definecolor{codestr}{RGB}{160,60,0}
+\definecolor{accent}{RGB}{79,142,247}
+\definecolor{doux}{RGB}{120,126,140}
+
+\lstset{
+  language=Python, basicstyle=\ttfamily\small, keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecom}\itshape, stringstyle=\color{codestr}, backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{black!15}, breaklines=true, columns=fullflexible, keepspaces=true,
+  showstringspaces=false, xleftmargin=4pt, xrightmargin=4pt, aboveskip=8pt, belowskip=8pt,
+  literate={é}{{\'e}}1 {è}{{\`e}}1 {ê}{{\^e}}1 {à}{{\`a}}1 {â}{{\^a}}1 {ç}{{\c{c}}}1
+           {ù}{{\`u}}1 {û}{{\^u}}1 {ô}{{\^o}}1 {î}{{\^i}}1 {ï}{{\"i}}1 {É}{{\'E}}1 {À}{{\`A}}1
+           {œ}{{\oe}}1 {«}{{\guillemotleft}}1 {»}{{\guillemotright}}1 {→}{{$\to$}}1
+           {θ}{{$\theta$}}1 {φ}{{$\varphi$}}1 {·}{{$\cdot$}}1 {×}{{$\times$}}1
+}
+
+% --- Encadrés ----------------------------------------------------------------------------------
+\newtcolorbox{origine}[1][]{colback=accent!6, colframe=accent!60, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Origine des valeurs}, #1}
+\newtcolorbox{attention}[1][]{colback=orange!7, colframe=orange!70!black, boxrule=0.5pt, arc=2pt,
+  left=6pt, right=6pt, top=4pt, bottom=4pt, fonttitle=\bfseries\small, title={Point d'attention}, #1}
+
+% --- Raccourcis --------------------------------------------------------------------------------
+% \code{...} : texte machine, coupable après _ . / (sans casser les identifiants ailleurs)
+\ExplSyntaxOn
+\cs_new_protected:Npn \projet_code:n #1
+  {
+    \str_set:Nn \l_tmpa_str {#1}
+    \str_map_inline:Nn \l_tmpa_str
+      { ##1 \str_if_in:nnT { _./ } {##1} { \allowbreak } }
+  }
+\DeclareRobustCommand{\code}[1]{\texttt{\projet_code:n{#1}}}
+\DeclareRobustCommand{\fichier}[1]{\texttt{\projet_code:n{#1}}}
+\ExplSyntaxOff
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\T}{^{\top}}
+\DeclareMathOperator{\atantwo}{atan2}
+\DeclareMathOperator{\med}{med}
+\DeclareMathOperator{\MAD}{MAD}
+\DeclareMathOperator{\diag}{diag}
+\DeclareMathOperator{\tr}{tr}
+\DeclareMathOperator{\sign}{sign}
+\DeclareMathOperator*{\argmin}{arg\,min}
+
+% Étiquettes d'origine des constantes
+\newcommand{\litt}{\textsc{littérature}}
+\newcommand{\deriv}{\textsc{dérivée}}
+\newcommand{\empi}{\textsc{empirique}}
+\newcommand{\conv}{\textsc{convention}}
+
+
+\usepackage[hidelinks]{hyperref}
+\usepackage{bookmark}
+
+\title{\textbf{Branche \code{v2.a} : rendre la v2 observable et corriger sa dérive}\\[4pt]
+  \large Rapport technique du delta par rapport à \code{master} (banc de rejeu vidéo)}
+\author{Projet vision -- ISAE}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+La branche \code{v2.a} (ex-\code{v2.1}) regroupe les améliorations A1 à A7 tirées de l'analyse de la passation du 16/12/2026 : le regard de la v2 dérivait vers le haut après la calibration, et le banc ne gardait pas de quoi en trouver la cause. Elle (i) fait enregistrer au banc les mesures de diagnostic et la calibration, (ii) corrige l'entrée \code{bv} du modèle, (iii) ajoute un contrôle de dérive en fin de calibration, (iv) pondère plus les premiers clics de recalibration (\enquote{mise en place}), (v) permet un filtre vertical séparé, (vi) permet de rejouer les clics avec une autre disposition, (vii) guide la phase \enquote{tête} de la calibration, et (viii) jette aussi les images voisines d'un clignement. \textbf{Rien de tout cela n'a encore été mesuré avec une vraie caméra} ; seuls les tests automatiques et la simulation valident le code.
+\end{abstract}
+
+\tableofcontents
+
+%====================================================================================================
+\section{Objectif et problème de départ}
+
+\subsection{Base de comparaison}
+La base est \code{master} au commit \code{5a24086}, c'est-à-dire la branche \code{banc-rejeu-video} (vidéo brute de la caméra et \code{CameraVideo}). La branche \code{v2.a} a fusionné cette base, les correctifs des issues \#1 à \#11 et les lots A (banc), B1 (modèle v2) et B2 (v1, filtre, configuration) développés en parallèle. Seul le delta est décrit ici : 30 fichiers, environ 2\,260 lignes ajoutées, dont plus de la moitié de tests.
+
+\subsection{Le problème observé}
+Le document \fichier{docs/ameliorations_v2_2026-12-16.md} analyse la passation \code{2026-12-16_10h42_v2} (passation réelle, tracker v2, écran 3840$\times$2160, 44\,cm) :
+\begin{itemize}
+  \item la calibration est bonne à sa fin (erreur validée par validation croisée 1,0\textdegree\ $\times$ 1,4\textdegree) ;
+  \item le biais vertical au centre passe de $-32$ à $-372$ puis $-570$\,px en 30\,s : le curseur monte tout seul ;
+  \item les quatre passations v2 du 14 et du 16/12 dérivent toutes vers le haut (140 à 640\,px/min) ;
+  \item exactitude 290\,px (2,9\textdegree), dont 254\,px en $y$ contre 103\,px en $x$ ; 8 omissions sur 20 clics, 0 mauvaise case.
+\end{itemize}
+Deux manques empêchaient d'aller plus loin : le banc n'enregistrait ni l'ouverture des yeux, ni \code{fl}, ni la vraie \code{bv}, ni la calibration (le fichier \fichier{calibration_v2.npz} de la machine datait d'une autre passation) ; et la validation croisée de la calibration ne \enquote{voit} pas ce qui se passe \emph{après} elle.
+
+\subsection{L'hypothèse de travail}
+Le document d'analyse retient comme hypothèse principale (non démontrée au moment de sa rédaction) que la v2 lisait \code{feats[2]} (\code{fl}, position de l'iris par rapport au milieu des paupières) en croyant lire \code{bv} (\code{feats[3]}, blendshapes $\text{eyeLookDown}-\text{eyeLookUp}$). Si les paupières se relâchent après la calibration, \code{fl} change sans que l'iris bouge, et le modèle, qui a appris un coefficient sur ce terme, déplace le curseur vers le haut. La branche applique donc la correction \emph{et} les moyens de vérifier l'hypothèse.
+
+\begin{attention}
+Les travaux postérieurs (branche \code{v2.e-vertical-drift}, récapitulatif du 17/12) indiquent que les paupières expliquent la dérive des \emph{anciennes} passations, \enquote{déjà corrigée par la vraie \code{bv}}, mais qu'une autre cause (échelle du modèle 2 à 4 fois trop grande) subsiste. \code{v2.a} ne traite que la première.
+\end{attention}
+
+%====================================================================================================
+\section{Vue d'ensemble des modifications}
+
+\subsection{Les sept améliorations et leur emplacement}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{l L L}
+\toprule
+ & Changement & Fichiers principaux \\
+\midrule
+A1 & Enregistrer de quoi trancher : colonnes de diagnostic dans \fichier{mesures.csv}, \fichier{calibration.npz}, \fichier{echantillons_calibration.npz}, corrélations du biais vertical dans le rapport & \fichier{banc/app.py}, \fichier{banc/analyse.py}, \fichier{banc/rapport.py}, \code{tracker.diag}, \code{echantillons_calibration()} \\
+A2 & Vraie \code{bv} (\code{feats[3]}) dans le modèle v2, clé \code{bv_index} dans le fichier de calibration & \fichier{utils_v2.py} \\
+A3 & Contrôle de dérive : pause de 10\,s puis 3 cibles non utilisées pour l'ajustement & \code{utils_v2.ControleDerive}, \fichier{interface.py} \\
+A4 & Mise en place de la recalibration (poids $\times 2$ pendant 60\,s) ; \code{--recal-direct} dans le banc & \fichier{utils.py}, \fichier{utils_v2.py}, \fichier{banc/app.py} \\
+A5 & Filtre vertical séparé (\code{filtre_stabilite_vertical}) & \code{utils.SortieRegard}, \fichier{main.py} \\
+A6 & Rejeu d'une autre disposition : \code{--disposition} & \fichier{banc/analyse.py} \\
+A7 & Guidage de la phase \enquote{tête} (consigne alternée, trois jauges) & \fichier{utils_v2.py}, \fichier{interface.py} \\
++ & Images voisines d'un clignement jetées, aussi en calibration (commit \code{9adfa66}) & \code{utils.TamponClignement} \\
++ & Simulation d'une dérive (\code{--derive-y}) & \fichier{banc/simulation.py} \\
+\bottomrule
+\end{tabularx}
+\caption{Delta de la branche. A1 à A7 : numérotation du document \fichier{docs/ameliorations_v2_2026-12-16.md}.}
+\end{table}
+
+\subsection{Schéma du flux de données}
+
+\begin{figure}[H]
+\centering
+\resizebox{\textwidth}{!}{\begin{tikzpicture}[font=\footnotesize, x=1cm, y=1cm,
+  bloc/.style={draw=doux, rounded corners=2pt, minimum height=9mm, minimum width=27mm, align=center, fill=white},
+  neuf/.style={draw=orange!80!black, very thick, rounded corners=2pt, minimum height=9mm, minimum width=27mm, align=center, fill=orange!10},
+  chg/.style={draw=accent, very thick, rounded corners=2pt, minimum height=9mm, minimum width=27mm, align=center, fill=accent!10},
+  fl/.style={-{Stealth[length=2mm]}, draw=doux}, flc/.style={-{Stealth[length=2mm]}, draw=orange!80!black, thick}]
+\node[bloc] (cam) at (0,0) {Image caméra};
+\node[bloc] (mp) at (3.4,0) {MediaPipe\\landmarks};
+\node[chg] (clig) at (6.8,0) {Clignement : images\\$n\pm1$ jetées};
+\node[chg] (mod) at (10.2,0) {Modèle v2\\entrée \code{bv}=\code{feats[3]}};
+\node[chg] (cal) at (6.8,-2.4) {Calibration 3D\\jauges, consigne};
+\node[neuf] (ctrl) at (10.2,-2.4) {\code{ControleDerive}\\pause 10\,s, 3 cibles};
+\node[chg] (sortie) at (13.6,0) {\code{SortieRegard}\\One Euro, $y$ séparé};
+\node[chg] (recal) at (13.6,-2.4) {Recalibration au clic\\mise en place $\times2$};
+\node[neuf, minimum width=44mm] (diag) at (7.6,-4.8) {\code{tracker.diag}\\\code{echantillons_calibration()}};
+\node[neuf, minimum width=60mm] (banc) at (13.4,-4.8) {Banc : \code{mesures.csv}, \code{calibration.npz},\\\code{echantillons_calibration.npz}};
+\draw[fl] (cam)--(mp); \draw[fl] (mp)--(clig); \draw[fl] (clig)--(mod); \draw[fl] (mod)--(sortie);
+\draw[fl] (clig)--(cal); \draw[fl] (cal)--(ctrl);
+\draw[flc] (ctrl)--node[right,font=\scriptsize]{biais}(mod);
+\draw[fl] (recal.north west)--node[above right,font=\scriptsize]{points}(mod.south east);
+\draw[flc] (cal)--(diag); \draw[flc] (diag)--(banc);
+\end{tikzpicture}}
+\caption{Flux de données simplifié. Orange : composants ajoutés ; bleu : composants existants dont le comportement change ; gris : inchangés. Le modèle n'est ajusté qu'à la fin de la calibration ; le contrôle de dérive l'interroge ensuite sans le modifier.}
+\end{figure}
+
+\subsection{Réglages de configuration ajoutés}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{l l l L}
+\toprule
+Réglage (\code{avance.}) & Défaut & Bornes & Rôle \\
+\midrule
+\code{filtre_stabilite_vertical} & 0,0 & 0 à 5 & Coupure minimale du filtre One Euro de l'axe $y$ seul ; 0 = identique à \code{filtre_stabilite} (donc inactif) \\
+\code{recalibration_mise_en_place} & 60,0 & 0 à 600 & Secondes après la calibration (ou son rechargement) pendant lesquelles les clics pèsent plus ; 0 = désactivé \\
+\code{recalibration_mise_en_place_facteur} & 2,0 & 1 à 20 & Facteur de poids des clics pendant la mise en place \\
+\code{controle_calibration} & oui & booléen & v2 : contrôle de dérive en fin de calibration (ignoré par la v1) \\
+\bottomrule
+\end{tabularx}
+\caption{Défauts de \fichier{config.py} ; \fichier{config.yaml} les reprend, avec la valeur 0 pour le filtre vertical.}
+\end{table}
+Constantes internes (non configurables) de \fichier{utils_v2.py} : \code{CTRL_PAUSE_S}=10\,s, \code{CTRL_TARGETS}=$\{(0{,}5;0{,}5),(0{,}25;0{,}8),(0{,}75;0{,}8)\}$, \code{CTRL_SETTLE_S}=0,8\,s, \code{CTRL_COLLECT_S}=1,5\,s, \code{CTRL_MIN_SAMPLES}=10, \code{CTRL_SEUIL_DEG}=1,5\textdegree, \code{CTRL_SEUIL_HAUTEUR}=7\,\% de la hauteur, \code{CAL_HEAD_CONSIGNE_S}=1,5\,s, \code{BV_INDEX}=3.
+
+Options CLI ajoutées à \code{eyetracker-banc} : \code{--recal-direct}, \code{--disposition}, \code{--derive-y}.
+
+%====================================================================================================
+\section{Fonctionnement}
+
+\subsection{A1 -- enregistrer de quoi trancher}
+\paragraph{Mesures par image.} À chaque image, les deux trackers remplissent \code{tracker.diag}, un dictionnaire remplacé \emph{d'un bloc} (jamais modifié en place, pour être lisible depuis le thread du banc sans verrou) : \code{ap} (ouverture des yeux), \code{fl}, \code{bv}, \code{lum} (luminosité du visage) et, en v2, \code{theta}, \code{phi} (angles œil/tête avant correction). Le banc ajoute ces valeurs et les scores de paupières à chaque ligne de \fichier{mesures.csv} : colonnes \code{ap, fl, bv, lum, theta, phi, paupiere_g, paupiere_d}. Une valeur indisponible donne une cellule vide ; les anciennes passations (sans ces colonnes) restent lisibles.
+
+\paragraph{Calibration.} Après une calibration réussie, \code{Passation._sauver_calibration} écrit dans le dossier de la passation \fichier{calibration.npz} (via \code{save_calibration}) et \fichier{echantillons_calibration.npz} (landmarks utiles, \code{bv} réellement utilisée, cible, groupe, type, yaw, pitch, distance, \code{ap}, taille d'image, rapport focale/largeur). Les moyennes de pose et d'ouverture des yeux pendant la calibration vont dans \fichier{session.json} (\code{calibration_moyennes}). Toute erreur d'écriture est attrapée : l'enregistrement est un plus, il ne doit pas interrompre une passation.
+
+\paragraph{Analyse.} Pour les fixations, \code{analyser_fixations} garde la moyenne de \code{ap}, \code{fl} et \code{lum} par fixation, puis \code{_correlations_biais_y} calcule le coefficient de Pearson entre le biais vertical et chacune de ces grandeurs, plus le temps. Le rapport HTML les affiche avec la mise en garde qu'avec 15 fixations, une corrélation sous $\pm 0{,}5$ n'est pas significative.
+
+\subsection{A2 -- la vraie \code{bv}}
+La correction des angles de la v2 utilise la base $f=[1,\theta,\varphi,\theta^2,\varphi^2,\theta\varphi,\textit{bv}]$. Le code lisait \code{feats[2]} ; il lit maintenant \code{feats[BV_INDEX]} avec \code{BV_INDEX = 3} : dans la calibration (échantillons), à la prédiction (\code{step}) et dans la recalibration au clic. Choix de compatibilité : plutôt que d'augmenter \code{CALIBRATION_FORMAT} (ce qui aurait invalidé aussi les calibrations v1), le fichier v2 porte une clé \code{bv_index} ; \code{load_calibration} refuse un fichier sans cette clé (ou avec une autre valeur) par \enquote{Calibration d'une autre version : ignorée}, sans planter. Les calibrations v1 ne sont pas touchées.
+
+\subsection{A3 -- contrôle de dérive}
+\paragraph{Intuition.} La validation croisée est calculée sur les points de calibration, donc au moment où l'utilisateur est concentré. Le contrôle mesure ce qui compte vraiment : on laisse l'utilisateur se détendre, puis on regarde si le modèle déjà ajusté tombe encore sur des cibles qu'il n'a jamais vues.
+
+\paragraph{Déroulement.} Une fois le modèle ajusté, installé et sauvegardé, \code{_finish_calibration} crée un \code{ControleDerive} : pause de 10\,s (\enquote{Détends-toi et regarde l'écran normalement}, compte à rebours à l'écran), puis trois cibles. Pour chacune : 0,8\,s d'attente, 1,5\,s de collecte, au moins 10 images ; sinon la cible est refaite, et ignorée après trois échecs. Échap passe le contrôle en gardant le modèle.
+
+\begin{algorithm}[H]
+\caption{Contrôle de dérive (\code{ControleDerive.biais} puis \code{_finish_controle})}
+\KwIn{modèle ajusté, cibles $c_k$ mesurées avec leurs observations $O_k$}
+\For{chaque cible mesurée $k$}{ $e_k \gets \operatorname{moyenne}(\text{modèle.prédit}(O_k)) - c_k$ }
+$b \gets \operatorname{moyenne}_k(e_k)$ \tcp*{fraction de fenêtre} 
+$(b_x,b_y) \gets (b_x\,L,\; b_y\,H)$ \tcp*{pixels, si la taille de l'écran est connue}
+\eIf{taille physique et distance connues}{ $s \gets \tan(1{,}5^\circ)\cdot d / \ell_{\text{cm}} \cdot L$ }{ $s \gets 0{,}07\,H$ }
+\If{$\lVert b\rVert > s$}{ \code{calibration_a_refaire} $\gets$ vrai, message \enquote{le regard s'est décalé (… px vers le haut)} }
+\end{algorithm}
+Le résultat est exposé dans \code{tracker.controle_calibration} (\code{biais_px}, \code{norme_px}, \code{seuil_px}, \code{depasse}) et recopié dans \fichier{session.json} par \code{INFOS_CALIBRATION}. La calibration \emph{n'est pas rejetée} : le modèle reste installé, mais l'utilisateur est invité à recommencer. Pendant le contrôle, \code{calibrating} reste vrai ; \code{recenter} et \code{add_calibration_point} sont ignorés. Le déroulé complet de la calibration v2 passe de $\approx$65\,s à $\approx$80\,s.
+
+\subsection{A4 -- mise en place de la recalibration}
+La recalibration au clic ajoute un point pondéré (poids du clic $\times$ \code{recalibration_poids} $\times$ \code{recalibration_oubli}$^k$). L'analyse du 16/12 montre que le décalage se forme dans les 30 à 60\,s qui suivent la calibration, puis se stabilise. Pendant \code{recalibration_mise_en_place} secondes après la fin de la calibration (ou son rechargement), le poids du clic est multiplié par \code{recalibration_mise_en_place_facteur} :
+\begin{lstlisting}
+w = float(poids)
+if (self._fin_calibration is not None and self.recal_mise_en_place_s > 0
+        and t - self._fin_calibration < self.recal_mise_en_place_s):
+    w *= self.recal_mise_en_place_facteur
+self.recal_points.append((obs, target - self.offset, w))
+\end{lstlisting}
+Le critère est l'instant $t$ du clic. Les constructeurs des deux trackers gardent des valeurs inertes (0\,s, facteur 1) ; c'est \code{creer_tracker} qui passe les valeurs de la configuration (60\,s, $\times 2$).
+
+\paragraph{Banc : \code{--recal-direct}.} Jusqu'ici le banc approchait la recalibration au clic par un simple décalage rejoué hors ligne. Avec cette option, \code{Passation._recalibrer} appelle, à chaque clic de la phase de sélection, le vrai \code{add_calibration_point} avec la cible mélangée centre/regard et le poids de \code{main.poids_recalibration}, comme l'application. Les bandes et la zone morte ne recalibrent pas.
+
+\subsection{A5 -- filtre vertical séparé}
+Le bruit vertical est plus lent et plus grand que l'horizontal ($\sigma_y=88$\,px contre 36\,px en fixation le 16/12), alors que l'image vibre peu. \code{SortieRegard} reçoit \code{min_cutoff_y} : le filtre One Euro de l'axe $y$ a sa propre coupure minimale si elle est non nulle. En v1, c'est passé au constructeur ; en v2, \code{main.appliquer_au_tracker} règle \code{min_cutoff} axe par axe sur les filtres déjà créés (réglage à chaud, appelé aussi par le banc pour que ses passations utilisent les mêmes réglages que l'application). Par défaut rien ne change.
+
+\subsection{A6 -- rejeu d'une autre disposition}
+\code{eyetracker-banc --analyser DOSSIER --disposition grille=2x2,zone_morte=30x20} (clé facultative \code{bandes=12}) refait le rejeu de la sélection sur le regard enregistré, avec une autre grille ou zone morte. Le regard enregistré visait le centre des cases d'origine ; pour chaque essai, la case à atteindre devient celle de la nouvelle disposition qui contient ce point, et l'essai est \emph{ignoré} s'il tombe dans la zone morte (leur nombre est reporté). \code{lire_disposition} valide la syntaxe avec des messages en français. Le résultat apparaît comme une colonne \enquote{autre disposition} du tableau de sélection du rapport.
+
+\subsection{A7 -- guidage de la phase \enquote{tête}}
+Trois des quatre passations récentes avertissaient que la tête n'avait pas assez bougé en avant-arrière. Pendant la phase 2, la consigne alterne toutes les 1,5\,s (\enquote{tourne la tête à gauche et à droite}, \enquote{lève et baisse la tête}, \enquote{avance et recule la tête}) et trois jauges sous la cible montrent l'amplitude déjà atteinte (écart-type de yaw, pitch en degrés et de distance en cm) contre les seuils de la calibration (2\textdegree, 2\textdegree, 0,5\,cm). Les poses viennent d'un modèle de tête \emph{provisoire} construit sur les cibles fixes de la phase 1 (au moins 20 échantillons) ; elles ne servent qu'à l'affichage. \code{calibration_state()} renvoie pour cela un septième élément \code{extra} (titre, compte à rebours, jauges), que \code{Rendu.dessiner_calibration} sait lire ; l'ancien format reste accepté.
+
+\subsection{Images voisines d'un clignement}
+Une paupière qui commence à se fermer fausse déjà l'iris de l'image qui précède le clignement détecté. En usage, \code{SortieRegard} avait un tampon d'une image ; le commit \code{9adfa66} étend l'idée à la calibration et au contrôle via \code{TamponClignement} : chaque échantillon n'est rendu qu'à l'image suivante, et jeté si celle-ci est un clignement. L'image qui \emph{suit} le clignement est jetée par un drapeau (\code{_clign_prec}). Le coût est une image de retard en calibration, sans effet perceptible.
+
+%====================================================================================================
+\section{Choix techniques, alternatives écartées, limites}
+
+\begin{itemize}
+  \item \textbf{\code{bv_index} plutôt que \code{CALIBRATION_FORMAT}.} Augmenter la version globale aurait invalidé les calibrations v1, qui n'ont rien à corriger. Coût : le fichier v2 gagne une clé, et les anciens fichiers v2 sont refusés (à refaire, une fois).
+  \item \textbf{Contrôle après l'ajustement, sans réajuster.} Alternative écartée : utiliser les cibles de contrôle comme points de calibration supplémentaires. On perdrait la seule mesure indépendante de la validation croisée. La calibration est gardée même si le seuil est dépassé, pour ne pas faire perdre 80\,s à l'utilisateur sur un faux positif.
+  \item \textbf{Seuil en degrés si possible.} 1,5\textdegree\ est une valeur choisie sans mesure (\empi) ; sans taille d'écran et distance, repli sur 7\,\% de la hauteur.
+  \item \textbf{\code{diag} remplacé d'un bloc.} Évite un verrou entre le thread du tracker et celui du banc. Alternative écartée : un verrou ou une file, plus lourds pour peu de gain.
+  \item \textbf{Mise en place par facteur sur le poids.} Plus simple que ce que proposait l'analyse (oubli plus rapide de l'offset de $\varphi$) et sans nouvelle paramétrisation du modèle ; moins puissant aussi. Les valeurs 60\,s et $\times 2$ sont \empi.
+  \item \textbf{Filtre vertical : 0 = désactivé.} Le défaut ne change aucun comportement existant ; la valeur 0,3 est seulement suggérée en commentaire de \fichier{config.yaml}.
+  \item \textbf{Disposition rejouée sur les données d'origine.} Approximation : le regard d'un utilisateur qui verrait une autre disposition pourrait différer ; l'outil sert à classer des dispositions, pas à prédire un taux absolu. Taux d'omission à lire avec le nombre d'essais ignorés.
+  \item \textbf{Tout est enregistré, rien ne casse.} Les accesseurs sont lus par \code{getattr} : \code{TrackerSouris}, le tracker simulé et les anciens trackers restent compatibles ; compatibilité avec le banc de rejeu vidéo (tests adaptés par le commit \code{e03bf7f} à la signature \code{_creer_tracker(args, cfg, h)}).
+\end{itemize}
+
+\paragraph{Limites connues.}
+\begin{itemize}
+  \item Le contrôle ne détecte qu'un biais moyen ; il ne dit pas si la dérive est continue ou se stabilise.
+  \item La mise en place ne peut rien pour les cases du bas tant qu'aucun clic n'y a abouti (analyse du 16/12).
+  \item Les jauges de la phase 2 reposent sur un modèle de tête provisoire ; sans 20 échantillons fixes, elles restent à zéro.
+  \item Le simulateur de dérive (\code{--derive-y}) fait suivre \code{fl} à la dérive par construction : il valide la chaîne d'enregistrement et de corrélation, \emph{pas} l'hypothèse physique des paupières.
+  \item Bugs ouverts : la suite compte 6 tests \code{xfail} (issues de \fichier{docs/ISSUES.md} sur les actions, la validation de configuration et l'éditeur) ; aucun ne concerne le code de cette branche.
+\end{itemize}
+
+%====================================================================================================
+\section{Résultats attendus et obtenus}
+
+\subsection{Obtenus (tests automatiques, simulation)}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{l L l}
+\toprule
+Résultat & Détail & Statut \\
+\midrule
+Suite de tests & 1410 réussis, 6 \code{xfail}, 0 échec (exécutée le 20/12/2026 sur la branche, 127\,s) & mesuré \\
+Contrôle de dérive & Tests \fichier{test_v2_derive.py} : sans dérive $\to$ pas de dépassement ; dérive vers le haut ou le bas détectée, en degrés ; Échap garde le modèle ; réglage désactivable & simulation \\
+Vraie \code{bv} & Utilisée partout ; ancien fichier refusé, calibration v1 intacte & test unitaire \\
+Mise en place & Poids $\times$ facteur dans la fenêtre, inerte par défaut, valable après rechargement & test unitaire \\
+Colonnes de diagnostic, calibration enregistrée & Relue par \code{lire_calibration} ; corrélations calculées & test + simulation \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Attendus, non mesurés avec une caméra}
+Le récapitulatif du 17/12 ne contient aucune mesure de \code{v2.a} en conditions réelles. Les critères suivants viennent de la section 6 du document d'analyse ; la colonne \enquote{aujourd'hui} est la passation réelle du 16/12 (v2 \emph{avant} les changements), pas un résultat de la branche.
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{L l l l}
+\toprule
+Critère (sur deux passations) & Aujourd'hui (16/12) & Objectif & Mesuré avec \code{v2.a} \\
+\midrule
+Dérive verticale (fixations) & $-1100$\,px/min & $<100$\,px/min & non \\
+Exactitude moyenne & 290\,px (2,9\textdegree) & $<150$\,px (1,5\textdegree) & non \\
+Rapport exactitude $y/x$ & 254/103\,px & $<1{,}5$ & non \\
+Omissions (sans recalibration) & 8/20 & $\le 2/20$ & non \\
+Mauvaises cases & 0/20 & 0/20 & non \\
+\bottomrule
+\end{tabularx}
+\caption{Critères de réussite. Source : \fichier{docs/ameliorations_v2_2026-12-16.md} § 6 et 7.}
+\end{table}
+Autres attentes de la même source : le rejeu hors ligne de la recalibration au clic faisait passer les clics réussis de 12/20 à 15/18 le 16/12 ; l'objectif de la mise en place est 18/20 avec 0 mauvaise case. Cette dernière valeur est un objectif, non un résultat.
+
+\begin{attention}
+L'écart entre deux passations du même jour (290 à 533\,px) est plus grand que la plupart des effets attendus (récapitulatif du 17/12) : il faut au moins deux passations par variante avant de conclure.
+\end{attention}
+
+\subsection{Protocole de vérification proposé par l'analyse}
+\begin{enumerate}
+  \item Mesurer la courbe de dérive : \code{--etapes fixation} répétée trois fois sans recalibrer ; regarder la corrélation du biais vertical avec \code{ap} et \code{fl}.
+  \item Fixer l'exposition (\code{avance.exposition_camera}) sur une passation pour écarter l'exposition automatique.
+  \item Deux passations complètes v2 avec \code{--distance-cm} mesuré, puis comparer les pentes de dérive avec \code{--comparer}.
+  \item Lire \code{controle_calibration} dans \fichier{session.json} et le comparer au biais mesuré sur les fixations.
+\end{enumerate}
+
+%====================================================================================================
+\section{Utilisation et tests}
+
+\begin{lstlisting}[language=bash]
+# Tests (la suite entière dure ~2 min)
+python -m pytest -q
+python -m pytest -q tests/test_v2_derive.py tests/test_clignement_voisines.py
+
+# Banc sans caméra : tracker simulé qui dérive de 600 px/min vers le haut
+eyetracker-banc --simulation --derive-y 600
+
+# Passation réelle v2, avec la vraie recalibration au clic
+eyetracker-banc --v2 --recal-direct --distance-cm 44
+eyetracker-banc --v2 --etapes fixation          # courbe de dérive seule
+
+# Refaire l'analyse d'une passation, avec une autre disposition
+eyetracker-banc --analyser resultats_banc/<dossier> --disposition grille=2x2,zone_morte=30x20
+eyetracker-banc --comparer DOSSIER_A DOSSIER_B
+\end{lstlisting}
+
+\paragraph{Fichiers produits} dans \fichier{resultats_banc/<date>_<tracker>/} : \fichier{mesures.csv} (avec les colonnes de diagnostic), \fichier{session.json} (\code{calibration_moyennes}, \code{controle_calibration}, \code{recal_direct}, filtres dont \code{min_cutoff_y}), \fichier{calibration.npz}, \fichier{echantillons_calibration.npz} (réajustement hors ligne), \fichier{resultats.json}, \fichier{rapport.html} (section \enquote{Que suit le biais vertical ?}), et la vidéo de la caméra héritée de \code{master}.
+
+\paragraph{Réglages utiles} (fichier de configuration, section \code{avance}) : \code{controle_calibration: non} pour sauter le contrôle ; \code{recalibration_mise_en_place: 0} pour le désactiver ; \code{filtre_stabilite_vertical: 0.3} pour essayer un filtre vertical plus fort.
+
+\paragraph{Ce qui n'a pas pu être vérifié.} L'effet réel sur la dérive, l'exactitude et les omissions ; la valeur des seuils et facteurs (1,5\textdegree, 60\,s, $\times 2$, 0,3) ; l'utilité des jauges pour l'utilisateur ; le comportement du contrôle avec une vraie caméra.
+
+\end{document}
